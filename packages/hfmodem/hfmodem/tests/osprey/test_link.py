@@ -5,6 +5,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from hfmodem.core.contact_end import CallAnswer
 from hfmodem.osprey import frames as f
 from hfmodem.osprey.blocks import pieces
 from hfmodem.osprey.link import Burst, Session, slot_end
@@ -26,6 +27,10 @@ def pair(width=2300):
 def transfer(sender, receiver, at, db=10, *, drop=(), rng=None):
     burst = sender.due(at)
     assert burst, (sender.state, at, sender.when)
+    return deliver(sender, receiver, burst, at, db, drop, rng)
+
+
+def deliver(sender, receiver, burst, at, db, drop, rng):
     end = at+burst.duration
     sender.sent(burst, end)
     if callable(drop):
@@ -377,6 +382,24 @@ def test_a_missed_answer_is_followed_by_one_as_short():
     assert a.state == "linked" and a.session == b.session
 
 
+@pytest.mark.parametrize("revision", [1, 2, 3])
+def test_incompatible_call_names_both_revisions_without_answering(revision):
+    a, b = pair(500)
+    call = bytearray(a.request)
+    call[0] |= revision << 2
+    incoming = Reception(bytes(call), 0, 0, 0, 7, 0)
+    b.listening = False
+    b.heard(CONTROL, incoming, 1)
+    b.listening = True
+    b.calls = ("K1ABC",)
+    b.heard(CONTROL, incoming, 2)
+    assert not b.events
+    b.calls = ("W1AW",)
+    b.heard(CONTROL, incoming, 3)
+    assert list(b.events) == [("warning", f"N0CALL calls with Mercury revision {revision}. We use revision 0.")]
+    assert not b.active and b.answer is None and b.due(4) is None
+
+
 def test_repeat_late_and_revision():
     a, b = pair(500)
     transfer(a, b, 0)
@@ -388,6 +411,8 @@ def test_repeat_late_and_revision():
     bad[0] |= 4
     a.heard(CONTROL, Reception(bytes(bad), 0, 0, 0, 7, 0), a.when)
     assert not a.active
+    warning, = [event[1] for event in a.events if event[0] == 'warning']
+    assert isinstance(warning, CallAnswer) and warning == 'W1AW answered with a different version of Mercury'
     a, b = contact(500, 3, 1)
     a.tx.queue.extend(b"abcdef")
     burst = a.due(1)
@@ -1080,6 +1105,32 @@ def test_question_answered_without_a_rung():
     assert names == ["QAM16N2", "QAM16N1", CONTROL, "QAM16N1", CONTROL, NARROW, CONTROL]
 
 
+def test_a_rung_that_fails_with_its_fallback_is_not_asked_for_again():
+    a, b = contact(500, 21, 5)
+    a.tx.queue.extend(bytes(3000))
+    transfer(a, b, a.when, 21)
+    assert read_poll(b, transfer(b, a, b.when, 21)).rung == 6
+    for name in "QAM16N2", "QAM16N1":
+        assert transfer(a, b, a.when, 21, drop=range(15)).name == name
+    assert read_poll(a, transfer(a, b, a.when, 21)).kind == 1
+    assert read_poll(b, transfer(b, a, b.when, 21)).rung == 5
+
+
+def test_silence_then_a_report_of_nothing_new_moves_data_to_the_floor():
+    a, b = contact(500, 21, 5)
+    a.tx.queue.extend(bytes(3000))
+    transfer(a, b, a.when, 21)
+    transfer(b, a, b.when, 21)
+    questions = 0
+    while questions < 4:
+        burst = transfer(a, b, a.when, 21, drop=range(15) if questions < 3 else lambda burst: (
+            () if burst.name in (CONTROL, NARROW) else range(15)))
+        questions += burst.payloads[0][0] == 7 or burst.name == CONTROL
+    b.answer = bare(b, read_poll(a, burst))
+    transfer(b, a, b.when, 21)
+    assert a.due(a.when).name == NARROW
+
+
 @pytest.mark.parametrize("limit,name", [(30, NARROW), (20, "QAM16N1")])
 def test_first_rung_never_read(limit, name):
     a, b = contact(500, 21, 5)
@@ -1232,3 +1283,209 @@ def test_the_part_of_a_block_that_arrived_counts():
     transfer(a, b, 1)
     transfer(b, a, b.when)
     assert a.pending == 6000 and 0 < 6000-a.tx.left < 300
+
+
+def test_hanging_up_closes_the_link_though_the_peer_never_reads_our_last_bytes():
+    a, b = pair(500)
+    transfer(a, b, 0.)
+    transfer(b, a, b.when)
+    a.tx.queue.extend(b"FQ\r")
+    a.close()
+    deaf_to_data = lambda burst: () if burst.name == CONTROL else range(9)
+    end = 0.
+    while end < 60:
+        caller = a.when <= b.when
+        tx, rx = (a, b) if caller else (b, a)
+        end = tx.when
+        transfer(tx, rx, end, drop=deaf_to_data if caller else ())
+    assert a.state == "linked" and a.pending == 3
+    a.hang_up(end)
+    if b.when < a.when:
+        transfer(b, a, b.when)
+    assert a.when >= end
+    assert transfer(a, b, a.when).payloads == (f.disconnect(42, 10),)
+    assert transfer(b, a, b.when).pattern
+    assert not a.active and not b.active
+    assert ("over", True, 3) in a.events or ("over", False, 3) in a.events
+
+
+@pytest.mark.parametrize("fade,elapsed", [
+    ("clear", 13.72), ("data", 15.67), ("answer", 15.67), ("disconnect", 25.32),
+    ("stop", 15.67), ("stop_during_tx", 13.72),
+])
+def test_mail_sign_off(fade, elapsed, monkeypatch):
+    from types import SimpleNamespace
+
+    from hfmodem.osprey.station_runtime import MercuryRuntime
+    from hfmodem.station import mail_call
+    from hfmodem.winlink import B2FSession, compose
+
+    a, b = contact(500, 11, 5)
+    a.number = b.number = 6
+    a.confirmed, a.peer_level, a.want = 5, 11, 0
+    a.tx.next = b.rx.base = a.rx.base = b.tx.next = 2
+    a.tx.confirmed = 310
+    a.events.clear()
+    b.grant, b.turn = 0, True
+    b.tx.queue.extend(b"FF\r")
+    b.place(0)
+    transfer(b, a, 0, 17)
+    start = now = b.muted
+    contact_stub = SimpleNamespace(release_if=lambda *args, **kwargs: None)
+    runtime = MercuryRuntime(None, contact=contact_stub, waves=WAVES)
+    runtime.state = a
+    modem = runtime.attach()
+    message = compose("N0CALL", "W1AW", "report", b"text", mid="OWN000000001")
+    session = B2FSession("N0CALL", target="W1AW", outbox=[message])
+    session.start()
+    session.feed(b"[RMS-1.0-B2FHM$]\rW1AW>\r")
+    session.feed(b"FS Y\r")
+    call = mail_call.MailCall(modem, session, "mercury")
+    modem.start(call)
+    call.connected = True
+    runtime._publish()
+    assert session.proposals[0].confirmed and a.tx.queue == b"FQ\r"
+    turns = []
+    losses = iter((8, 11))
+
+    def steps():
+        while True:
+            sender, receiver = (a, b) if a.when < b.when else (b, a)
+            at = sender.when
+            assert at-start < 180
+            burst = sender.due(at)
+            if sender is a:
+                runtime._turn(burst)
+                turns.append((at-start, burst.name, bool(burst.seed)))
+            yield at
+            for deadline in (2, 60, 96):
+                if at < start+deadline < at+burst.duration:
+                    yield start+deadline
+            lost = (sender is a and burst.source is not None and fade in ("data", "stop")
+                    or sender is b and not burst.pattern and fade == "answer"
+                    or sender is a and not burst.seed and fade == "disconnect" and len(turns) == 2)
+            deliver(sender, receiver, burst, at, 11, range(16) if lost else (), None)
+            if sender is a and burst.seed and burst.name == CONTROL and fade in ("data", "stop"):
+                poll = read_poll(a, burst)
+                if poll.kind == 1:
+                    reply = f.Control(number=poll.number, snr=11, loss=next(losses), base=2, more=True,
+                                      highest=2, hint=True, waiting=1)
+                    b.answer = b.short(CONTROL, reply.pack(), b.seed)
+                else:
+                    b.answer = b.short("PSKC", f.Control(2, number=poll.number, snr=11).pack(), b.seed)
+            yield at+burst.duration
+
+    clock = steps()
+
+    def advance(seconds):
+        nonlocal now
+        now = next(clock)
+        runtime._position = round(now*48000)
+        runtime._publish()
+
+    monkeypatch.setattr(mail_call, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    stop = {"stop": 96, "stop_during_tx": 2}.get(fade, np.inf)
+    mail_call.close(SimpleNamespace(active=False), call, lambda: now-start >= stop, 30)
+    assert call.down and call.orderly
+    assert call.concluded == (fade in ("clear", "disconnect", "stop_during_tx"))
+    assert now-start == pytest.approx(elapsed, abs=.01), turns
+    assert [name for _, name, data in turns if data] == ["QAM16N1"]
+    assert turns[1][0] == pytest.approx(8.04 if call.concluded else 9.99)
+
+
+@pytest.mark.parametrize("reply", [False, True])
+def test_hang_up_during_tones_keeps_the_data_answer_slot(reply):
+    a, b = contact(500, 11, 5)
+    a.grant = 0
+    a.tx.queue.extend(b"final")
+    a.close()
+    at = a.when
+    burst = a.due(at)
+    assert burst.name == NARROW
+    a.hang_up(at+15)
+    deliver(a, b, burst, at, 11, (), None)
+    deadline = a.muted+.9+4.5+.61+MODES[CONTROL].air+.7
+    assert a.when == pytest.approx(deadline)
+    assert a.state == "linked"
+    if reply:
+        transfer(b, a, b.when, 11)
+        assert not a.pending and a.when == pytest.approx(b.muted+.5)
+    assert a.due(a.when-.01) is None
+    assert transfer(a, b, a.when).payloads == (f.disconnect(42, 11),)
+
+
+@pytest.mark.parametrize("size,expected", [(3, "DATAC3"), (800, "DATAN1")])
+@pytest.mark.parametrize("grant", [0, 5])
+def test_lost_round_uses_a_sturdier_announced_format(size, expected, grant):
+    a, b = contact(500, 11, 5)
+    a.confirmed = 5
+    body = bytes(range(200))*4
+    a.tx.queue.extend(body[:size])
+    assert transfer(a, b, a.when, drop=(0,)).name == "QAM16N1"
+    question = read_poll(a, transfer(a, b, a.when))
+    b.answer = bare(b, question, rung=grant, count=int(bool(grant)))
+    transfer(b, a, b.when)
+    changed = transfer(a, b, a.when)
+    assert changed.name == expected and changed.control.name == CONTROL
+    report = read_poll(a, changed.control)
+    assert (a.ladder[report.own_rung], report.own_count) == (expected, 1)
+    assert changed.duration < a.limit
+    if size == 3:
+        assert ("data_received", body[:size]) in b.events
+        transfer(b, a, b.when)
+        assert not a.pending
+    else:
+        assert b.rx.window[0].have
+
+
+@pytest.mark.parametrize("limit", [9, 30])
+def test_short_repairs_follow_the_loss_reports(limit):
+    a, b = contact(500, 11, 5)
+    a.limit = limit
+    a.tx.queue.extend(b"end")
+    for loss, expected in ((8, "QAM16N1"), (11, "DATAC3")):
+        missed = transfer(a, b, a.when, drop=range(2))
+        assert missed.name == expected and missed.duration <= a.limit
+        question = read_poll(a, transfer(a, b, a.when))
+        assert question.kind == 1
+        b.answer = bare(b, question, loss, more=True, waiting=1)
+        transfer(b, a, b.when)
+    burst = transfer(a, b, a.when)
+    assert burst.name == CONTROL
+    transfer(b, a, b.when)
+    recovery = transfer(a, b, a.when)
+    assert recovery.name == "DATAC15" and recovery.duration <= a.limit
+    assert ("data_received", b"end") in b.events
+
+
+def test_a_short_granted_frame_costs_less_than_a_change_with_a_prefix():
+    a, b = contact(500, 11, 4)
+    a.peer_level = 11
+    a.tx.queue.extend(b"end")
+    assert transfer(a, b, a.when).name == "DATAN1"
+    assert ("data_received", b"end") in b.events
+
+
+@pytest.mark.parametrize("drop,expected", [((), "QAM16N1"), ((0,), "DATAN1")])
+def test_a_partial_receipt_steps_down_only_when_pieces_went_missing(drop, expected):
+    a, b = contact(500, 11, 5)
+    a.tx.queue.extend(bytes(1200))
+    a.count = b.length = 2
+    sent = transfer(a, b, a.when, drop=drop)
+    assert len(sent.payloads) == 2
+    b.answer = bare(b, a, rung=5, count=1)
+    transfer(b, a, b.when)
+    assert a.pending and transfer(a, b, a.when).name == expected
+
+
+def test_peer_sign_off_gets_its_receipt_before_disconnect():
+    a, b = contact(500, 11, 5)
+    b.tx.queue.extend(b"FQ\r")
+    transfer(a, b, a.when)
+    transfer(b, a, b.when)
+    assert ("data_received", b"FQ\r") in a.events
+    a.close(sign_off=True)
+    receipt = read_poll(a, transfer(a, b, a.when))
+    assert receipt.kind == 3 and not b.pending
+    assert a.when == pytest.approx(a.muted+.7)
+    assert transfer(a, b, a.when).payloads == (f.disconnect(42, 10),)

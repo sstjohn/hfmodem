@@ -15,10 +15,10 @@ WAVEFORMS = {
     'wbhf': ('WBHF', None), 'tone39': ('39', '600/33/A10.8'),
     'tone16': ('16', '1200'), 'fsk': ('FSK', '75W'),
 }
-MULTIMODE = ('data2g', 'mercury', 'aether', 'ion', 'js8', 'selcal')
+MULTIMODE = ('data2g', 'mercury', 'aether', 'ion', 'ohf2800', 'modem73', 'js8', 'selcal')
 SLOTTED = ('ft8', 'wspr', 'js8')
 NAMES = ('pchat', 'pactor', 'pactor4', 'vara', 'ardop', 'rtty', 'sitor-b', 'navtex',
-         'sabir', 'rpr', 'packet', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', *WAVEFORMS, 'mod110', 'cw', 'rsid', 'wwv',
+         'sabir', 'rpr', 'packet', 'ale', 'selcall', 'dsc', 'flsu', 'hfdl', 'air-selcal', *WAVEFORMS, 'mod110', 'cw', 'rsid', 'wwv',
          'ft8', 'wspr', 'ohfd', 'stanag', *MULTIMODE)
 CENTRES = {'cw': 700.0, 'dsc': 1700.0, 'packet': 1500.0, 'ohfd': 2600.0}
 ALIASES = {
@@ -76,6 +76,8 @@ def selected(args, defaults):
         lanner = next(s for s in defaults if s.name == 'lanner')
         return [replace(lanner, args=(*lanner.args, '--protocol', name.upper(),
                                      '--search-span', '2500'), modes=(name,))]
+    if name in ('ohf2800', 'modem73'):
+        return [single(name, defaults)]
     options = ['--audio-centre', str(centre)]
     if name in WAVEFORMS or name == 'stanag':
         from hfmodem.bateleur.modem import Mode, ASYNC_STANDARDS

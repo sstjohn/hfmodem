@@ -23,7 +23,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from hfmodem.core import config, gil
+from hfmodem.core import claim, config, gil
 from hfmodem.core.rigs import resolve_tx_timing
 from hfmodem.core.identification import CallIdentity
 from hfmodem.core.operations import LeaseTimeout
@@ -33,6 +33,7 @@ from hfmodem.station.arbiter import Refused, longest_burst_s
 from . import cipher, spec
 from .arq import State, parse_connect_arg
 from .station_io import FS, StationInput
+from .untaken import UntakenP3
 
 
 class _AttachmentEnded(ConnectionAbortedError):
@@ -198,6 +199,9 @@ class StationPtcRuntime:
         self._endpoint = None
         self._busy = False
         self.entry_watch = None
+        self.untaken_p3 = UntakenP3(claim.state_dir() / 'pactor3-untaken.json')
+        #: The caller just granted PACTOR-2 for that reason, until a chat has said so.
+        self.granted_p2 = None
         self.failure = None
         self.host = self.tx = None
         self.endpoint = ''
@@ -478,6 +482,7 @@ class StationPtcRuntime:
             self.host._store('MAXERROR', '70')
             self.host._store('MODE', '2')
             self.host.robust_callee = True
+            self.host.p2_callers = self._p2_caller
             self.host.overheard = getattr(station, 'overheard', None)
             self._stand_alone()
         else:
@@ -516,6 +521,12 @@ class StationPtcRuntime:
         return (replace(plan, p4_answer_residual_ms=0.0, p4_answer_residual_samples=0)
                 if self.tx.cat_profile else plan)
 
+    def _p2_caller(self, call):
+        if not self.untaken_p3.holds(call):
+            return False
+        self.granted_p2 = call
+        return True
+
     def _contact(self, called=None):
         from . import onair
 
@@ -536,6 +547,7 @@ class StationPtcRuntime:
         if called is None:
             watch, self.entry_watch = self.entry_watch, None
         host.arq.entry_watch = watch
+        host.arq.p3_keyed = host.arq.p3_taken = 0
         retry = False
         try:
             with host._owner.contact():
@@ -573,6 +585,12 @@ class StationPtcRuntime:
                         called=called, start_admitted=(None if called is not None else
                             lambda: host._owner.start_connect(self._endpoint)), host_controlled=True)
                     retry = watch is not None and watch.pending
+                except Refused as exc:
+                    # start_connect aborts the admitted call and posts LINK FAILURE.
+                    if (called is not None or port.ever_keyed
+                            or host._owner.connect_pending or host._owner.retired):
+                        raise
+                    _say(f'PTC call not sent ({exc}). Listening again.')
                 except ConnectionAbortedError as exc:
                     if self._stop.is_set() or not (port.capture_broken or port.capture_retired):
                         raise
@@ -603,6 +621,9 @@ class StationPtcRuntime:
                         self._identified(port)
         finally:
             self._retire_port()
+            if host.arq.dxcall:
+                self.untaken_p3.settle(host.arq.dxcall, called=called is not None,
+                                       keyed=host.arq.p3_keyed, taken=host.arq.p3_taken)
             self._busy = False
             self.contact.release_if(lambda: not self.active)
             retained = host.arq.transfer_unconfirmed

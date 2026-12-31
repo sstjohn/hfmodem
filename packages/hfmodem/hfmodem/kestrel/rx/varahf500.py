@@ -114,7 +114,7 @@ import logging
 import numpy as np
 from scipy.signal import fftconvolve, firwin, welch
 
-from . import tablegen
+from . import differential as _differential, tablegen
 from .. import banks
 from .observation import CaptureContext, FrameOrigin, LocatedFrame
 from ..coding import turbo as _turbo
@@ -276,6 +276,7 @@ _L3_LEAD_MAX = 8              # training columns the lead search covers
 _L3_GRID_BLOCKS = 32          # columns the block-grid search scores over
 _L3_BIN_FLOOR = 1e-3          # per-bin equalisation floor, as a share of the band peak
 _L3_LLR_CAP = 8.0             # the most any one channel bit may claim
+_LLR_CAP = 20.0               # and at the base level
 
 #: BW500 speed levels, in the host's own ``BITRATE`` numbering: 4 is record 3's
 #: sub-band DBPSK, 3 is record 2's one-hot index law one gear below it, and 2 and
@@ -672,7 +673,14 @@ def _cells_llr(gh, fk: int, c0: int):
     pf[place] = emit
     sc = (_turbo.encode(pf[0:2 * N_SRC:2].astype(int)) == pf).mean()
     Lc = np.zeros(CODED)
-    Lc[place] = 6.0 * dv.real / np.median(np.abs(dv.real))
+    held = [_differential.held_bpsk(gh[s][c0:c0 + NSYM - 1]) for s in range(NCARR)]
+    if any(h is None for h in held):
+        Lc[place] = 6.0 * dv.real / np.median(np.abs(dv.real))
+    else:
+        s, co = np.array(frame_cells(fk)).T
+        held = np.array(held)
+        Lc[place] = np.clip(_differential.same_sign(held[s, co], held[s, co - 1]),
+                            -_LLR_CAP, _LLR_CAP)
     return max(sc, 1 - sc), Lc
 
 

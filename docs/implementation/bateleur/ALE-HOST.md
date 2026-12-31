@@ -39,6 +39,8 @@ readings and the recording evidence needed.
 | `TIMECAST [address]` | Broadcast this station's time, protected, TWAS (B.5.5.5); to all (`@?@`) by default. |
 | `QUERY <address> LQA\|VERSION\|CAPABILITIES ...` | Call the station asking for those reports in its response (A.5.4.2, A.5.6.6). A call also links. |
 | `SOUND` | Sound on the present channel, if available and the channel is clear, and stay for a call (TIS). With `sound_invites = false`, TWAS and no wait. |
+| `SOUND <index or name>` | Listen and sound once on a listed channel, then resume scanning or return to the held channel. A whole kHz dial may omit `.0`. |
+| `SOUND ALL` | Do the same on every configured channel in order. A call, `SCAN OFF`, `CHANNEL` or `HANGUP` ends the round. |
 | `HANGUP` | End every link, sending TWAS to each station. |
 | `SCAN ON\|OFF` | Scan the channel list while available, or stay put. With scanning off, new calls and scheduled sounds use the held channel only. |
 | `CHANNEL <index or name>` | Stop scanning and tune to one channel while available; a linked or busy controller refuses (hang up a link or wait for the current call to finish). A failed retune returns `ERR`. |
@@ -55,8 +57,10 @@ other slot plans.
 | Line | Means |
 |---|---|
 | `SOUNDED CHANNEL <name>` | A sound completed. |
+| `BUSY CHANNEL <name>` | The round skipped this channel after listening. |
+| `SOUND DONE SOUNDED <names> BUSY <names>` | Round results in channel order. A dash marks an empty list. An interrupted round reports `STOPPED` in place of `DONE`. |
 | `TUNE_FAILED CHANNEL <name> <reason>` | A channel tune failed; its previous dial is not treated as the requested channel. |
-| `TX_REFUSED CHANNEL <name> <reason>` | A complete frame exceeded the key-up limit. |
+| `TX_REFUSED CHANNEL <name> <reason>` | A frame exceeded the key-up limit or the station refused a requested sounding. |
 | `STATE <state>` | `AVAILABLE`, `CALLING`, `AWAIT-RESPONSE`, `AWAIT-ACK`, `LINKED`, `SOUNDING`, `SENDING` (a broadcast on the air), `DTM-WAIT` (a DTM or DBM block sent, waiting for its answer), and for one-to-many calls `COLLECT` (gathering slotted responses) and `AWAIT-SLOT` (waiting for our slot); `CHANNEL BUSY` when a channel is skipped. |
 | `CALLED <station> CHANNEL <name> [(<kind>)]` | A station called us, and we responded; the kind is `net`, `group`, `anycall` or `wildcard` for a slotted response. |
 | `RESPONDED <station> CHANNEL <name> [BER n SINAD n]` | A slotted response to our one-to-many call was read. |

@@ -5490,6 +5490,7 @@ class P4Turn:
                     obs.stream_sample, {"accepted": False, "text": False}
                 )
                 pending["word"] = obs
+                pending["counter_head"] = reg.responds_to if self._counter_head(reg) else None
                 if self._opening_wait and self._opening_repeat and self._next is not None:
                     self._withdrawn = self._next
                 self._next = None
@@ -5949,6 +5950,17 @@ class P4Turn:
         # retain the answer while peer controls still decode.
         self._next = self._held_proposal(due)
 
+    def _taken_short(self, value):
+        held = self._held_answer
+        return (held is not None and held.kind == Kind.SHORT
+                and (held.acknowledged or held.copy)
+                and held.answer.receive_epoch == self._receive_epoch
+                and held.generation == self._peer_generation
+                and value is not None and value == held.answer.peer_control
+                # Opening v7/v38 have no stock repeat-answer tape.
+                and not (value in (7, 38) and self._receive_epoch == 0
+                         and not self._receive_active))
+
     def _short_word(self, obs):
         """The word for a peer's robust short: U27 to one that announces a
         long or chirp (k0003 1476.211 v60, 1490.237 v61; S1 94.600 v59), T27
@@ -5956,18 +5968,11 @@ class P4Turn:
         takes a packet. A short whose value went unread is answered as one
         that announces nothing."""
         value = obs.value
-        held = self._held_answer
-        if (held is not None and held.kind == Kind.SHORT and held.acknowledged
-                and held.answer.receive_epoch == self._receive_epoch
-                and held.generation == self._peer_generation
-                and value is not None and value == held.answer.peer_control
-                # Opening v7/v38 have no stock repeat-answer tape.
-                and not (value in (7, 38) and self._receive_epoch == 0
-                         and not self._receive_active)):
+        if self._taken_short(value):
             # Row 35b: taken shorts retain their word, including U27
             # (VE3KPG-40 12-12 19:39Z, K4MSU-80 12:52Z,
             # WS8EOC-40 14:23Z).
-            return held.answer.word
+            return self._held_answer.answer.word
         position, previous = 0, None
         if value is not None and value < 48:
             for registered in reversed(self.events):
@@ -6705,9 +6710,13 @@ class P4Turn:
         taken = (answer.ack_identity is not None and self._last_ack is not None
                  and answer.ack_identity == self._last_ack[0]
                  and answer.receive_epoch == self._last_ack[1].receive_epoch)
+        # Row 35b: a missed reply to a copy cannot undo the word already
+        # keyed for that short (WS8EOC-40 12-30 v13/B 106.576–114.076).
+        copy = taken or (self.breakin == 'stock' and obs.kind == Kind.SHORT
+                         and self._taken_short(obs.value))
         self._held_answer = HeldAnswer(obs.kind, obs.stream_sample, answer,
                                       dict(pending), self._peer_generation,
-                                      acknowledged=taken, copy=taken)
+                                      acknowledged=taken, copy=copy)
         return answer
 
     def chirp_follows(self, obs):
@@ -7058,9 +7067,7 @@ class P4Turn:
         for sample, pending in self.pending.items():
             if (abs(due-self.answer_at(sample, Kind.BODY)) <= self.fs//10
                     and self._heard_counter(sample, pending.get('word'))):
-                # Row 28: a counter heard in this slot, however far it was
-                # read, owes the data body, never the request again
-                # (WS8EOC-40 12-19 15:30Z 43.460 asked again to the end).
+                # Rows 28/29: answer the counter on its own raster.
                 self._answer_heard_counter(due, sample)
                 return self._next
         request = self._request_standing() if self.state == State.IRS_BREAKIN else None
@@ -8435,13 +8442,7 @@ class P4Turn:
         if self.breakin == 'stock' and not self._counter_bytes_waiting() and not self._closing_failure:
             # Row 29: KY2D answers N9VC's 1481.811 counter with V27
             # at 1482.737; N9VC keeps the sending turn at 1483.060.
-            self._recover_peer_turn()
-            self.next_offer_at = None
-            # V27 starts the peer's short cycle even after a normal offer.
-            self._release_counter_guard()
-            self._next = Proposal(Kind.WORD, due, word='V27', state=State.IRS_ANSWER,
-                                  purpose='peer-grant' if empty_turn(incoming.frame.status, incoming.frame.data)
-                                  else None)
+            self._grant_counter(due, incoming)
             return
         if self.breakin == 'stock':
             # Rows 22/28: k0003 1460.011 -> 1460.937 is a counter
@@ -8458,21 +8459,45 @@ class P4Turn:
         self._gateway_first_data = False
         self._begin_data_turn(due, State.ISS_DATA_ACK)
 
+    def _grant_counter(self, due, incoming=None):
+        self._recover_peer_turn()
+        self.next_offer_at = self._offer_unanswered = None
+        self._release_counter_guard()
+        grant = incoming is None or empty_turn(incoming.frame.status, incoming.frame.data)
+        self._next = Proposal(Kind.WORD, due, word='V27', state=State.IRS_ANSWER,
+                              purpose='peer-grant' if grant else None,
+                              current_slot_accepted=incoming is not None)
+
     def _heard_counter(self, sample, word):
-        """Row 28: the Y27 head in our request's answer slot is the counter,
-        its body read or not, and we hold bytes for it."""
-        return (self.breakin == 'stock' and self.state == State.IRS_BREAKIN
-                and word is not None and word.word == 'Y27' and not word.weak
-                and not self._long_peer_open()
-                and self.last is not None and self.last.kind == Kind.BODY
-                and self._in_answer_slot(sample, self.last)
-                and self.sends_data and self.allow_breakin and self._counter_bytes_waiting()
-                and self.close_context is None
-                and not self._closing_failure)
+        if (self.breakin != 'stock' or self.state != State.IRS_BREAKIN
+                or word is None or word.word != 'Y27' or word.weak
+                or self._long_peer_open() or self.close_context is not None
+                or self._closing_failure or self.last is None or self.last.kind != Kind.BODY
+                or not self._in_answer_slot(sample, self.last)):
+            return False
+        if self._bytes_waiting():
+            return self.sends_data and self.allow_breakin and self._counter_bytes_waiting()
+        # Only the request answering a checked idle offer establishes
+        # this crossing. A retry behind an unread normal has no such
+        # receipt (WS8EOC-80 12-13 108.460).
+        pending = self.pending.get(sample, {})
+        offer = self.last.ack_identity
+        return (self._requested_last() and self._normal_offer_standing()
+                and offer is not None and empty_turn(Status.from_byte(offer[0]), offer[1])
+                and (word.extent_s is None or word.extent_s > .50)
+                and pending.get('counter_head') == self.last.stream_sample
+                and pending.get('body') is None and not self.app_done)
 
     def _answer_heard_counter(self, due, sample):
-        # A requester holding bytes answers the counter with them (k0003 1460.937).
         self._blocked_redue = False
+        if not self._bytes_waiting():
+            # Row 29: grant the counter without taking its unread field.
+            # K4MSU-40 12-30 kept its normal c1 raster from the Y27 at
+            # 177.122. Another request covers the next packet at +1.250.
+            self._grant_counter(due)
+            self._next = replace(self._next, current_slot=sample)
+            return
+        # Row 28: a requester holding bytes answers with them (k0003 1460.937).
         self._heard, self._heard_at = 'Y27', None
         self._counter_body(due, read=False)
         # The counter's head is the slot we answer: the body stays an

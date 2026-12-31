@@ -5,9 +5,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+from pathlib import Path
+
+from . import public_data
 
 POLICIES = ('off', 'contacts', 'everything')
 OFF_WARNING = 'Recording off: session and contact audio will not be saved.'
+
+
+def capture_root(config=None) -> Path:
+    if config and config.audio.capture_dir:
+        return Path(config.audio.capture_dir).expanduser()
+    return public_data.data_root() / 'captures'
 
 
 def add_recording_argument(parser):

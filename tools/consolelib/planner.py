@@ -7,7 +7,7 @@ writes a JSON file. It opens no port, radio or audio device. The file is the
 whole agreement: `executor` calls only the stations in it, and the operator may
 reorder, delete or edit its steps before running it or between runs.
 
-    goal      send, receive or both for Winlink mail, chat, reach or sound
+    goal      send, receive or both for station mail, chat, reach or sound
     limits    minutes, tries at each station over all bands and modes, the power every step uses, and
               how often mail that may have gone is offered again
     words     each mode's own `console MODE campaign` words, used for every call
@@ -71,7 +71,7 @@ def parser():
     make = top.add_subparsers(dest='action', required=True)
     new = make.add_parser('new', help='write a plan and show it', allow_abbrev=False)
     new.add_argument('--goal', choices=tuple(GOALS), required=True,
-                     help='what the plan is for: send or receive Winlink mail or both, chat, reach every station, '
+                     help='what the plan is for: send or receive mail or both, chat, reach every station, '
                           'or sound the bands')
     new.add_argument('--band', type=int, nargs='+', required=True, help='the bands it may use')
     new.add_argument('--minutes', type=positive, default=60.0,
@@ -85,9 +85,9 @@ def parser():
     new.add_argument('--reoffers', type=int, default=REOFFERS, choices=range(REOFFERS + 1),
                      help='offer mail that may have gone again at most this many times, with the same message '
                           'ID; the recipient may get more than one copy, and 0 turns it off (default %(default)s)')
-    new.add_argument('--sound', nargs='+', choices=tuple(sounding.SIGNALS), default=[],
-                     help='first send these short signals on each band and use the reports; wspr is the one to '
-                          'try first, because ft8, cw and rtty call CQ for reports and make no contacts')
+    new.add_argument('--sound', nargs='+', type=operator.waveform_name, choices=tuple(sounding.SIGNALS), default=[],
+                     help="sound each band before calling. Try wspr or ohfd for a beacon, radev2 or pacev1 for digital voice, "
+                          'or hear- names to listen only. FT8, CW and RTTY call CQ for reports and make no contacts')
     rfgain.add_choice(new)
     pskreporter.add_choice(new)
     wsprnet.add_choice(new)
@@ -152,10 +152,11 @@ def mode_args(plan, name):
     if plan['limits']['power_w']:
         words += ['--power', f'{plan["limits"]["power_w"]:g}']
     args = console.parser_for(mode).parse_args(words + ['--execute'])
-    if args.mail not in (None, 'wl'):
-        raise ValueError('A plan sends and receives Winlink mail only. Use --mail wl.')
-    args.mail = 'wl'
     return mode, args
+
+
+def post_words(words):
+    return '--mail=rp' in words or any(a == '--mail' and b == 'rp' for a, b in zip(words, words[1:]))
 
 
 def default_words(name, goal, given):
@@ -164,7 +165,7 @@ def default_words(name, goal, given):
     named = {word.split('=', 1)[0] for word in words}
     if not named & {'--sense', '--pounce', '--force'}:
         words.append('--sense')
-    if goal in ('send', 'both') and '--send' not in named:
+    if goal in ('send', 'both') and '--send' not in named and not post_words(words):
         words += ['--send', 'outbox']
     if name == 'vara' and '--bw' not in named:
         from .vara import BANDWIDTHS
@@ -219,9 +220,11 @@ def channel_for(peers, calls):
                  if call.answered and call.centre_hz in listed), peers[0])
 
 
-def call_steps(plan, known, now):
+def call_steps(plan, known, now, *, auto_outbox=()):
     """Every open station the limits allow, unranked, and what the rosters had to say about it."""
+    from . import gateways, mailsystem
     found, notes = [], []
+    saved = mailsystem.setting()
     tried = defaultdict(list)
     for call in known.outcomes:
         tried[call.mode, call.call, call.band_m].append(call)
@@ -230,6 +233,8 @@ def call_steps(plan, known, now):
             notes.append(f'{name} does not use these bands.')
             continue
         mode, args = mode_args(plan, name)
+        if name in auto_outbox:
+            args.send = None
         open_now, said = roster.channels(mode, args.band, now, skip=args.skip, args=args)
         notes += [f'{name}: {note}' for note in said]
         if not open_now:
@@ -240,10 +245,17 @@ def call_steps(plan, known, now):
             notes.append(f'{name}: the station list is {age} days old; `console peers refresh {name}` updates it.')
         stations = defaultdict(list)
         for peer in open_now:
-            stations[peer['call'].upper(), peer['band_m']].append(peer)
-        for (call, band), peers in stations.items():
+            services = gateways.systems(peer)
+            system = args.mail or (services[0] if len(services) == 1 else saved)
+            if not system or system == 'rp' and 'rp' not in services:
+                notes.append(f"{peer['id']} needs a listed or chosen mail service.")
+                continue
+            if system == 'rp':
+                mailsystem.choose(mode, peer, args)
+            stations[peer['call'].upper(), peer['band_m'], system].append(peer)
+        for (call, band, system), peers in stations.items():
             peer = channel_for(peers, tried[name, call, band])
-            found.append(dict(do='call', mode=name, call=call, band_m=band, peer_id=peer['id'],
+            found.append(dict(do='call', mode=name, call=call, mail=system, band_m=band, peer_id=peer['id'],
                               centre_hz=peer['centre_hz'], dial_hz=peer['dial_hz'],
                               hours=peer.get('hours') or '', state='waiting', results=[]))
     return found, notes
@@ -385,17 +397,21 @@ def chat_steps(plan, calls, now):
     return found
 
 
-def send_word(name, words):
-    """What one mode's words name to send, or None. VARA sends a test message whenever it is told to transmit."""
+def send_word(name, words, system='wl'):
+    """What one mode's words name to send, or None."""
     given = {}
     for word, value in zip(words, [*words[1:], '']):
         option, joined, own = word.partition('=')
         given[option] = own if joined else value
-    return given.get('--send') or (mail.DELIVERY if name == 'vara' and given.get('--direction') == 'tx' else None)
+    return given.get('--send') or (mail.DELIVERY if system == 'wl' and name == 'vara' and given.get('--direction') == 'tx' else None)
 
 
-def sends(plan):
-    return {named for name, words in plan['words'].items() if (named := send_word(name, words))}
+def sends(plan, system='wl', steps=None):
+    calls = [s for s in (plan['steps'] if steps is None else steps) if s['do'] == 'call']
+    names = {s['mode'] for s in calls if s.get('mail', 'wl') == system}
+    return {named for name, words in plan['words'].items()
+            if (name in names if calls else post_words(words) == (system == 'rp'))
+            and (named := send_word(name, words, system))}
 
 
 def message_id(path):
@@ -450,17 +466,23 @@ def held_note(done):
     return f'{", ".join(done)} is not offered: a gateway said it already has it'
 
 
-def send_notes(plan):
+def send_notes(plan, steps):
+    from . import mailsystem
     said = []
-    if mail.AGAIN in sends(plan):
+    named = sends(plan, steps=steps)
+    if mail.AGAIN in sends(plan, 'rp', steps):
+        rows = mailsystem.post_again()
+        plan['post_retry'] = mailsystem.post_batch(rows)
+        said.extend(mailsystem.post_lines(dict(post=rows)))
+    if mail.AGAIN in named:
         batch = plan['again'] = mail.unfinished()
         said += mail.retry_notes(batch, mail.retry_paths(batch))
     if plan['goal'] not in ('send', 'both'):
         return said
-    done = files(sends(plan) - {mail.AGAIN})[1]
+    done = files(named - {mail.AGAIN})[1]
     if done:
         said.append(held_note(done) + '.')
-    if mail.OUTBOX in sends(plan) and not files({mail.OUTBOX})[0]:
+    if mail.OUTBOX in named and not files({mail.OUTBOX})[0]:
         said.append(f'no message is waiting in {mail.outbox_directory()}, so there is nothing to send yet; '
                     'write one with `console wl mail new`, or name one with --send.')
     return said
@@ -493,8 +515,14 @@ def build(goal, bands, given, *, minutes=60.0, power_w=None, tries=2, limit=20, 
     elif goal == 'sound':
         waiting = []
     else:
-        waiting, said = call_steps(plan, known, now)
-        plan['notes'] += said + send_notes(plan)
+        auto_outbox = [name for name, words in given.items() if goal in ('send', 'both')
+                       and not post_words(words) and not any(w.split('=')[0] == '--send' for w in words)]
+        waiting, said = call_steps(plan, known, now, auto_outbox=auto_outbox)
+        for name in auto_outbox:
+            if any(s['mode'] == name for s in waiting) and all(
+                    s['mail'] == 'rp' for s in waiting if s['mode'] == name):
+                plan['words'][name] = default_words(name, goal, [*given[name], '--mail', 'rp'])
+        plan['notes'] += said + send_notes(plan, waiting)
         if peer := plan.get('again', {}).get('p2p'):
             waiting = [step for step in waiting if step['call'] == peer]
             if not waiting:
@@ -508,7 +536,7 @@ def build(goal, bands, given, *, minutes=60.0, power_w=None, tries=2, limit=20, 
             chosen[step['call']] += 1
             if chosen[step['call']] > tries:
                 waiting.remove(step)
-    first = []
+    first, upload = [], None
     for signal in sound:
         if signal not in sounders:
             plan['notes'].append(f'no {signal} sounder is installed; the plan goes on without it.')
@@ -518,7 +546,13 @@ def build(goal, bands, given, *, minutes=60.0, power_w=None, tries=2, limit=20, 
                               minutes=sounders[signal].minutes,
                               why=f'{sounding.SIGNALS[signal]}, to show whether {band} m is open and where to'))
         if first and first[-1]['signal'] == signal:
-            first[-1]['minutes'] = round(first[-1]['minutes'] + sounders[signal].asking, 1)
+            sounder = sounders[signal]
+            if isinstance(sounder, sounding.Asker) and sounder.asking:
+                upload = first[-1]
+            else:
+                first[-1]['minutes'] = round(first[-1]['minutes'] + sounder.asking, 1)
+    if upload:
+        upload['minutes'] = round(upload['minutes'] + sounding.Asker.UPLOAD_S / 60, 1)
     cost, spent = durations(calls), sum(step['minutes'] for step in first)
     for step in waiting:
         if spent >= minutes or len(plan['steps']) >= limit:
@@ -535,6 +569,15 @@ def build(goal, bands, given, *, minutes=60.0, power_w=None, tries=2, limit=20, 
     plan['steps'] = first + plan['steps']
     for number, step in enumerate(plan['steps'], 1):
         step['id'] = number
+        if step.get('mail') == 'rp':
+            name = step['mode']
+            if send_word(name, plan['words'][name], 'rp') not in (None, mail.AGAIN):
+                from . import arm, campaign, mailsystem
+                mode, args = mode_args(plan, name)
+                peer = next(p for p in roster.peers(mode) if p['id'] == step['peer_id'])
+                way, _ = modes.arms_at(mode, args, peer)[0]
+                preview = arm.plan(mode, campaign.step_args(way, peer), now)
+                step['messages'] = list(mailsystem.post_lines(preview))
     return plan
 
 
@@ -552,6 +595,20 @@ def load(path):
     plan = json.loads(Path(path).read_text(encoding='utf-8'))
     if not isinstance(plan, dict) or plan.get('schema') != SCHEMA:
         raise ValueError(f'{path} is not a plan this console wrote.')
+    for step in plan['steps']:
+        if step['do'] != 'sound':
+            continue
+        signal = operator.waveform_name(step['signal'])
+        if signal == step['signal']:
+            continue
+        step['signal'] = signal
+        if 'freedv' in step:
+            step['radev2'] = step.pop('freedv')
+        for result in step['results']:
+            for key in ('heard_us', 'we_heard'):
+                for row in result.get(key, ()):
+                    if row.get('mode'):
+                        row['mode'] = operator.report_mode(row['mode'])
     return plan
 
 
@@ -572,7 +629,7 @@ def spell(plan):
         yield 'PSKReporter is told whom the soundings hear.'
     if plan.get('wsprnet') and any(step.get('signal') in sounding.FOR_WSPRNET for step in plan['steps']):
         yield 'WSPRnet is told whom the WSPR soundings hear.'
-    if sends(plan) and plan['goal'] in ('send', 'both'):
+    if (sends(plan) or sends(plan, 'rp')) and plan['goal'] in ('send', 'both'):
         yield (f'Mail that may have gone is offered again at most {limits["reoffers"]} time(s), with the same '
                'message ID; its recipient may then get more than one copy.' if limits['reoffers'] else
                'Mail that may have gone is not offered again.')
@@ -585,9 +642,13 @@ def spell(plan):
                 if step['do'] == 'call' else
                 f'sound {step["signal"]:11} {step["band_m"]:>3} m' if step['do'] == 'sound' else
                 f'{step["mode"]:6} chat      {step["band_m"]:>3} m')
+        if step.get('mail'):
+            what += '  ' + step['mail'].upper()
         chance = f'  {in_ten(step["chance"])}' if 'chance' in step else ''
         yield f'{step["id"]:>3}  {what}{chance}' + ('' if step['state'] == 'waiting' else f'  [{step["state"]}]')
         yield f'       {step["why"]}'
+        for line in step.get('messages', ()):
+            yield f'       {line}'
         for result in step['results']:
             yield f'       {result["at"][:16]}Z  {result["said"]}'
     waiting = sum(step.get('minutes', 0) for step in plan['steps'] if step['state'] == 'waiting')
@@ -606,14 +667,31 @@ def station_config():
     return config.load(path) if path.is_file() else None
 
 
+def voice_dials(plan, cfg):
+    """Keep the choices shown when the plan was made, across saves and restarts."""
+    from . import radev2_sound as voice
+    for mode in ('radev2', 'pacev1'):
+        steps = [s for s in plan['steps'] if s.get('signal') in (mode, 'hear-' + mode)]
+        if steps:
+            watts = sounding.stated_power(cfg, plan['limits']['power_w'])
+            with voice.viewer(cfg, mode) as client:
+                for step in steps:
+                    step[mode] = voice.choose(client, step['band_m'], cfg, watts, step['signal'] == mode, mode)
+
+
 def sends_of(plan, cfg):
     """What the soundings still waiting would send, band by band."""
     bands = defaultdict(list)
+    choices = defaultdict(dict)
     for step in plan['steps']:
         if step['do'] == 'sound' and step['state'] == 'waiting':
             bands[step['signal']].append(step['band_m'])
+            mode = step['signal'].removeprefix('hear-')
+            if mode in ('radev2', 'pacev1') and mode in step:
+                choices[step['signal']][step['band_m']] = step[mode]
     return [row for signal, listed in bands.items()
-            for row in sounding.preview(signal, listed, plan['limits']['power_w'], cfg)]
+            for row in sounding.preview(signal, listed, plan['limits']['power_w'], cfg,
+                                        **({'choices': choices[signal]} if signal in choices else {}))]
 
 
 def spell_sends(rows):
@@ -621,11 +699,15 @@ def spell_sends(rows):
         where = f'  {row["signal"]} on {row["band_m"]} m: '
         if row['why_not']:
             yield where + f'not sent: {row["why_not"]}'
+        elif 'dial_reason' in row and 'times' not in row:
+            yield where + f'{row["dial_reason"]}. Listens on USB and sends nothing'
         elif 'times' not in row:
             yield where + f'listens on dial {row["dial_hz"] / 1e6:.4f} MHz and sends nothing'
         else:
             yield (where + f'sends "{row["text"]}" {row["times"]} time(s), {row["seconds"]:.0f} s each, between '
                    f'{row["low_hz"] / 1e6:.4f} and {row["high_hz"] / 1e6:.4f} MHz'
+                   + (f', dial {row["dial_hz"] / 1e6:.4f} MHz USB' if row['signal'] == 'ohfd' else '')
+                   + (f', USB dial {row["dial_reason"]}' if 'dial_reason' in row else '')
                    + (f', at {spell_power(row["power_w"])}' if row['power_w'] else ''))
 
 
@@ -666,6 +748,8 @@ def run(argv):
     if skipped:
         plan['notes'].append(f'{len(skipped)} past call(s) could not be read and were left out.')
     path = args.out or operator.data_root() / 'plans' / f'{now:%Y%m%dT%H%M%SZ}-{args.goal}.json'
+    if cfg is not None:
+        voice_dials(plan, cfg)
     save(plan, path)
     print('\n'.join(spell(plan)))
     if cfg is not None:
@@ -679,3 +763,124 @@ def run(argv):
         return executor.run(plan, path)
     print(f'Nothing was transmitted. To start it: console plan run {path}')
     return 0
+
+
+def mail_channels(room, rows, cfg, now):
+    """Score the saved channels once. Each copy supplies its own visit counts."""
+    from hfmodem.bateleur.ale.gateway import destination
+    from hfmodem.bateleur.ale.history import History
+    from hfmodem.contact.mailgate import Book
+    from hfmodem.mailroom.route import Step
+    from . import directory, gateways, mailgate
+
+    known = evidence(outcomes.read(), reports=recent_reports(now))
+    wanted = {r['target_name'].upper() for r in rows if r['target_net'] in ('wl', 'rp', 'chat')}
+    named = set()
+    if cfg and (ale := cfg.protocols.get('ale')):
+        named.update(ale.options.get('gateways', ()))
+    if any(r['target_net'] == 'rp' for r in rows):
+        wanted.update(room.waiting_calls())
+    book = Book(operator.data_root(), room.mycall, clock=now.timestamp)
+    heard = {}
+    if book.path and book.path.exists():
+        for item in History(book.path, now.timestamp).recent():
+            heard.setdefault((item.via, item.dial), item.quality)
+    channels = {}
+
+    def add(kind, system, call, dial, mode, width, *, peer_id='', reason='', needs='', hours=''):
+        band = gateways.band_for(dial + gateways.DIAL_OFFSET_HZ)
+        if not band or call == room.mycall:
+            return
+        if not cfg or not room.mycall:
+            needs = 'Set up the station file and callsign.'
+        elif not cfg.station.transmit:
+            needs = 'Station transmit is disabled. Check transmit under [station] in the station file.'
+        if hours and not roster.hours_open(hours, now.hour)[0]:
+            needs = f'Outside listed hours {hours} UTC.'
+        quality = heard.get((gateways.base(call), dial))
+        if quality is not None:
+            reason += f' ALE quality {quality}/100.'
+        step = Step(kind, call, dial, mode, system, now, reason=reason, needs=needs, peer_id=peer_id, width=width)
+        key = kind, system, call, mode, dial, width
+        if key not in channels or channels[key]['route'].needs:
+            channels[key] = dict(do='call', call=call, mode=mode, band_m=band, hours=hours, route=step)
+
+    def fixed(system, call, dial, pairs, reason, *, hours='', needs='', gateway=False):
+        kind = 'gateway' if gateway else 'direct'
+        try:
+            visit = mailgate.fixed_plan(operator.station_file(), system, call, dial, pairs, cfg=cfg)
+        except (ValueError, OSError) as exc:
+            mode, width = pairs[0].lower().split('/')
+            add(kind, system, call, dial, mode, int(width), reason=reason, needs=needs or str(exc), hours=hours)
+        else:
+            move = visit.once
+            add(kind, system, call, dial, move.mode, move.width, reason=reason, needs=needs, hours=hours)
+
+    listed = set(named)
+    for name in modes.KNOWN:
+        mode = modes.resolve(name)
+        permitted = roster.licensed(name, cfg)
+        for p in roster.peers(mode):
+            if p.get('inactive_since') or p.get('service_code') or p.get('kind') in ('chat', 'talked'):
+                continue
+            call, dial, width = p['call'].upper(), p['dial_hz'], p.get('bw_hz')
+            hours = p.get('hours') or ''
+            systems = gateways.systems(p)
+            if 'rp' in systems:
+                listed.add(call)
+            for system in systems:
+                add('gateway', system, call, dial, name, width, peer_id=p['id'], hours=hours,
+                    needs='' if permitted(p) else 'Outside the station profile.')
+            if call in wanted or call in named and 'rp' not in systems:
+                pairs = [f'{name.upper()}/{width or 2500}']
+                if call in wanted and (not systems or 'wl' in systems):
+                    fixed('wl', call, dial, pairs, 'Listed station.', hours=hours)
+                if call in wanted and (not systems or 'rp' in systems):
+                    fixed('rp', call, dial, pairs, 'Requires a signed answer.', hours=hours)
+                if call in named and 'rp' not in systems:
+                    fixed('rp', call, dial, pairs, 'Named RadioPost gateway.', hours=hours, gateway=True)
+    for item in book.recent():
+        n = item.notice
+        open_now = n.hours == '24' or any(int(s[:2]) <= now.minute < int(s[3:]) for s in n.hours.split(','))
+        for service in n.services:
+            call, system = destination(n.call, service), service[:2].lower()
+            gateway = system == 'rp' and call in listed
+            for dial in n.dials:
+                fixed(system, call, dial, n.pairs, 'Heard an unsigned announcement.',
+                      needs='' if open_now else f'Listens at minutes {n.hours} UTC.', gateway=gateway)
+    for call in reversed(known.outcomes):
+        if call.answered and call.call in wanted and call.mode in modes.KNOWN:
+            dial = call.centre_hz - gateways.DIAL_OFFSET_HZ
+            pairs = [f'{call.mode.upper()}/{w}' for w in operator.WIDTHS.get(call.mode, (2500,))]
+            fixed('wl', call.call, dial, pairs, 'Answered before.')
+            if call.call not in listed:
+                fixed('rp', call.call, dial, pairs, 'Requires a signed answer.')
+    if any(r['target_net'] == 'chat' for r in rows):
+        for p in directory.stations(now=now):
+            if p['kind'] in ('chat', 'talked') and p['call'] in wanted:
+                needs = ' '.join(p['warnings'])
+                if not directory.MODES[p['mode']].records().takes_mail:
+                    needs = 'This CHAT mode cannot send VMail.'
+                add('direct', 'chat', p['call'], p['dial_hz'], p['mode'], p['bw_hz'],
+                    reason='CHAT station.', needs=needs)
+    score({'steps': []}, channels.values(), known, now)
+    return list(channels.values())
+
+
+def mail_routes(room, rows, now):
+    from dataclasses import replace
+    from hfmodem.mailroom.route import plan
+    from . import radiopost
+    cfg = station_config()
+    channels = mail_channels(room, rows, cfg, now) if any(r['form'] not in ('internet', 'lx') for r in rows) else []
+    local = radiopost.office_routes(room, now) if any(r['form'] == 'rp' for r in rows) else []
+    for row in rows:
+        visits = dict(room._rows('SELECT station,count(*) FROM attempt WHERE copy=? GROUP BY station', row['copy_id']))
+        ranked = []
+        for item in sorted(channels, key=lambda c: turn(dict(c, visits=visits.get(c['call'], 0)))):
+            step = item['route']
+            why = item['why'] if not step.reason or item['why'] != 'on the current station list' else ''
+            if tries := visits.get(step.station):
+                why += f' ({tries} previous attempts)'
+            ranked.append(replace(step, chance=item['chance'], reason=(step.reason + ' ' + why).strip()))
+        yield row, plan(room, row, now=now, channels=local + ranked, held=cfg.held_mail.named if cfg else ())

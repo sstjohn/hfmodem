@@ -148,9 +148,24 @@ def test_short_tones_are_shown_as_answers():
     peer.linked_burst = lambda: Burst(peer.pattern_mode, (), pattern=ack)
     b.send_to(a)
     line = "answer, 500 Hz short tones: carry on with new data at this speed"
-    assert told(b)[-1] == ("tx", line) and told(a)[-1] == ("rx", line)
+    assert told(b)[-1] == ("tx", line + " ack=5+0")
+    assert told(a)[-1] == ("rx", line + " ack=0")
     for station in a, b:
         station.modem.stop()
+
+
+def test_the_receipt_in_a_reply_precedes_the_data_that_queues_more_bytes():
+    runtime = MercuryRuntime(None, contact=Contact())
+    state = runtime.state
+    state.tx = SimpleNamespace(window={0: object()}, left=81)
+
+    def reply(*args):
+        state.tx.left = 0
+        state.events.extend([("buffer", 0), ("data_received", b"FS +\r")])
+
+    state.heard = reply
+    runtime._hear(CONTROL, SimpleNamespace(payload=b"", snr=10), 0.)
+    assert list(state.events) == [("arrived", 0), ("buffer", 0), ("data_received", b"FS +\r")]
 
 
 def test_pieces_that_arrive_are_reported_before_their_block_is_whole():
@@ -164,6 +179,7 @@ def test_pieces_that_arrive_are_reported_before_their_block_is_whole():
         b.send_to(a)
     left = [args[0] for name, *args in a.host.events if name == "modem_arrived"]
     held = [args[0] for name, *args in a.host.events if name == "modem_buffer"]
+    assert any(line.endswith(f' ack={6000 - left[-1]}') for way, line in told(a) if way == 'rx')
     assert left == sorted(left, reverse=True) and 0 < left[-1] < 6000 == held[-1] == a.modem.unacknowledged
     for station in a, b:
         station.modem.stop()
@@ -556,7 +572,13 @@ def test_mail_with_builtin_waveforms(monkeypatch, capsys):
 
     def advance(seconds):
         if peer.runtime.state.when < state.when:
+            before = len(session.sent_mids)
             peer.send_to(lane)
+            if len(session.sent_mids) > before:
+                call = lane.runtime.attached.observer
+                first, last = session.proposals[0].span
+                assert call.confirmed() == first < last
+                assert f"0/{last - first} bytes confirmed" in call.client.screen.describe()
         else:
             assert state.when < 1000
             lane.runtime.step(round(state.when*CARD), np.zeros(96))

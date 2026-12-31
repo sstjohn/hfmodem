@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.core.contact_end import CallAnswer
 from hfmodem.station import mail_call
 from hfmodem.station.mail_call import MailCall
 from hfmodem.winlink import B2FSession, compose
@@ -45,6 +46,87 @@ def modem():
     return modem
 
 
+def test_sabir_station_mail_moves_bytes_both_ways():
+    from hfmodem.tests.sabir.test_hostapi import _StubAir
+
+    def endpoint(source, target, role, mid):
+        rig = SimpleNamespace(max_key_s=30, ptt=SimpleNamespace(settle_s=0))
+        station = SimpleNamespace(cfg=SimpleNamespace(rig=rig))
+        lane = SimpleNamespace(waveform=SimpleNamespace(name='sabir'), station=station, air=_StubAir())
+        modem = mail_call.attach(lane, lambda: False)
+        message = compose(source, target, 'report', 'hello', mid=mid)
+        session = B2FSession(source, target=target, role=role, outbox=[message])
+        call = MailCall.on_lane(modem, session, lane)
+        modem.start(call)
+        modem.set_mycall([source])
+        modem.set_bandwidth('500')
+        return call, modem.modem
+
+    a, caller = endpoint('K1ABC', 'W9SSJ-10', 'calling', 'CALLER000001')
+    b, answer = endpoint('W9SSJ-10', 'K1ABC', 'answering', 'ANSWER000001')
+    answer.configure_data(bandwidth_hz=500)
+    answer.set_calls(['W9SSJ', 'W9SSJ-10'])
+    answer.set_listen(True)
+    a.modem.connect('K1ABC', 'W9SSJ-10')
+    for _ in range(300):
+        for end, peer, call in ((caller, answer, a), (answer, caller, b)):
+            end.after_step()
+            if call.connected:
+                call.client.poll()
+                call.client.session.wait_saved()
+            if not end.link.outbox and end.fsm._kind == 'turnreq' and end.fsm._deadline:
+                end.fsm.on_timer(end.fsm._deadline)
+            while end.link.outbox:
+                peer.link.on_air(end.link.outbox.pop(0))
+        if a.client.done and b.client.done and a.confirmed() == a._given and b.confirmed() == b._given:
+            break
+    assert a.client.done and b.client.done
+    assert a.confirmed() == a._given > 0 and b.confirmed() == b._given > 0
+    assert a.display_confirmed() == a._given and b.display_confirmed() == b._given
+    assert a.client.session.sent_mids == ['CALLER000001']
+    assert b.client.session.sent_mids == ['ANSWER000001']
+    a.modem.disconnect()
+    for _ in range(10):
+        for end, peer in ((caller, answer), (answer, caller)):
+            if not end.link.outbox and end.fsm._deadline:
+                end.fsm.on_timer(end.fsm._deadline)
+            while end.link.outbox:
+                peer.link.on_air(end.link.outbox.pop(0))
+        if a.down and b.down:
+            break
+    assert a.down and a.orderly and b.down and b.orderly
+    a.modem.stop()
+    b.modem.stop()
+
+
+@pytest.mark.parametrize('reply', ['refusal', 'disconnect', 'local'])
+def test_only_a_sabir_reply_counts_as_an_answer(reply):
+    from hfmodem.sabir.arq import wire
+    from hfmodem.tests.sabir.test_hostapi import _StubAir
+
+    rig = SimpleNamespace(max_key_s=30, ptt=SimpleNamespace(settle_s=0))
+    lane = SimpleNamespace(waveform=SimpleNamespace(name='sabir'), air=_StubAir(),
+                           station=SimpleNamespace(cfg=SimpleNamespace(rig=rig)))
+    modem = mail_call.attach(lane, lambda: False)
+    call = MailCall.on_lane(modem, B2FSession('K1ABC', target='W9SSJ'), lane)
+    modem.start(call)
+    modem.set_bandwidth('500')
+    modem.connect('K1ABC', 'W9SSJ')
+    fsm = modem.modem.fsm
+    if reply == 'refusal':
+        fsm.on_control(wire.Control.connect(fsm.session, wire.capabilities([4]), 'W9SSJ',
+                                            ack=True, xh=wire.CFAIL, destination='K1ABC'))
+        assert call.answer == 'W9SSJ answered but our Sabir capabilities do not match'
+    elif reply == 'disconnect':
+        fsm.on_control(wire.Control.ident(wire.DISC, fsm.session, 'W9SSJ'))
+        assert call.answer == 'W9SSJ ended the call before the link came up'
+    else:
+        modem.modem.transmission('refused', 'station moved')
+        assert call.failure == 'station moved' and call.answer is None
+    assert call.down and not call.connected
+    modem.stop()
+
+
 def test_accepted_mail_bandwidth(modem):
     seen = []
     width = SimpleNamespace(connected=lambda mode, bw: seen.append((mode, bw)))
@@ -65,11 +147,12 @@ def test_bytes_go_in_order_as_far_as_there_is_room(modem):
 
 
 def test_a_report_made_while_a_write_waits_for_the_modem_returns(modem):
+    modem.ROOM = 4096
+    modem.call.send(bytes(101))
     reported = threading.Event()
 
     def report():
-        with modem.lock:
-            modem.call.modem_buffer(0)
+        modem.acknowledge()
         reported.set()
 
     def gate():
@@ -77,8 +160,13 @@ def test_a_report_made_while_a_write_waits_for_the_modem_returns(modem):
         threading.Thread(target=report, daemon=True).start()
         assert reported.wait(5)
     modem.gate = gate
-    modem.call.send(b'abc')
-    assert modem.sent == b'abc'
+    modem.call.send(bytes(1749))
+    assert modem.sent == bytes(1850)
+    assert modem.call.confirmed() == 101
+    modem.call.modem_buffer(1749 - 72)
+    assert modem.call.confirmed() == 101 + 72
+    modem.acknowledge()
+    assert modem.call.confirmed() == 1850
 
 
 def test_bytes_for_a_link_that_has_just_ended_are_no_error(modem):
@@ -87,6 +175,8 @@ def test_bytes_for_a_link_that_has_just_ended_are_no_error(modem):
     modem.gate = gate
     modem.call.send(b'abc')
     assert modem.sent == b'' and modem.call.written
+    modem.call.modem_over(False, 0)
+    assert modem.call.confirmed() == 0
 
 
 def test_only_bytes_given_before_keying_count_and_the_screen_never_waits(modem):
@@ -256,10 +346,51 @@ def test_close_waits_for_replies_within_the_call_and_stop_limits(last_reply, clo
     assert call.orderly == (closed is not None)
 
 
+@pytest.mark.parametrize('post', [False, True])
+@pytest.mark.parametrize('refused', [False, True])
+def test_an_answer_before_link_up_is_distinct_from_a_local_warning(post, refused, capsys):
+    from hfmodem.goshawk.session import refusal
+
+    modem = Modem()
+    lane = SimpleNamespace(waveform=SimpleNamespace(name='data2g'), revive=lambda: True, active=False,
+                           modem_factory=lambda: modem)
+    modem.start = lambda observer: setattr(modem, 'call', observer)
+    modem.set_mycall = modem.set_bandwidth = lambda value: None
+    modem.stop = lambda: None
+
+    def connect(source, target):
+        if refused:
+            modem.call.modem_warning(CallAnswer(refusal(target, 2, 0)))
+            modem.call.modem_warning(CallAnswer(refusal(target, 2, 0)))
+        modem.call.modem_warning('Data2G receive queue overflow')
+        modem.call.modem_over(False, 0)
+        modem.call.modem_disconnected()
+
+    modem.connect = connect
+    if post:
+        session = SimpleNamespace(operator='N0CALL', called='KO0OOO', credential=SimpleNamespace(address='a@b.example'),
+                                  done=False, failure=None, log_lines=[], stage='calling',
+                                  sent=[], received=[], link_lost=lambda: None)
+        assert mail_call.run_radiopost(lane, session, 500) == 1
+    else:
+        session = B2FSession('N0CALL', target='KO0OOO')
+        assert mail_call.run_exchange(lane, session, 'KO0OOO', 500) == 1
+    out = capsys.readouterr().out
+    reason = 'KO0OOO heard us but is not listening for calls'
+    assert ('call answered: ' + reason in out) == refused
+    assert out.count(reason) == int(refused)
+    assert ('session ended: no link\n' in out) == refused
+    assert ('nothing answered' in out) != refused
+
+
 @pytest.fixture(params=['mercury', 'data2g', 'aether', 'ion'])
 def exchange(request, monkeypatch):
     modem = Modem()
     mode = request.param
+    if mode == 'sabir':
+        from hfmodem.sabir.host import modem_core
+        monkeypatch.setattr(modem_core, 'MailModem', lambda lane: modem)
+        modem.display_confirmed = 0
     lane = SimpleNamespace(waveform=SimpleNamespace(name=mode), revive=lambda: True, active=False,
                            advice=None, modem_factory=lambda: modem)
     modem.start = lambda observer: setattr(modem, 'call', observer)
@@ -272,8 +403,10 @@ def exchange(request, monkeypatch):
     else:
         modem.state = SimpleNamespace(last=None)
 
-    def run(tick, *, connect_at=0, outbox=(), **options):
-        session = B2FSession('N0CALL', target='N1CALL', outbox=list(outbox))
+    def run(tick, *, connect_at=0, outbox=(), closes=True, inbox_store=None, **options):
+        if not closes:
+            modem.disconnect = modem.abort = lambda: None
+        session = B2FSession('N0CALL', target='N1CALL', outbox=list(outbox), inbox_store=inbox_store)
 
         def connect(source, target):
             if modem.now == connect_at:
@@ -297,6 +430,79 @@ def exchange(request, monkeypatch):
         return code, modem.now
 
     return run
+
+
+@pytest.mark.parametrize('duplicate', [False, True])
+def test_mail_selected_at_the_greeting_counts_in_both_directions(exchange, capsys, duplicate, tmp_path):
+    from contextlib import closing
+    from hfmodem.mailroom.room import Room
+    from hfmodem.winlink import InboxStore
+
+    message = compose('N0CALL', 'N1CALL', 'report', b'text', mid='OWN000000001')
+    reply = compose('N1CALL', 'N0CALL', 'reply', b'back', mid='REPLY0000001')
+    peer = B2FSession('N1CALL', role='answering', target='N0CALL', outbox=[reply])
+    if duplicate:
+        peer.inbox.append(message)
+    data = peer.start()
+
+    def step(modem):
+        nonlocal data
+        if data:
+            modem.call.modem_data_received(data)
+            modem.call.client.session.wait_saved(5)
+            data = b''
+        else:
+            data = peer.feed(bytes(modem.sent))
+            modem.sent.clear()
+            modem.acknowledge()
+
+    path = tmp_path / 'mailroom' / 'room.db'
+    with closing(Room.open(path, mycall='N0CALL', outbox=tmp_path / 'outbox')) as room:
+        code, _ = exchange(step, outbox=[message], inbox_store=InboxStore(room=room))
+    out = capsys.readouterr().out
+    assert code == int(duplicate), out
+    assert 'result: received "reply"' in out
+    if duplicate:
+        assert 'session ended: not sent: OWN000000001' in out
+        assert 'the other station already had it' in out
+    else:
+        assert 'session ended: the exchange finished' in out and 'result: sent "report"' in out
+
+
+def test_greeting_selects_one_message_and_ff_confirms_it(exchange, capsys, tmp_path):
+    from contextlib import closing
+    from hfmodem.mailroom.room import Room
+    from hfmodem.winlink import InboxStore
+
+    message = compose('N0CALL', 'N1CALL', 'report', b'text', mid='OWN000000001')
+    replies = iter([b'[RMS-1.0-B2FHM$]\rN1CALL>\r', b'FS Y\r', b'FF\r'])
+
+    def step(modem):
+        call = modem.call
+        modem.ROOM = 4096
+        reply = next(replies)
+        if reply.startswith(b'FS'):
+            assert b'FC EM OWN000000001' in modem.sent
+            modem.gate = modem.acknowledge
+        else:
+            modem.acknowledge()
+        modem.sent.clear()
+        call.modem_data_received(reply)
+        modem.gate = None
+        if reply.startswith(b'FS'):
+            first, last = call.client.session.proposals[0].span
+            assert call.confirmed() == first < last
+            assert f'0/{last - first} bytes confirmed' in call.client.screen.describe()
+        elif reply == b'FF\r':
+            assert modem.sent == b'FQ\r'
+            assert call.client.session.proposals[0].confirmed
+
+    with closing(Room.open(tmp_path / 'room.db', mycall='N0CALL', outbox=tmp_path / 'outbox')) as room:
+        code, _ = exchange(step, outbox=[message], inbox_store=InboxStore(room=room))
+    out = capsys.readouterr().out
+    assert code == 0 and 'exchange failed' not in out
+    assert 'session ended: the exchange finished and the link was closed' in out
+    assert 'result: sent "report" (OWN000000001)' in out
 
 
 def test_slow_mail_can_finish_after_ten_minutes(exchange, capsys):
@@ -397,6 +603,12 @@ def test_short_mail_timeout_ends_call_before_a_late_answer(exchange):
     assert exchange(lambda modem: None, connect_at=120, timeout=60) == (1, 60)
 
 
+def test_a_call_nobody_answers_has_no_close_to_confirm(exchange, capsys):
+    assert exchange(lambda modem: None, connect_at=9999, timeout=60, closes=False)[0] == 1
+    out = capsys.readouterr().out
+    assert 'session ended: no link — nothing answered' in out and 'confirm' not in out
+
+
 def test_mail_progress_cannot_extend_the_hour(exchange, capsys):
     assert exchange(lambda modem: modem.call.modem_data_received(b'x')) == (1, 3600)
     assert 'mail: the 60-minute limit of one mail call was reached' in capsys.readouterr().out
@@ -454,7 +666,7 @@ def test_a_radiopost_call_lasts_while_the_gateway_is_heard(heard_for, ended, mon
     monkeypatch.setattr(mail_call, 'time', SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
     monkeypatch.setattr(mail_call, 'close', lambda *args: closed.append(now[0]))
     session = SimpleNamespace(operator='N0CALL', called='N1CALL', credential=SimpleNamespace(address='a@b.example'),
-                              done=False, failure=None, sent=[], received=[], tick=lambda **_: None)
+                              done=False, failure=None, sent=[], received=[], tick=lambda **_: None, link_lost=lambda: None)
     modem = SimpleNamespace(start=call.append, set_mycall=lambda calls: None, set_bandwidth=lambda width: None,
                             connect=lambda *calls: call[0].modem_connected('N0CALL', 'N1CALL', '500'))
     monkeypatch.setattr(mail_call, 'MailClient', lambda session, *_: SimpleNamespace(
@@ -498,3 +710,71 @@ def test_each_answer_counts_only_acknowledged_bytes_even_with_a_full_modem(modem
     lines = [line for line in capsys.readouterr().out.splitlines() if 'transfer:' in line]
     assert lines == ['  transfer: 10 of 25 bytes confirmed, 40%, 8 bit/s, 15 s left',
                      '  transfer: 10 of 25 bytes confirmed, 40%, 4 bit/s, 30 s left']
+
+
+@pytest.mark.parametrize('stop, done, hung_up_at', [(None, True, 60), (None, False, None), (10, False, 10)])
+def test_a_lost_sign_off_does_not_hold_the_link_open(stop, done, hung_up_at, monkeypatch, capsys):
+    now, events = 0, []
+    modem = Modem()
+    modem.session = SimpleNamespace(last_rx=0, peer_id_until=0)
+    session = SimpleNamespace(done=done, turn_due=False, log_lines=[], stage='finished')
+    call = modem.call = MailCall(modem, session, 'data2g')
+    call.connected = True
+    call.send(b'FQ\r')
+    modem.disconnect = lambda: events.append('disconnect')
+    modem.clean_tx_buffer = lambda: None
+    modem.abort = lambda: events.append('abort')
+    modem.stop = lambda: None
+
+    def hang_up():
+        events.append(('hang up', now))
+        call.modem_over(True, 3)
+        call.modem_disconnected()
+
+    modem.hang_up = hang_up
+
+    def sleep(_):
+        nonlocal now
+        now += 5
+
+    monkeypatch.setattr(mail_call, 'time', SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    mail_call.close(SimpleNamespace(active=False), call, lambda: stop is not None and now >= stop, 30)
+    if hung_up_at is None:
+        assert events == ['disconnect', 'abort']
+    else:
+        assert events[0] == 'disconnect' and events[1][0] == 'hang up'
+        assert hung_up_at <= events[1][1] <= hung_up_at + 5 and len(events) == 2
+    assert ('did not confirm the sign-off' in capsys.readouterr().out) == (stop is None and done)
+
+
+@pytest.mark.parametrize('exchange', ['mercury', 'data2g', 'aether', 'ion', 'modem73', 'ohf2800', 'sabir'], indirect=True)
+@pytest.mark.parametrize('last,acknowledged', [(b'FF\r', False), (b'FQ\r', True), (b'FQ\r', False)])
+@pytest.mark.parametrize('orderly', [True, False])
+def test_stop_during_close_reports_confirmed_messages(exchange, capsys, last, acknowledged, orderly):
+    message = compose('N0CALL', 'N1CALL', 'report', b'text', mid='OWN000000001')
+    replies = iter([b'[RMS-1.0-B2FHM$]\rN1CALL>\r', b'FS Y\r', last])
+    stop = threading.Event()
+
+    def step(modem):
+        if stop.is_set():
+            modem.call.modem_over(orderly, modem.held)
+            modem.call.modem_disconnected()
+            return
+        modem.ROOM = 4096
+        reply = next(replies)
+        if reply != last or acknowledged:
+            modem.acknowledge()
+        modem.call.modem_data_received(reply)
+        if reply == last:
+            modem.disconnect = stop.set
+
+    code, _ = exchange(step, outbox=[message], stopped=stop.is_set)
+    out = capsys.readouterr().out
+    if last == b'FQ\r' and not acknowledged:
+        assert code == 1 and 'mail: exchange failed' in out
+        assert 'sent and confirmed' not in out
+    else:
+        assert code == 0 and 'mail: exchange complete' in out and 'exchange failed' not in out
+        how = 'you closed the link' if orderly else 'N1CALL did not confirm the close'
+        assert f'session ended: the message was sent and confirmed; {how}' in out
+        assert 'result: sent "report" (OWN000000001)' in out

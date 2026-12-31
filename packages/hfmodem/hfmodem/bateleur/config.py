@@ -117,6 +117,17 @@ def validate_dsc(p: "ProtocolConfig", ctx: str, provided: frozenset[str] = froze
         raise ConfigError(f"{ctx}: addresses: a group identity begins with a single 0")
 
 
+def validate_flsu(p: "ProtocolConfig", ctx: str, provided: frozenset[str] = frozenset()) -> None:
+    if not p.enabled:
+        return
+    if not p.addresses or any(not (isinstance(a, str) and a.isascii() and a.isdigit()
+                                   and int(a) < 1024) for a in p.addresses):
+        raise ConfigError(f"{ctx}: addresses: this station's own number, 0 to 1023, then any "
+                          f"others it answers to, e.g. addresses = [\"40\"], not {list(p.addresses)!r}")
+    if set(p.options) - {"lead_in"} or p.options.get("lead_in", "each") not in ("each", "once"):
+        raise ConfigError(f"{ctx}: options: lead_in is \"each\" or \"once\"")
+
+
 def _ale_address(a) -> bool:
     """MIL-STD-188-141B A.5.2.4.4: 1 to 15 of A-Z and 0-9."""
     return isinstance(a, str) and 1 <= len(a) <= 15 and all(

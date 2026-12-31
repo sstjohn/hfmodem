@@ -289,11 +289,14 @@ def low_power(path, cfg):
 
 
 def drive(args):
-    from hfmodem.core import config
+    from hfmodem.core import audio_endpoints, config
     path = operator.station_file()
     cfg = config.load(path)
     if not cfg.station.transmit:
         raise ValueError('To measure drive, enable transmission in the station file.')
+    if (cfg.audio.output or '').startswith(audio_endpoints.PREFIX):
+        raise ValueError('hfmodem cannot read the Windows output volume in dB for this measurement. '
+                         'Use a fixed tx_drive and check ALC. Nothing was keyed.')
     if args.low_power:
         return low_power(path, cfg)
     print('Set the usual data mode and operating power. Use a dummy load or a clear frequency. '

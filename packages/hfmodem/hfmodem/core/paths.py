@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Per-user directories: XDG on POSIX, %LOCALAPPDATA%\\hfmodem on Windows."""
+from contextlib import contextmanager
 import os
+import tempfile
 from pathlib import Path
 
 
@@ -25,3 +27,19 @@ def config_dir():
 
 def cache_dir():
     return _user_dir('XDG_CACHE_HOME', '.cache', 'cache')
+
+
+# sun_path holds 104 bytes on macOS (108 on Linux), the terminating NUL included.
+SUN_PATH = 104
+
+
+@contextmanager
+def unix_address(path):
+    """``path`` as an AF_UNIX address, through a private short alias of its directory when it is too long."""
+    path = os.path.abspath(path)
+    if len(os.fsencode(path)) < SUN_PATH:
+        yield path
+        return
+    with tempfile.TemporaryDirectory(prefix='hfmodem-', dir='/tmp') as alias:
+        os.symlink(os.path.dirname(path), os.path.join(alias, 'd'))
+        yield os.path.join(alias, 'd', os.path.basename(path))

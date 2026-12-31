@@ -122,8 +122,8 @@ def test_real_startup_reaches_readback_before_any_rf(tmp_path, monkeypatch, mode
     with pytest.raises(expected):
         onair.run(args)
     assert reached == [True] and admissions == ["inherited", "failed"]
-    assert ("set_mode", "PKTUSB", 3000) in rig.calls
-    assert (("get_mode",) in rig.calls) == (failure not in ("write", "abort"))
+    assert (("set_mode", "PKTUSB", 3000) in rig.calls) == (failure not in ("query", "timeout", "malformed"))
+    assert rig.calls[:2] == [("get_freq",), ("get_mode",)]
     report = json.loads((tmp_path / 'capture' / "radio-readback.json").read_text())
     if failure is None:
         assert report["actual"]["mode"] == mode

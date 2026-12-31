@@ -1030,7 +1030,8 @@ class X6100PcCat(RigctldCat):
         self._dispatcher.start()
         self._reader = threading.Thread(target=self._pump, name='x6100-control', daemon=True)
         self._reader.start()
-        if not self._ready.wait(2 * native.X6100_OPEN_S) or self.failure:
+        startup = native.rigctld_open_s(config.get('argv')) + native.X6100_OPEN_S
+        if not self._ready.wait(startup) or self.failure:
             why = f'{self.label} helper did not open: {self.failure or "deadline"}'
             try:
                 self.close()

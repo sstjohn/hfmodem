@@ -351,6 +351,7 @@ def test_station_capture_destination_does_not_select_policy(
         assert selected == policy, 'station must resolve at the run boundary'
         if policy != 'off':
             assert st.capture is not None, 'default run root must capture without capture_dir'
+            assert st.capture.directory.parent == tmp_path / (destination or "data/captures")
             assert st.capture in opened, 'recording must subscribe before samples arrive'
         if st.capture is not None:
             st.capture.push(Block(0, 0, pcm(0, 480)))

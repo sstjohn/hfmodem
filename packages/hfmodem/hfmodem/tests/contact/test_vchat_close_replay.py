@@ -174,7 +174,7 @@ def test_operator_close_returns_to_answering_after_the_close():
 
 def test_late_bbs_entry_cannot_queue_even_a_refusal_during_close():
     desk, _ = replay()
-    desk.session.bbs.core = SimpleNamespace(tick=lambda: None)
+    desk.session.bbs.core = SimpleNamespace(tick=lambda: None, config=SimpleNamespace(title="Test"))
     desk.session.command('/bye')
     texts = desk.texts[:]
     desk.receive('BBS')

@@ -61,6 +61,23 @@ def test_get_validates_saves_acknowledges_and_preserves_chat(tmp_path, fragmenta
         assert d.kinds('rx')[-1]['text'] == 'after file'
 
 
+def test_the_word_a_station_puts_ahead_of_gzip_does_not_matter(tmp_path):
+    from hfmodem.contact.bbs_download import offers, validate_offer
+    d = linked(tmp_path)
+    d.session.command('/bbs get 1')
+    d.receive(OFFER.raw.replace('.VarAC_gzip', '.SafecomLink_gzip'))
+    assert d.texts[-1] == '6 <SFRD>'
+    d.host.data.incoming.append(WIRE.encode())
+    while d.host.data.incoming:
+        d.session.tick(.001)
+    saved, = tmp_path.glob('downloads/*/*.txt')
+    assert saved.read_bytes() == decode_file(OFFER, MESSAGE) and d.texts[-1] == '6 <SFOK>'
+    heard = parse_offer('<SF:01 Welcome To KQ4QWHs BBS Gateway.txt.SafecomLink_gzip|1267|'
+                        '31333A4955A0F0FC27699119C681BAA2>')
+    validate_offer(heard)
+    assert offers(heard, '01 Welcome To KQ4QWHs BBS Gateway.txt') and not offers(heard, 'Welcome.txt')
+
+
 @pytest.mark.parametrize('failure', ['checksum', 'base64', 'truncated', 'timeout', 'disconnect', 'cancel', 'disk'])
 def test_failure_never_acknowledges_or_publishes(tmp_path, monkeypatch, failure):
     d = linked(tmp_path)

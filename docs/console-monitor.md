@@ -16,6 +16,9 @@ change the waveform's bandwidth. The monitor preserves your radio's filter.
 Set `filter_hz` under `[rig]` in the station file to match your receive passband
 for accurate recording metadata.
 
+VARA, ARDOP and `pchat` monitors show [mail gateway broadcasts](mailgate.md).
+List live reports with `hfmodem wl mail heard` or `hfmodem rp mail heard`.
+
 For active ALE scanning, sounding, calls and native text, or selcall calling
 and paging, use the [HFLINK console](console-hflink.md). For two-way SITOR-A, use
 [`console sitor-a station`](protocols/sitor/SITOR-A.md).
@@ -36,6 +39,10 @@ hfmodem console mercury monitor --wav channel.wav
 hfmodem console aether monitor --wav beacons.wav
 hfmodem console ion monitor
 hfmodem console ion monitor --wav calls.wav
+hfmodem console modem73 monitor
+hfmodem console modem73 monitor --wav contact.wav --json heard.jsonl
+hfmodem console ohf2800 monitor
+hfmodem console ohf2800 monitor --wav contact.wav --json heard.jsonl
 hfmodem console selcal monitor --wav flight.wav
 hfmodem console js8 monitor --wav slots.wav
 hfmodem console packet monitor --band 30
@@ -82,6 +89,8 @@ it does not tune the radio.
 | `mercury` | Mercury CQs, connect requests, accepts and disconnects | DATAC16, MFSK and MFSK_N32 |
 | `aether` | Aether HF beacons, calls, control and data frames | Tone and OFDM frames on both bandwidths |
 | `ion` | Ion HF calls, answers, acknowledgements, data counts and disconnects | 2450 Hz, tones and OFDM |
+| `modem73` | AX.25 frames, packets, text, probes and [open or plain Reticulum mail](MAIL.md#private-open-and-plain-contacts) | HF ROBUST, MFSK and OFDM at 1500 Hz |
+| `ohf2800` | OHF 2800 calls, answers, chat, mail, files, short contacts, beacons, IDs and disconnects | 2800 Hz wide and 500 Hz narrow together |
 | `rtty` | ITA2 RTTY, 45.45 Bd, 170 Hz shift | Automatic tone-pair acquisition |
 | `sitor-b` | SITOR-B text, including NAVTEX bulletins | 100 Bd, 170 Hz shift |
 | `navtex` | Completed NAVTEX bulletins over SITOR-B | Bulletin headers and text |
@@ -91,6 +100,7 @@ it does not tune the radio.
 | `ale` | 2G ALE words, calls and messages | Receive primitives only; no link controller |
 | `selcall` | HF selcall (land mobile), pages and other supported call types | No automatic acknowledgment |
 | `dsc` | Maritime digital selective calls, distress alerts among them | 1700 Hz centre, or `--audio-centre`; [dials and limits](protocols/bateleur/DSC.md) |
+| `flsu` | 3G ALE fast link setup calls | Scrambled ones as bits; [limits](protocols/bateleur/FLSU.md) |
 | `hfdl` | HF data link squitters, logons, reports and ACARS messages | Every rate; [limits](protocols/hfdl/HFDL.md) |
 | `selcal` or `air-selcal` | Aviation SELCAL codes on HF voice channels | Up to 100 Hz off frequency; [limits](protocols/selcal/SELCAL.md) |
 | `mil110` | MIL-STD-188-110 serial | Rate and interleaver from preamble |
@@ -109,13 +119,28 @@ it does not tune the radio.
 | `js8` | JS8 messages, 100 to 3500 Hz | Slow, Normal, Fast, Turbo and Ultra together |
 | `ft8` | FT8 messages, 100 to 3500 Hz | 15-second slots by the computer's clock; [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
 | `wspr` | WSPR messages, 1385 to 1615 Hz | Two-minute slots by the computer's clock; [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
-| `ohfd` | OHFD30, OHFD60 and OHFD120 beacons, 2490 to 2710 Hz | 2600 Hz centre, or `--audio-centre`; no clock needed; [OHFD](protocols/harrier/OHFD.md) |
+| `ohfd` | OHFD30, OHFD60 and OHFD120 messages, 2490 to 2710 Hz | 2600 Hz centre, or `--audio-centre`; no clock needed; [OHFD](protocols/harrier/OHFD.md) |
 
 Data2G and Mercury report public traffic only. A Mercury connect request
 names the caller and carries a short destination address, shown in hex.
 Neither monitor follows a private session. Aether shows the frame type,
 the station when identified, and the session or payload when present.
 Aviation `selcal` reports the four-tone code. Use `selcall` for land mobile calls.
+
+OHF 2800 listens at 1500 Hz for wide signals and at 600, 1150, 1500, 1700 and
+2250 Hz for narrow ones. Each line gives the tone, gear and signal-to-noise
+ratio. A beacon gives the width, power and locator if sent. A short
+acknowledgement carries no callsign.
+
+The monitor joins chat text across bursts, reads complete Winlink and RadioPost
+messages and shows a file's name and size once its contents check out. It
+saves no files from a transfer. A gap can leave a message or file incomplete.
+`heard, not read` means the burst failed its check or the recording ended
+early. Individual parts that passed their own checks can still be read.
+
+On your own radio, `console ohf2800 monitor` can report checked senders to
+[PSKReporter](CONFIG.md#pskreporter). A dial change during a burst rules it
+out. Recordings and remote receivers send no reports.
 
 JS8 uses the computer clock live and the capture time on replay. A plain
 WAV without timestamps is assumed to start on a slot boundary. The monitor
@@ -152,7 +177,7 @@ bytes are escaped.
 PACTOR monitoring is passive observation of the existing receiver outputs.
 For opt-in unproto subscriptions,
 application verification labels, repeated copies and incomplete messages, see
-[PACTOR chat monitor](pactor-unproto.md). Sabir's passive monitor recognizes its
+[PACTOR CHAT monitor](pactor-unproto.md). Sabir's passive monitor recognizes its
 beacon and control formats. MOD output is channel bits; its payload coding is
 unknown.
 
@@ -164,7 +189,8 @@ card so a console flight cannot contend for that stream. It never changes
 receive gain, sideband, filter or PTT.
 
 By default a live run saves audio segments, `events.jsonl` and provenance
-under the station's configured `[audio] capture_dir`. `--no-record`, or
+under `captures` in the data directory. The monitor prints the path at startup.
+Set `[audio] capture_dir` in the station file to use another folder. `--no-record`, or
 `--recording off`, disables audio recording while keeping events and provenance;
 `[recording] policy` in the station file sets the default. Ctrl-C stops the
 source and lets the receiver drain; a second Ctrl-C stops waiting. `--minutes N`
@@ -184,12 +210,12 @@ retuned with `--freq` or a peer; use `--dial HZ` for its frequency label.
 The selected receiver runs directly over the input audio, without the
 multimode tracker or per-track dispatch. Use the original `hfmodem console
 monitor` for track discovery and the default set of decoders listed below.
-Data2G, Mercury, Aether HF, Ion HF, JS8 and SELCAL run over the whole band and are
+Data2G, Mercury, Aether HF, Ion HF, OHF 2800, MODEM73, JS8 and SELCAL run over the whole band and are
 omitted with `--per-track` alone.
 
 While a monitor runs in a terminal, a typed line switches its decoders without
 stopping the capture or the recording. The names are `p1`, `p2`, `p3`, `p4`,
-`vara`, `ardop`, `rtty`, `data2g`, `mercury`, `aether`, `ion`, `js8` and `selcal`
+`vara`, `ardop`, `rtty`, `data2g`, `mercury`, `aether`, `ion`, `ohf2800`, `modem73`, `js8` and `selcal`
 for `console monitor`. A single-mode monitor uses the names of its own
 decoders, for example `p1` and `robust` for `pchat`.
 

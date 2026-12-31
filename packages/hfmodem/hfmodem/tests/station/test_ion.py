@@ -174,6 +174,8 @@ def test_chat_progress_counts_acknowledgements_and_excludes_purged_bytes():
     band.run(lambda: modem.runtime.transfer.confirmed == 400)
     assert modem.confirmed == called.modem.runtime.transfer.received == 400
     assert modem.ahead == modem.unacknowledged == 0
+    for program, way in ((caller, 'rx'), (called, 'tx')):
+        assert any(w == way and line.endswith(' ack=400+0') for w, line in program.told('told')), program.told('told')
     assert any('400 of 400 bytes confirmed, 100%' in line for _, line in caller.told('told'))
     assert any('400 bytes received' in line for _, line in called.told('told'))
 

@@ -41,6 +41,14 @@ class Report:
     call: str = ''
     place: tuple | None = None      # (latitude, longitude)
     heard: bool = True
+    weight: float = 1.0
+
+
+def report_weight(mode, snr):
+    """RADE's own readability steps, relative to a fully readable signal."""
+    if mode != 'RADEV2' or snr is None:
+        return 1.0
+    return 1.0 if snr >= 0 else 0.8 if snr >= -4 else 0.6
 
 
 @dataclass(frozen=True)
@@ -104,7 +112,8 @@ class Evidence:
             here = sorted((report for report in self.reports if report.band_m == band_m and report.at <= when),
                           key=lambda report: report.at)
             self._columns[1][band_m] = (
-                np.array([2.0 ** (-(when - report.at).total_seconds() / 60 / REPORT_HALF_LIFE_MIN) for report in here]),
+                np.array([report.weight * 2.0 ** (-(when - report.at).total_seconds() / 60 / REPORT_HALF_LIFE_MIN)
+                          for report in here]),
                 np.array([station_of(report.call) for report in here], dtype=object),
                 np.radians(np.array([report.place or (math.nan, math.nan) for report in here]).reshape(-1, 2)),
                 np.array([report.heard for report in here], dtype=bool))

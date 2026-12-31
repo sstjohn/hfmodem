@@ -1,25 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""rigctld client: CAT and PTT for the M3 two-site OTA milestone.
+"""Hamlib rigctld client for CAT and PTT over a persistent socket.
 
-Speaks hamlib's rigctld network protocol — one text command per line, one
-``RPRT n`` line back (n=0 success) — over a persistent socket, following the
-pattern shrike uses in ``hfmodem.shrike.ota``.
-
-M1 ships the transport only, and nothing wires it in: the modems in this
-dialect *notify* PTT and never key hardware, so creance is the only thing that
-could actuate a radio, and doing so without the rest of the M3 machinery would
-key a transmitter with no watchdog. What M3 adds:
-
-- PTT actuation driven from the modems' PTT notifications, on a dedicated fast
-  path (cmd-reader thread -> Rig, event loop informed afterwards) so transcript
-  writes never add keying jitter;
-- a first-claim mutex across modems at a multi-modem site, plus a lockout
-  watchdog that unkeys if the claim holder goes quiet;
-- frequency/mode setup per scheduled cross-site beacon session.
-
-Until then this class is exercised only by its own tests.
+This transport does not act on modem PTT notifications. The station that
+requests keying owns transmit arbitration and the watchdog.
 """
 
 from __future__ import annotations

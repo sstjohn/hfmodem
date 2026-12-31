@@ -65,6 +65,7 @@ def speech_host(stage4, monkeypatch):
         seen.append((np.asarray(audio).copy(), kwargs))
         return dict(segments=[dict(text=PEER, words=[dict(word=PEER, start=0., probability=.98)],
                                   no_speech_prob=.01, compression_ratio=1.)])
+    monkeypatch.setattr(speech, 'foreign_tokens', lambda model: [])
     monkeypatch.setitem(sys.modules, 'mlx_whisper', NS(transcribe=transcribe))
     monkeypatch.setitem(sys.modules, 'torch', NS(Tensor=type('Tensor', (), {}), set_num_threads=lambda n: None,
         from_numpy=lambda a: a, load=lambda *a, **k: None))
@@ -90,7 +91,12 @@ def speech_host(stage4, monkeypatch):
         read=lambda *a, **k: pytest.fail('speech host attempted file transcription'),
         write=lambda *a, **k: pytest.fail('speech host attempted file synthesis')))
     def run(request, backend='kokoro'):
-        settings = dict(recognition_model=str(recognition), synthesis_model=str(synthesis),
+        role = 'recognition' if request['operation'] == 'transcribe' else 'voice'
+        if role == 'voice':
+            for path in speech.synthesis_files(synthesis, backend, 'test'):
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+        settings = dict(role=role, recognition_model=str(recognition), synthesis_model=str(synthesis),
             synthesis_backend=backend, synthesis_speaker=0, synthesis_voice='test', speed=1.)
         output = io.StringIO()
         monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(request) + '\n'))
@@ -124,18 +130,25 @@ def test_macagua_host_synthesizes_pcm_without_temporary_audio(speech_host, backe
 
 def test_speech_client_pipe_preserves_pcm_rate_and_text(stage4, monkeypatch):
     from hfmodem.core.config import Voice
-    requests = io.StringIO()
-    output = io.StringIO(json.dumps(dict(ready=True, rss_gb=0.)) + '\n' +
-                         json.dumps(dict(text=PEER, probability=.98, words=[])) + '\n')
-    process = NS(stdin=requests, stdout=output, poll=lambda: None,
-                 terminate=lambda: None, wait=lambda **k: 0)
-    monkeypatch.setattr(speech.subprocess, 'Popen', lambda *a, **k: process)
+    requests = {}
+
+    def start(argv, **kwargs):
+        role = json.loads(argv[-1])['role']
+        requests[role] = io.StringIO()
+        output = json.dumps(dict(ready=True, rss_gb=0.)) + '\n'
+        if role == 'recognition':
+            output += json.dumps(dict(text=PEER, probability=.98, words=[])) + '\n'
+        return NS(stdin=requests[role], stdout=io.StringIO(output), poll=lambda: None,
+                  terminate=lambda: None, wait=lambda **k: 0)
+
+    monkeypatch.setattr(speech.subprocess, 'Popen', start)
     client = speech.Speech(Voice(), stage4.root)
     try:
         result = client.request('transcribe', audio=[.125, -.125], rate=16000,
                                 own_call=LOCAL, partner=PEER)
         assert result['text'] == PEER
-        sent = json.loads(requests.getvalue())
+        assert requests['voice'].getvalue() == ''
+        sent = json.loads(requests['recognition'].getvalue())
         assert sent == dict(operation='transcribe', audio=[.125, -.125], rate=16000,
                             own_call=LOCAL, partner=PEER)
         assert audio_files(stage4.root) == []

@@ -3,7 +3,7 @@
 process.env.TZ = 'UTC';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {fate, local, matching, size, Unsaved, Writing} from './mail.mjs';
+import {recipients, related, fate, local, matching, size, spellContact, Unsaved, Writing} from './mail.mjs';
 import {standing, watch} from './run.mjs';
 
 const answers = (...queue) => {
@@ -21,7 +21,7 @@ const error = (message, status) => Object.assign(new Error(message), {status});
 test('what became of a message is said in words', () => {
   const last = {call: 'N1GATE', at: '2026-12-22T10:11:12+00:00'};
   assert.equal(fate(null), 'Waiting to be sent');
-  assert.equal(fate({...last, fate: 'unconfirmed'}), 'Sent, but not confirmed by N1GATE on 2026-12-22 10:11');
+  assert.equal(fate({...last, fate: 'unconfirmed'}), 'May have arrived at N1GATE on 2026-12-22 10:11');
   assert.match(fate({...last, fate: 'unknown'}), /^May have been sent to N1GATE on/);
   assert.match(fate({...last, fate: 'held'}), /^Already held by/);
   assert.match(fate({...last, fate: 'refused'}), /^Not taken by/);
@@ -33,10 +33,19 @@ test('what became of a message is said in words', () => {
   assert.equal(size(1234), '1.2 kB');
 });
 
+test('a contact is one word and what it means', () => {
+  assert.equal(spellContact('open', {open: 'Anyone listening can read both sides.'}), 'Open. Anyone listening can read both sides.');
+});
+
 test('a search finds every word in any order', () => {
   const rows = [{sender: 'N1TEST', subject: 'Net on Tuesday'}, {sender: 'friend@example.net', subject: 'Tuesday'}];
   assert.deepEqual(matching(rows, 'tuesday n1'), [rows[0]]);
   assert.equal(matching(rows, ' ').length, 2);
+});
+
+test('older drafts keep a saved system but leave a blank choice open', () => {
+  assert.equal(new Writing({system: 'wl'}).fields.explicit, true);
+  assert.equal(new Writing({system: '', explicit: true}).fields.explicit, false);
 });
 
 test('typing during a save is saved after it, on the revision that save made', async () => {
@@ -121,4 +130,25 @@ test('a page takes only the lines it has not had, and a new run from its start',
   watch.take({id: 'b', first: 0, seq: 1, lines: ['x'], ended: 5, code: 130});
   assert.deepEqual(watch.lines, ['x']);
   assert.equal(standing(watch.run), 'stopped');
+});
+
+test('old drafts retain an explicit network but domains never select a service', () => {
+  const read = (to, system, explicit = false) => recipients({to, system, explicit, cc: ''})[0].net;
+  assert.equal(read('N1CALL', 'wl'), '');
+  assert.equal(read('N1CALL', 'wl', true), 'wl');
+  for (const host of ['winlink.org', 'radiopost.org', 'club.example', 'example.net'])
+    assert.equal(read('a@' + host, 'rp', true), 'email');
+  assert.equal(read('', ''), '');
+  const rows = [{system: 'rp', subject: 'Walk'}, {system: 'wl', subject: 'Walk'}];
+  assert.deepEqual(matching(rows, 'RadioPost Walk'), [rows[0]]);
+  assert.deepEqual(matching(rows, 'winlink'), [rows[1]]);
+});
+
+test('Internet threads join personal copies across the inbox and outbox', () => {
+  const sent = {copy: 1, thread: 1, personal: true, form: 'internet'};
+  const reply = {...sent, copy: 2};
+  const box = {inbox: [reply, {...reply, copy: 3, thread: 3}], queue: [sent, {...sent, copy: 4, personal: false}]};
+  assert.deepEqual(related(box, reply), [sent]);
+  assert.deepEqual(related(box, sent), [reply]);
+  assert.deepEqual(matching(box.inbox, 'internet'), box.inbox);
 });

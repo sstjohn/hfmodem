@@ -42,7 +42,7 @@ from hfmodem.core.serialline import same_port
 from hfmodem.winlink.session import CLIENT_SID
 
 SCHEMA = 1
-MARK_MODES = ("ardop", "vara", "mercury", "data2g", "aether", "ion")
+MARK_MODES = ("ardop", "vara", "mercury", "data2g", "aether", "ion", "ohf2800", "modem73")
 _PEER_CALL = re.compile(r'[A-Za-z0-9]{3,7}(?:-(?:[0-9]|1[0-5]))?')
 
 #: Names the station file for the on-air tools, which take device flags from
@@ -293,7 +293,7 @@ ANSWER_CIPHER_MODES = {
 }
 
 
-WMHI_PROTOCOLS = ("vara", "ardop", "mercury", "data2g", "aether", "ion", "pactor")
+WMHI_PROTOCOLS = ("vara", "ardop", "mercury", "data2g", "aether", "ion", "ohf2800", "modem73", "pactor")
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,7 +315,7 @@ class ProtocolConfig:
     data_port: int = 0
     # vara only: the KISS port, which VARA chat's advanced beacons use; 0 leaves it closed.
     kiss_port: int = 0
-    # vara, ardop, mercury, data2g, aether and ion only: the control port of the Winlink Modem
+    # vara, ardop, mercury, data2g, aether, ion, ohf2800 and modem73 only: the control port of the Winlink Modem
     # Host Interface; its data port is the next one. 0 leaves it closed.
     wmhi_port: int = 0
     # vara only: whether the link-setup marks this station high speed capable.
@@ -403,6 +403,7 @@ class Voice:
     synthesis_backend: str = "kokoro"
     synthesis_voice: str = "am_michael"
     synthesis_speaker: int = 5
+    mic: str | None = None         # empty: default input, unset: no local microphone
     freedv_nets: str = ""           # empty: the nets hfcaracara installs
     language_model: str = ""
     language_backend: str = "local"
@@ -425,6 +426,8 @@ class Voice:
     exchange: tuple[str, ...] = ("report", "location")
 
     def __post_init__(self):
+        if self.mic is not None and (not isinstance(self.mic, str) or any(ord(c) < 32 for c in self.mic)):
+            raise ConfigError('[voice] mic must be an input name or an empty string')
         choice(self.language_backend, ('local', 'openai'), '[voice]', 'language_backend')
         choice(self.language_token_parameter, ('max_completion_tokens', 'max_tokens'),
                '[voice]', 'language_token_parameter')
@@ -479,6 +482,29 @@ class Beacon:
         if (isinstance(self.min_interval_min, bool) or not isinstance(self.min_interval_min, int)
                 or self.min_interval_min < 5):
             raise ConfigError('[beacon] min_interval_min must be a whole number of minutes, 5 or more')
+
+
+@dataclass(frozen=True, slots=True)
+class FreeDVReporter:
+    section = 'freedv_reporter'
+    report: bool = False
+    message: str = ''
+
+    def __post_init__(self):
+        if type(self.report) is not bool:
+            raise ConfigError(f'[{self.section}] report must be true or false')
+        if not isinstance(self.message, str) or not self.message.isprintable():
+            raise ConfigError(f'[{self.section}] message must be one line of text')
+
+
+@dataclass(frozen=True, slots=True)
+class HamDV(FreeDVReporter):
+    section = 'hamdv'
+
+    def __post_init__(self):
+        FreeDVReporter.__post_init__(self)
+        if len(self.message) > 100:
+            raise ConfigError('[hamdv] message must be 100 characters or fewer')
 
 
 @dataclass(frozen=True, slots=True)
@@ -579,6 +605,7 @@ class Recording:
         choice(self.policy, ("off", "contacts", "everything"), "[recording]", "policy")
 
 
+ANSWER_WIDTHS = (500, 1200, 1500, 2000, 2300, 2400, 2450, 2750, 2800)
 LISTENER_SERVICES = ("sense", "chat", "bbs", "mail", "radiopost")
 
 
@@ -595,15 +622,18 @@ class Listener:
     #: Answer a call that arrives before the last contact's closing CW ID is sent;
     #: the ID then follows the new contact, or keys at the ID interval if sooner.
     answer_before_id: bool = False
-    #: The modes `console chat` listens and answers in at the start; none named is all of them.
+    #: The modes `console chat` listens and answers in at the start; none named selects every mode.
     modes: tuple[str, ...] = ()
+    answer_bw: int | None = None
 
     def __post_init__(self):
-        from hfmodem.contact.chat_channels import mode_list
+        if self.answer_bw is not None and (type(self.answer_bw) is not int or self.answer_bw not in ANSWER_WIDTHS):
+            raise ConfigError(f'[listener] answer_bw must be one of {ANSWER_WIDTHS} in Hz')
         if (isinstance(self.modes, str) or not isinstance(self.modes, (list, tuple))
                 or not all(isinstance(mode, str) for mode in self.modes)):
             raise ConfigError('[listener] modes must be a list, such as ["vara", "ardop"]')
         if self.modes:
+            from hfmodem.contact.chat_channels import mode_list
             try:
                 object.__setattr__(self, 'modes', mode_list(','.join(self.modes)))
             except ValueError as error:
@@ -626,6 +656,112 @@ class Listener:
 
 
 @dataclass(frozen=True, slots=True)
+class InternetMail:
+    address: str
+    smtp_host: str
+    imap_host: str
+    smtp_port: int = 465
+    imap_port: int = 993
+    username: str = ''
+    display_name: str = ''
+    password_file: str = ''
+    password_env: str = ''
+    authserv_id: str = ''
+
+    def __post_init__(self):
+        if self.authserv_id != '' and (not isinstance(self.authserv_id, str)
+                                      or not re.fullmatch('[A-Za-z0-9.-]+', self.authserv_id)):
+            raise ConfigError('[mail.internet] authserv_id must name the receiving mail server')
+        from ..mailroom.address import internet_address
+        for key in ('address', 'username', 'display_name', 'password_file', 'password_env'):
+            value = getattr(self, key)
+            if not isinstance(value, str) or value and not value.isprintable():
+                raise ConfigError(f'[mail.internet] {key} must be one line of text')
+        try:
+            internet_address(self.address)
+        except ValueError:
+            raise ConfigError('[mail.internet] address must be name@domain') from None
+        for host in (self.smtp_host, self.imap_host):
+            if not isinstance(host, str) or not re.fullmatch('[A-Za-z0-9.-]+', host):
+                raise ConfigError('[mail.internet] give server names in smtp_host and imap_host')
+        for port in (self.smtp_port, self.imap_port):
+            if type(port) is not int or not 1 <= port <= 65535:
+                raise ConfigError('[mail.internet] ports must be whole numbers from 1 to 65535')
+        if bool(self.password_file) == bool(self.password_env):
+            raise ConfigError('[mail.internet] set exactly one of password_file and password_env')
+        if self.password_env and not re.fullmatch('[A-Za-z_][A-Za-z_0-9]*', self.password_env):
+            raise ConfigError('[mail.internet] password_env must name an environment variable')
+
+
+@dataclass(frozen=True, slots=True)
+class Reticulum:
+    name: str
+    dial_hz: int = 0
+    mode: str = 'auto'
+    hfmodem: tuple[str, ...] = ()
+    open: tuple[str, ...] = ()
+    via: str = ''
+    node: bool = False
+
+    def __post_init__(self):
+        from ..mailroom.address import parse, show
+        if not isinstance(self.name, str) or not self.name.strip() or not self.name.isprintable() or len(self.name.encode()) > 96:
+            raise ConfigError('[mail.lx] name takes 1 to 96 printable UTF-8 bytes')
+        if self.mode not in ('auto', 'private', 'open', 'plain'):
+            raise ConfigError('[mail.lx] mode takes auto, private, open or plain')
+        if type(self.dial_hz) is not int or self.dial_hz < 0 or type(self.node) is not bool:
+            raise ConfigError('[mail.lx] give dial_hz in whole Hz and node as true or false')
+        if (not all(isinstance(v, (tuple, list)) for v in (self.hfmodem, self.open))
+                or not isinstance(self.via, str)):
+            raise ConfigError('[mail.lx] hfmodem and open take lists and via takes one node address')
+        try:
+            for value in (*self.hfmodem, *self.open, *((self.via,) if self.via else ())):
+                if not isinstance(value, str) or parse(value).net != 'lx':
+                    raise ValueError
+        except ValueError:
+            raise ConfigError('[mail.lx] use lx: and 32 hex digits for each address') from None
+        for name in ('hfmodem', 'open'):
+            object.__setattr__(self, name, tuple(show(parse(v)) for v in getattr(self, name)))
+        if set(self.hfmodem) & set(self.open):
+            raise ConfigError('[mail.lx] list each address under hfmodem or open, not both')
+        if self.via and self.mode == 'plain':
+            raise ConfigError('[mail.lx] plain contacts are direct only')
+
+
+@dataclass(frozen=True, slots=True)
+class Mail:
+    email_via: list[str] = field(default_factory=list)
+    country: str = ''
+    carry: dict = field(default_factory=dict)
+    internet: InternetMail | None = None
+    lx: Reticulum | None = None
+
+    def __post_init__(self):
+        from ..mailroom.address import NETWORKS, SERVICES
+        if not isinstance(self.email_via, list) or any(not isinstance(v, str) or v not in SERVICES for v in self.email_via):
+            raise ConfigError('[mail] email_via must be a list of rp, wl, chat or internet')
+        if 'internet' in self.email_via and self.internet is None:
+            raise ConfigError('Set up [mail.internet] before adding internet to [mail] email_via')
+        if not isinstance(self.country, str) or self.country and not re.fullmatch('[A-Z]{2}', self.country):
+            raise ConfigError('[mail] country must be a two-letter code such as US or GB')
+        if not isinstance(self.carry, dict) or self.carry.keys() - {'from', 'to'}:
+            raise ConfigError('[mail.carry] takes only from and to')
+        for key, values in self.carry.items():
+            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                raise ConfigError(f'[mail.carry] {key} must be a list of strings')
+        if any(net not in NETWORKS for net in self.carry.get('to', ())):
+            raise ConfigError('[mail.carry] to takes ' + ', '.join(NETWORKS))
+        if self.carry.get('from'):
+            from ..mailroom.address import parse
+            for value in self.carry['from']:
+                if value != 'board':
+                    try:
+                        parse(value)
+                    except ValueError as error:
+                        raise ConfigError(f'[mail.carry] from: {error}') from None
+
+
+@dataclass(frozen=True, slots=True)
 class HeldMail:
     """Mail taken from one caller for another station to collect. Off without `calls`."""
     #: The callsigns to hold for; `anyone` among them holds for every callsign.
@@ -640,8 +776,30 @@ class HeldMail:
     max_messages: int = 200
     #: Mail for a call without an SSID goes to whichever of its SSIDs calls.
     any_ssid: bool = True
+    rp_max_message_kb: int = 64
+    mailboxes: tuple[str, ...] = ()
+
+    @property
+    def winlink(self):
+        return bool(self.calls or any(s.startswith('wl:') for s in self.mailboxes))
+
+    def serves(self, box):
+        from ..mailroom.address import show
+        return show(box) in self.mailboxes or (box.net in ('wl', 'chat') and (
+            self.anyone or box.name in self.calls or box.name.partition('-')[0] in self.calls))
+
+    def holding(self, box):
+        from ..mailroom.address import Holding
+        return Holding(box, self.max_messages, self.space_mb * 1024**2, self.keep_days)
 
     def __post_init__(self):
+        from ..mailroom.address import parse, show
+        if not isinstance(self.mailboxes, (tuple, list)) or not all(isinstance(x, str) for x in self.mailboxes):
+            raise ConfigError('[held_mail] mailboxes must be a list of mailbox addresses')
+        try:
+            object.__setattr__(self, 'mailboxes', tuple(dict.fromkeys(show(parse(x)) for x in self.mailboxes)))
+        except ValueError as error:
+            raise ConfigError(f'[held_mail] mailboxes {error}') from None
         calls = [self.calls] if isinstance(self.calls, str) else self.calls
         if not isinstance(calls, (list, tuple)) or not all(
                 isinstance(call, str) and re.fullmatch(r'[A-Za-z0-9/-]+', call) for call in calls):
@@ -653,6 +811,8 @@ class HeldMail:
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ConfigError(f'[held_mail] {name} must be a whole number, 1 or more')
+        if type(self.rp_max_message_kb) is not int or not 64 <= self.rp_max_message_kb <= 1024:
+            raise ConfigError('[held_mail] rp_max_message_kb must be a whole number from 64 to 1024')
         if not isinstance(self.any_ssid, bool):
             raise ConfigError('[held_mail] any_ssid must be true or false')
 
@@ -747,7 +907,10 @@ class StationConfig:
     recording: Recording = field(default_factory=Recording)
     beacon: Beacon = field(default_factory=Beacon)
     listener: Listener = field(default_factory=Listener)
+    mail: Mail = field(default_factory=Mail)
     held_mail: HeldMail = field(default_factory=HeldMail)
+    freedv_reporter: FreeDVReporter = field(default_factory=FreeDVReporter)
+    hamdv: HamDV = field(default_factory=HamDV)
     pskreporter: PSKReporter = field(default_factory=PSKReporter)
     wsprnet: WSPRnet = field(default_factory=WSPRnet)
     ohfd_org: OhfdOrg = field(default_factory=OhfdOrg)
@@ -890,11 +1053,14 @@ _PROTOCOL_HOSTS = {
     "data2g": ("vara",),
     "aether": ("vara",),
     "ion": ("vara",),
+    "ohf2800": ("vara",),
+    "modem73": ("vara",),
     "sabir": ("hostapi",),
     "bateleur": ("bateleur", "s5066"),
     "ale": ("ale",),
     "selcall": ("selcall",),
     "dsc": ("dsc",),
+    "flsu": ("flsu",),
     "hfdl": ("hfdl",),
     "air-selcal": ("air-selcal",),
     "sitor": ("sitor",),
@@ -909,7 +1075,18 @@ def load(path: str | Path, *, rig_name=None, environ=None) -> StationConfig:
         text = Path(path).read_text(encoding="utf-8")
     except FileNotFoundError:
         raise FileNotFoundError(f"There is no station file at {path}. Run hfmodem console setup to make one.") from None
-    return parse(tomllib.loads(text), rig_name=rig_name, environ=environ)
+    cfg = parse(tomllib.loads(text), rig_name=rig_name, environ=environ)
+    account = cfg.mail.internet
+    if account and account.password_file:
+        file = Path(path).resolve().parent / Path(account.password_file).expanduser()
+        cfg = replace(cfg, mail=replace(cfg.mail, internet=replace(account, password_file=str(file))))
+    return cfg
+
+
+def add_answer_width(parser):
+    parser.add_argument('--answer-bw', type=int, choices=ANSWER_WIDTHS, metavar='HZ',
+                        help='widest connected answer in Hz, including upgrades. Choose '
+                             + ', '.join(map(str, ANSWER_WIDTHS)) + '. Overrides [listener] answer_bw.')
 
 
 def add_recognition(parser, *, upgrade=True) -> None:
@@ -1418,7 +1595,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
     if raw.get("schema") != SCHEMA:
         raise ConfigError(f"schema must be {SCHEMA} (got {raw.get('schema')!r})")
     body = {k: v for k, v in raw.items() if k != "schema"}
-    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon", "listener", "held_mail", "pskreporter", "wsprnet", "ohfd_org", "rbn", "aprs", "wmhi"})
+    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon", "listener", "mail", "held_mail", "freedv_reporter", "hamdv", "pskreporter", "wsprnet", "ohfd_org", "rbn", "aprs", "wmhi"})
     if unknown:
         raise ConfigError(f"unknown top-level table(s) {', '.join(unknown)}")
 
@@ -1607,6 +1784,10 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                    'answer_cipher_modes')
         if 'wide' in table and (name != 'ardop' or type(p.wide) is not bool):
             raise ConfigError(f'[protocols.{name}]: wide is a true/false setting for ardop only')
+        if name == 'modem73' and str(p.bandwidth) not in ('', '2400'):
+            raise ConfigError('[protocols.modem73] bandwidth must be 2400')
+        if name == 'ohf2800' and str(p.bandwidth) not in ('', '500', '2800'):
+            raise ConfigError('[protocols.ohf2800] bandwidth must be 500 or 2800')
         if name == 'ardop' and p.bandwidth != '':
             token = p.arqbw
             if not re.fullmatch(r'(?:200|500|1000|2000)(?:MAX|FORCED)|2400MAX', token):
@@ -1635,6 +1816,15 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
         voice_raw["exchange"] = tuple(voice_raw["exchange"])
     voice = build_section(Voice, voice_raw, "[voice]")
     models = build_section(Models, dict(body.get("models", {})), "[models]")
+    mail = dict(body.get("mail", {}))
+    if "lx" in mail:
+        if not isinstance(mail["lx"], dict):
+            raise ConfigError('[mail.lx] must be a table')
+        mail["lx"] = build_section(Reticulum, mail["lx"], "[mail.lx]")
+    if "internet" in mail:
+        if not isinstance(mail["internet"], dict):
+            raise ConfigError('[mail.internet] must be a table')
+        mail["internet"] = build_section(InternetMail, mail["internet"], "[mail.internet]")
     cfg = StationConfig(station, rig, audio, protocols, selected_name, rig_source, chain,
                         selected, sources, calibration, voice, models,
                         build_section(Desk, dict(body.get("desk", {})), "[desk]"),
@@ -1642,7 +1832,10 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                         build_section(Recording, dict(body.get("recording", {})), "[recording]"),
                         build_section(Beacon, dict(body.get("beacon", {})), "[beacon]"),
                         build_section(Listener, _listener_table(body.get("listener", {})), "[listener]"),
+                        build_section(Mail, mail, "[mail]"),
                         build_section(HeldMail, dict(body.get("held_mail", {})), "[held_mail]"),
+                        build_section(FreeDVReporter, dict(body.get("freedv_reporter", {})), "[freedv_reporter]"),
+                        build_section(HamDV, dict(body.get("hamdv", {})), "[hamdv]"),
                         build_section(PSKReporter, dict(body.get("pskreporter", {})), "[pskreporter]"),
                         build_section(WSPRnet, dict(body.get("wsprnet", {})), "[wsprnet]"),
                         build_section(OhfdOrg, dict(body.get("ohfd_org", {})), "[ohfd_org]"),
@@ -1728,7 +1921,7 @@ def _validate(cfg: StationConfig) -> None:
         raise ConfigError(
             "[station]: control is required and has no default — 'local' if an "
             "operator is at the control point, 'automatic' if the station answers "
-            "on its own. The selected profile uses this setting.")
+            "on its own. Set control and regulatory under [station] in the station file.")
     choice(st.control, tuple(c.value for c in Control), "[station]", "control")
 
     if not st.regulatory:

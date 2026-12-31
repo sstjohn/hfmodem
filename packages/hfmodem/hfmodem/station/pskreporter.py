@@ -449,6 +449,8 @@ class Sighting:
     band: int
     kind: str
     peer: str = ''
+    grid: str = ''
+    snr_db: float | None = None
 
 
 def strength(text) -> float | None:
@@ -619,7 +621,11 @@ class SpotWatch:
                 if band is None or receiver == self.call or at <= cutoff or key in self._seen:
                     continue
                 self._seen[key] = at
-                spots.append(Sighting(at, mode, band, 'spot', receiver))
+                try:
+                    snr = strength(attrs.get('sNR'))
+                except ValueError:
+                    snr = None
+                spots.append(Sighting(at, mode, band, 'spot', receiver, attrs.get('receiverLocator', ''), snr))
         self._answered[mode] = seq, wall
         bands.update(_band(hz) for seen, _, _, hz in self._seen if seen == mode)
         bands.discard(None)

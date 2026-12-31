@@ -183,3 +183,19 @@ def test_the_keying_line_is_never_held(lines, line, conf):
     cat = generic_cat.GenericCat('localhost', 1, profile=dict(
         generic_cat.GenericCat('localhost', 1).profile, cat_lines=lines, **({'ptt_type': line} if line else {})))
     assert cat._conf() == conf
+
+
+def test_helper_wait_includes_the_daemon_open_budget(fake_daemon, monkeypatch):
+    with radio(fake_daemon) as cat:
+        wait = cat._ready.wait
+        budgets = []
+        def ready(timeout):
+            budgets.append(timeout)
+            return wait(timeout)
+        monkeypatch.setattr(cat._ready, 'wait', ready)
+        monkeypatch.setattr(native, 'rigctld_open_s', lambda argv: 30 if argv else 10)
+        cat.open()
+        assert budgets == [30 + native.X6100_OPEN_S]
+        assert cat.sole_ptt_owner([])
+        assert commands(fake_daemon).count('\\get_conf ptt_type') == 2
+        cat.close()

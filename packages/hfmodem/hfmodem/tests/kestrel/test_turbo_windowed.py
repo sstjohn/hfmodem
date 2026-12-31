@@ -54,9 +54,29 @@ def test_windows_decide_as_the_whole_trellis_does(monkeypatch):
         windowed = turbo.decode_from_coded_llr(Lc, N, iters=8)
         with monkeypatch.context() as m:
             m.setattr(turbo, "_WIN", 10**9)
+            m.setenv("HFMODEM_NATIVE", "0")
             whole = turbo.decode_from_coded_llr(Lc, N, iters=8)
         assert np.array_equal(whole, info)
         assert np.array_equal(windowed, whole)
+
+
+@pytest.mark.skipif(not hasattr(turbo._dsp, "log_map"), reason="native log-MAP kernel not built")
+@pytest.mark.parametrize("N", [5, 96, 127, 128, 129, 368, 736, 3000])
+@pytest.mark.parametrize("scale", [1.0, 6.0, 30.0])
+def test_native_kernel_agrees_with_numpy(monkeypatch, N, scale):
+    rng = np.random.default_rng(N)
+    ls, lp, la = scale * rng.standard_normal((3, N))
+    lp[rng.random(N) < 0.5] = np.nan
+    tail = scale * rng.standard_normal((2, 3))
+    native = turbo._bcjr(ls, lp, la, *tail)
+    monkeypatch.setenv("HFMODEM_NATIVE", "0")
+    np.testing.assert_allclose(native, turbo._bcjr(ls, lp, la, *tail), rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.skipif(not hasattr(turbo._dsp, "log_map"), reason="native log-MAP kernel not built")
+def test_native_kernel_keeps_the_sentinel_mask(monkeypatch):
+    from .test_turbo_exactness import _LS, _LP, _TAIL_S, _TAIL_P, _EXPECTED_LE4
+    assert turbo._bcjr(_LS, _LP, np.zeros(5), _TAIL_S, _TAIL_P)[4] == _EXPECTED_LE4
 
 
 @pytest.mark.realtime

@@ -975,6 +975,8 @@ class ChatApp(App):
             else:
                 text = payload.text
                 if isinstance(payload, s.TextRecord):
+                    if payload.source == 'scroll':
+                        continue
                     text = f'{payload.direction} {payload.peer or ""}: {text}'
                 if record.tx is not None:
                     text += f' [{record.tx.status}]'

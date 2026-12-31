@@ -17,6 +17,22 @@ def key(p):
                                p.status, p.repeat, p.chirp_slot, p.level)
 
 
+def test_cold_handoff_leaves_only_empty_normals_for_idle_rendering():
+    from types import SimpleNamespace
+
+    deferred = []
+    cache = onair._p4_link_waveforms(SimpleNamespace(values=()), deferred=deferred)
+    full = onair._p4_link_waveforms(SimpleNamespace(values=()))
+    assert set(deferred) == {p4waveforms.cache_key(Kind.NORMAL, header=h, status=s)
+                             for h in ('A', 'B') for s in range(4)}
+    assert full.keys() - cache.keys() == set(deferred)
+    for k in deferred:
+        rendered = p4waveforms.render(cache, k, 48000)
+        assert rendered.shape == full[k].shape
+        np.testing.assert_allclose(rendered, full[k], atol=1e-6, rtol=1e-5)
+    assert cache.keys() == full.keys()
+
+
 @pytest.mark.parametrize('level,size', [(2,40),(3,69),(4,141)])
 def test_reachable_long_keys_and_audio_loopback(level, size):
     m, _ = caller(b'B'*(size+1), long_level=level)
@@ -136,3 +152,37 @@ def test_waveform_reference_rejects_changed_block():
     wave[max(0, at-24):at+24] *= 1.001
     with pytest.raises(AssertionError):
         assert_fingerprint(wave, reference)
+
+
+@pytest.mark.parametrize('answer', ['X27', 'T27'])
+def test_ws8eoc_chirp_successors_fit_the_first_idle_renders(answer):
+    from hfmodem.tests.shrike.test_p4turn import FS, machine, word
+
+    m, host = machine(data='chirp', breakin='stock')
+    host.on_host_data(bytes(range(60)))
+    m._data(0, kind=Kind.CHIRP)
+    first = m.keyed()
+    before = m.outbox.inflight, bytes(host._outbuf)
+    keys = p4waveforms.unprepared({}, m)
+    assert (m.outbox.inflight, bytes(host._outbuf)) == before
+    assert set(keys) == p4waveforms.reachable_keys(m)
+    assert len(set(keys)) == len(keys)
+    at = first.stream_sample + round(3.425*FS)
+    m.observe(word(answer, at, responds_to=first.stream_sample), now=at+round(.215*FS))
+    assert m._next.kind == (Kind.CHIRP if answer == 'X27' else Kind.LONG)
+    assert key(m._next) == keys[0 if answer == 'X27' else 1]
+
+
+def test_k4msu_second_chirp_repeat_is_prepared_on_the_next_phase():
+    from hfmodem.tests.shrike.test_p4turn import machine
+
+    m, host = machine(data='chirp', breakin='stock')
+    host.on_host_data(bytes(range(60)))
+    m._data(0, kind=Kind.CHIRP)
+    first = m.keyed()
+    m._repeat()
+    repeat = m.keyed()
+    keys = p4waveforms.unprepared({}, m)
+    m._repeat()
+    assert (first.chirp_slot, repeat.chirp_slot, m._next.chirp_slot) == (0, 1, 2)
+    assert key(m._next) in keys[:3]

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import re
 import os
 
 from .ftdx10 import ROOF_SET
@@ -12,7 +13,7 @@ from .rig import RigError
 
 # Allowances per side in Hz, in addition to the signal's own skirts.
 TOLERANCE = dict(vara=75, ardop=100, pactor=100, rpr=50, packet=50, mercury=100,
-                 data2g=100, aether=100, sitor=10, sabir=100)
+                 data2g=100, aether=100, ohf2800=100, modem73=100, sitor=10, sabir=100)
 AUDIO_CENTRE_HZ = 1500
 MARGIN = 50
 CHANGE_S = .6
@@ -34,6 +35,16 @@ class Filter:
     width: int
     shift: int
     roof: int | None
+    narrow: bool = False
+
+    @property
+    def effective(self):
+        return min(self.width, self.roof or self.width, 500 if self.narrow else self.width)
+
+    def passes(self, low, high):
+        half = self.effective / 2 - MARGIN
+        centre = AUDIO_CENTRE_HZ + self.shift
+        return centre - half <= low and high <= centre + half
 
     def registers(self, profile):
         """Query prefix, setter value, readback value. Roofing resets WIDTH."""
@@ -43,7 +54,7 @@ class Filter:
         index = profile['data_widths'].index(self.width) + 1
         width = f"{profile['width_prefix']}{index:02d}"
         shift = profile['shift_prefix'] + f'{self.shift:+05d}'
-        yield 'NA0', '0', '0'
+        yield 'NA0', str(int(self.narrow)), str(int(self.narrow))
         yield 'SH0', width, width
         yield 'IS0', shift, shift
 
@@ -69,6 +80,10 @@ def select(profile, mode, bandwidth, *, centre=AUDIO_CENTRE_HZ):
     pad = TOLERANCE[mode] + MARGIN
     low = min(span[0] - AUDIO_CENTRE_HZ, -half) + centre - pad
     high = max(span[1] - AUDIO_CENTRE_HZ, half) + centre + pad
+    return covering(profile, low, high, centre)
+
+
+def covering(profile, low, high, centre):
     shift = round((centre - AUDIO_CENTRE_HZ) / 10) * 10
     for width, left, right, roof in profile['rx_filters']:
         if left + shift <= low and high <= right + shift:
@@ -76,18 +91,41 @@ def select(profile, mode, bandwidth, *, centre=AUDIO_CENTRE_HZ):
     return listening(profile)
 
 
+def read_filter(exchange, profile):
+    keys = ['NA0', 'SH0', 'IS0']
+    if profile.get('roofing_codes'):
+        keys.append('RF0')
+    values = exchange([], keys)
+    try:
+        if (not re.fullmatch(profile['width_prefix'] + r'\d{2}', values['SH0'])
+                or not re.fullmatch(profile['shift_prefix'] + r'[+-]\d{4}', values['IS0'])):
+            return None, values
+        index = int(values['SH0'][-2:])
+        roof = profile['roofing_codes'][values['RF0']] if 'RF0' in values else None
+        shift = int(values['IS0'].removeprefix(profile['shift_prefix']))
+        if index <= 0 or values['NA0'] not in ('0', '1'):
+            raise ValueError
+        return Filter(profile['data_widths'][index - 1], shift, roof, values['NA0'] == '1'), values
+    except (KeyError, IndexError, ValueError, TypeError, AttributeError):
+        return None, values
+
+
 def apply(cat, profile, setting, seconds, ready=lambda: True):
     with cat.receiver_window(seconds) as held:
         if not held or not ready():
             return False
-        registers = list(setting.registers(profile))
-        for prefix, value, _ in registers:
-            cat.write(f'{prefix}{value};')
-        for prefix, _, expected in registers:
-            actual = cat.read(prefix + ';', prefix)
-            if actual != expected:
-                raise RigError(f'{prefix} reads {actual}, expected {expected}')
+        from .dialcheck import raw_exchange
+        apply_filter(raw_exchange(cat), profile, setting)
         return True
+
+
+def apply_filter(exchange, profile, setting, *, shift=True, **options):
+    from .dialcheck import registers
+    wanted = [row for row in setting.registers(profile) if shift or row[0] != 'IS0']
+    values = registers(exchange, wanted, **options)
+    for key, _, expected in wanted:
+        if values.get(key) != expected:
+            raise RigError(f'{key} readback failed: {values.get(key)}, expected {expected}')
 
 
 class Follow:

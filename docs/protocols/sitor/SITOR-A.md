@@ -31,6 +31,10 @@ It answers calls to its numbers by itself, unless `--no-answer`. In a contact, a
 
 `DELIVERED` appears when the other station has confirmed everything sent so far.
 
+The console prints the event log path. Logs and recordings go under `captures`
+in the data directory unless you set `[audio] capture_dir`. Use `--log-dir PATH`
+to put the log and plan in a new folder.
+
 ## Chat and the BBS
 
 `console chat` answers SITOR-A beside its other modes and calls with it:

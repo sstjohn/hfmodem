@@ -223,3 +223,11 @@ def test_an_ohfd_listener_knows_when_each_began_and_reads_every_speed():
     assert [(h.mode, h.message) for h in heard] == [("ohfd30", "K1ABC"), ("ohfd60", "G4ABC"), ("ohfd120", "W1AW")]
     assert [h.slot - 5000 for h in heard] == pytest.approx([3, 90, 41.3], abs=0.05)
     assert heard[0].frequency_hz == pytest.approx(14087561.5, abs=0.5) and heard[0].band_m == 20
+
+
+@pytest.mark.parametrize("payload", [5 << 38, *(7 << 38 | sub << 35 for sub in (0, 1, 3, 4, 5, 6))])
+def test_receive_only_ohfd_messages_cannot_be_encoded_as_bits(tmp_path, payload, capsys):
+    path = tmp_path / "receive.wav"
+    bits = pack(MODES["ohfd30"], "K1ABC") | payload
+    assert encode(path, "ohfd", "--bits", f"{bits:030X}")[0] == 2
+    assert "receive only" in capsys.readouterr().err and not path.exists()

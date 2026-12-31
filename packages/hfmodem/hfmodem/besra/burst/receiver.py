@@ -10,10 +10,10 @@ import numpy as np
 
 from .acquire import Heading, HeadingFinder, SyncFinder
 from .code import SCRAMBLE, stream_code
-from .demod import (analytic, carriers_of, cell_llr, group_grid, interpolate, mix,
-                    row_noise, spread_words, tone_energy, tone_llr)
+from .demod import (analytic, carriers_of, cell_llr, group_grid, interpolate, level, mix,
+                    prepare, row_noise, spread_words, tone_energy, tone_llr)
 from .formats import SAMPLE_RATE, SYMBOL, Format, synced_ids
-from .waveform import crest_error, group_cells, pilots
+from .waveform import crest_errors, crest_ratio, envelope_limited, group_cells, pilots
 from . import wire
 
 log = logging.getLogger(__name__)
@@ -108,7 +108,7 @@ class _Reader:
         self.noise, self.ratio = 0., self._ratio(-20.)
         self._silence: float | None = None
         self._looked = 0
-        self._heard: tuple = ()
+        self._ahead: list = []
         self.frame.faint = found.faint
         self.stray = False
 
@@ -208,6 +208,42 @@ class _Reader:
                             _SILENT_ROWS, 32)
         return float(np.mean(np.abs(cells) ** 2)) < self._silence
 
+    def prepare(self, audio: np.ndarray, base: int) -> None:
+        """Makes what the group now arriving will be read with, a little with each block of
+        audio once most of its rows show its level. Made with the whole group, it would
+        hold up the block that completes a word."""
+        fmt = self.fmt
+        if fmt.tone:
+            return
+        size = self._group()
+        rows = fmt.rows(size)
+        seen = rows - max(5, rows // 3)
+        start = int(self.at) - base
+        have = (len(audio) - 512 - start) // SYMBOL
+        if seen < 3 or have < seen or start < 512:
+            return
+        if not self._ahead or self._ahead[0] != self.symbol:
+            g = group_grid(fmt, size)
+            known = g.pilot[:seen]
+            x = analytic(audio[start - 512:start + seen * SYMBOL + 512])
+            y = carriers_of(mix(x, self.hz, int(self.at) - 512), fmt.data_carriers, seen,
+                            512 + self.at - int(self.at))
+            y = np.where(known, y * pilots(self.session, fmt.data_carriers, self.symbol,
+                                           seen).conj(), 0)
+            turn = _track(y, known)[0] * 2 * np.pi * SYMBOL / SAMPLE_RATE
+            y *= np.exp(-1j * turn * np.arange(seen))[:, None]
+            ratio = level(y, known, _noise(y, known))[1]
+            # Far below the noise the level is anywhere from 12 dB under it down.
+            near = dict.fromkeys(float(np.clip(r, 2. ** -16, 2. ** 6)) for r in (
+                ratio, 2 * ratio, ratio / 2, *((16, 32, 64) if ratio >= 8 else ())))
+            self._ahead = [self.symbol, prepare(g.pilot, near), 0, len(near) * -(-rows // 12)]
+        _, making, made, all_of = self._ahead
+        due = min(all_of, all_of * (have - seen + 1) / max(rows - seen - 3, 1))
+        while made < due:
+            next(making, None)
+            made += 1
+        self._ahead[2] = made
+
     def step(self, audio: np.ndarray, base: int) -> list[Word]:
         self._timing_end = 0
         size = self._group()
@@ -220,21 +256,17 @@ class _Reader:
         origin = lo + base
         if self.fmt.tone:
             llrs, snr = self._tones(x, origin, rows)
+            out = self._decode(llrs)
+            path = snr
         else:
-            llrs, snr = self._cells(x, origin, size, rows)
-        done = len(self.frame.words)
-        out = []
-        for i, llr in enumerate(llrs):
-            out.append(Word(done + i, decode_word(self.fmt, llr, self.session), llr))
+            out, snr, path = self._cells(x, origin, size, rows)
         self.stray = toneless and not any(w.body for w in out)
         if not any(w.body for w in out):
             self.hz, self.at = hz, at       # what was measured may have been noise
         self.frame.words += out
         self.frame.snr = snr if np.isnan(self.frame.snr) else self.frame.snr
-        path = float('nan')
         if not np.isnan(snr):
             self.frame.snr = .5 * (self.frame.snr + snr)
-            path = snr + (0. if self.fmt.tone else self._clipping([w.body for w in out]))
             before = self.frame.path_snr
             self.frame.path_snr = path if np.isnan(before) else .5 * (before + path)
         self.at += rows * SYMBOL
@@ -261,6 +293,11 @@ class _Reader:
         self.frame.done = len(self.frame.words) >= (self.frame.count or _LONG_WORDS)
         return out
 
+    def _decode(self, llrs) -> list[Word]:
+        done = len(self.frame.words)
+        return [Word(done + i, decode_word(self.fmt, llr, self.session), llr)
+                for i, llr in enumerate(llrs)]
+
     def _cells(self, x, origin, size, rows):
         fmt = self.fmt
         count = fmt.data_carriers
@@ -271,6 +308,8 @@ class _Reader:
         y = carriers_of(mix(np.pad(x, (0, 600)), self.hz, origin), count, rows, start)
         seen = np.where(known, y * value.conj(), 0)
         turn, tilt, drift = _track(seen, known)
+        if rows > 6 and (peak := _peak(seen, known)):
+            (turn, tilt), drift = peak, 0.
         self.hz += turn
         if abs(turn) > .02 or abs(drift) * rows > 2 or abs(tilt) > 2:
             shifted = mix(np.pad(x, (0, 600)), self.hz, origin)
@@ -282,36 +321,81 @@ class _Reader:
             y = np.concatenate(parts)
             seen = np.where(known, y * value.conj(), 0)
             self.at += tilt + drift * rows
+        gain, mixed = _level_step(y, seen, known)
+        llrs, snr, heard = self._equalize(y, seen, value, g, size, gain, mixed)
+        words = self._decode(llrs)
+        if gain is not None and any(w.body is None for w in words):
+            # Equalising a weak stretch gives its noise more weight. Try
+            # the missing words with the original levels too.
+            plain, level, original = self._equalize(y, seen, value, g, size)
+            if level > snr:
+                snr, heard = level, original
+            for word, llr in zip(words, plain):
+                if word.body is None:
+                    word.body = decode_word(fmt, llr, self.session)
+                    word.llr = llr
+        return words, snr, self._path_snr([w.body for w in words], snr, heard)
+
+    def _equalize(self, y, seen, value, g, size, gain=None, mixed=None):
+        fmt, known = self.fmt, g.pilot
+        data = ~known
+        if gain is not None:
+            # Interpolate across the step at one level, leaving out the
+            # pilots of a symbol cut by the step.
+            y = y / gain[:, None]
+            seen = seen / gain[:, None]
+            if mixed is not None:
+                known = known.copy()
+                known[mixed] = data[mixed] = False
         noise = _noise(seen, known)
-        channel, error = interpolate(y, known, value, noise)
+        told, told_error, channel, error = interpolate(y, known, value, noise, steady=True)
         if fmt.bits > 2:
-            error = row_noise(y, channel, error, ~known, fmt.bits)
+            told_error = row_noise(y, told, told_error, data, fmt.bits)
+            error = told_error if channel is told else row_noise(y, channel, error, data,
+                                                                  fmt.bits)
+        power = np.mean(np.abs(told) ** 2)
+        snr = 10 * np.log10(max(power / np.mean(told_error), 1e-3))
+        if mixed is not None:
+            miss = (seen[mixed] - channel[mixed])[g.pilot[mixed]]
+            error[mixed] += np.mean(np.abs(miss) ** 2)
         cells = (g.row, g.carrier)
         soft = cell_llr(y[cells], channel[cells], error[cells], fmt.bits)
-        self._heard = y, channel, ~known
-        power = np.mean(np.abs(channel) ** 2)
-        snr = 10 * np.log10(max(power / np.mean(error), 1e-3))
-        return spread_words(fmt, np.clip(soft, -40, 40), size), snr
+        return spread_words(fmt, np.clip(soft, -40, 40), size), snr, (y, told, data, gain)
 
-    def _clipping(self, bodies: list[bytes | None]) -> float:
+    def _path_snr(self, bodies: list[bytes | None], snr: float, heard: tuple) -> float:
         if None in bodies:
-            return 0.
-        fmt, (y, channel, data) = self.fmt, self._heard
+            return snr
+        fmt, (y, channel, data, gain) = self.fmt, heard
         code = stream_code(fmt.k, fmt.n)
         sent = group_cells(fmt, [code.encode(
             np.unpackbits(np.frombuffer(b, np.uint8), count=fmt.k) ^ SCRAMBLE[:fmt.k])
             for b in bodies], self.session, self.symbol)
         some = slice(None, None, max(1, len(sent) // 48))
         sent, y, channel, data = sent[some], y[some], channel[some], data[some]
-        error = (y - channel * sent)[data]
-        total = np.vdot(error, error).real
-        share = 0.
-        for ratio in _CREST_RATIOS:
-            made = (channel * crest_error(sent, ratio))[data]
-            match = np.vdot(made, error).real
-            if match > 0:
-                share = max(share, match ** 2 / (np.vdot(made, made).real * total))
-        return float(-10 * np.log10(max(1 - share, 1e-2)))
+        if gain is not None:
+            # Measure the checked cells at their received levels. A gain
+            # change can have scaled the noise as well as the signal.
+            gain = gain[some, None]
+            y, channel = y * gain, channel * gain
+        signal = channel * sent
+        error = y - signal
+        if gain is not None:
+            power = np.mean(np.abs(signal[data]) ** 2)
+            noise = np.mean(np.abs(error[data]) ** 2)
+            snr = 10 * np.log10(max(power / noise, 1e-3))
+
+        def shares(rows, ratios, envelope=False):
+            left = error[rows][data[rows]]
+            total = np.vdot(left, left).real
+            for added in crest_errors(sent[rows], ratios, envelope):
+                made = (channel[rows] * added)[data[rows]]
+                match = np.vdot(made, left).real
+                yield match ** 2 / (np.vdot(made, made).real * total) if match > 0 else 0.
+        explained = list(shares(slice(None), _CREST_RATIOS))
+        if envelope_limited(fmt):
+            # One ratio on a quarter of the symbols costs what the rest of this saves.
+            explained += shares(slice(None, None, 4), [crest_ratio(fmt)], True)
+        return float(snr - 10 * np.log10(max(1 - max(explained), 1e-2)))
 
     def _tones(self, x, origin, rows):
         fmt = self.fmt
@@ -328,6 +412,40 @@ class _Reader:
         ratio = max(np.mean(top) / max(np.mean(rest), 1e-30) - bias, 1e-3)
         snr = 10 * np.log10(ratio * (SAMPLE_RATE / fmt.tone_body) / 2000.)
         return spread_words(fmt, np.clip(soft, -40, 40), 1), snr
+
+
+def _level_step(cells: np.ndarray, seen: np.ndarray,
+                known: np.ndarray) -> tuple[np.ndarray | None, int | None]:
+    """Two steady levels separated by a sudden change, possibly inside one symbol."""
+    if len(cells) < 4:
+        return None, None
+    power = np.mean(np.abs(cells) ** 2, axis=1)
+    if power.min() <= 0:
+        return None, None
+    db = 10 * np.log10(power)
+    jump = np.abs(np.diff(db))
+    at = int(jump.argmax()) + 1
+    if jump[at - 1] < 2.5 or len(db) > 6 and min(at, len(db) - at) < 2:
+        return None, None
+    left, right = np.median(db[:at]), np.median(db[at:])
+    if abs(left - right) < 4:
+        return None, None
+    levels = np.where(np.arange(len(db)) < at, left, right)
+    off = np.abs(db - levels)
+    mixed = at - 1 if off[at - 1] > off[at] else at
+    if off[mixed] > 1.:
+        off[mixed] = 0
+    else:
+        mixed = None
+    if np.mean(off ** 2) > 1:
+        return None, None
+    # A deep fade may leave only noise on one side. Do not amplify it.
+    weak = levels == min(left, right)
+    if mixed is not None:
+        weak[mixed] = False
+    if weak.sum() > 6 and _noise(seen[weak], known[weak]) > .3 * power[weak].mean():
+        return None, None
+    return 10 ** ((levels - levels.max()) / 20), mixed
 
 
 def _track(seen: np.ndarray, known: np.ndarray):
@@ -377,6 +495,41 @@ def _track(seen: np.ndarray, known: np.ndarray):
     if abs(tilt) > 40:
         tilt = 0.
     return float(turn), float(tilt), float(drift)
+
+
+# The pattern of known cells repeats a path every third of the row rate and every 128
+# samples. No path, nor its repeat, falls at the quiet delays.
+_PEAK_HZ, _PEAK_DELAYS, _PEAK_QUIET = 3., np.arange(-40, 41), np.r_[50:64, -64:-49]
+
+
+def _peak(seen: np.ndarray, known: np.ndarray) -> tuple[float, float] | None:
+    """Frequency offset in Hz and delay in samples at which the known cells of a group add
+    up best, or None unless single cells are below the noise and the path holds still:
+    there the differences between cells that `_track` goes by are mostly noise, and the sum
+    still stands out."""
+    rows = len(seen)
+    paths = np.fft.fft(seen, 512, axis=1)
+    size = 4 << int(np.ceil(np.log2(rows)))
+    per_bin = SAMPLE_RATE / (SYMBOL * size)
+    most = int(_PEAK_HZ / per_bin)
+    near = np.r_[-most:most + 1]
+    noise = np.mean(np.abs(np.fft.fft(paths[:, _PEAK_QUIET], size, axis=0)[near]) ** 2)
+    total = np.sum(np.abs(seen[known]) ** 2)
+    if not noise or total > 2 * noise:
+        return None
+    power = np.abs(np.fft.fft(paths[:, _PEAK_DELAYS], size, axis=0)[near]) ** 2
+    i, j = np.unravel_index(power.argmax(), power.shape)
+    # Fading spreads a path over many frequencies, and none of them is the one to follow.
+    apart = np.abs(near - near[i]) > 2 * size // rows
+    if power[apart].max(initial=0.) > .6 * power[i, j]:
+        return None
+    fine = 0.
+    if 0 < i < 2 * most:
+        a, b, c = power[i - 1:i + 2, j]
+        fine = .5 * (a - c) / (a - 2 * b + c)
+    # Two paths of like strength are both kept inside the guard interval.
+    strong = np.where(power[i] > .5 * power[i, j], power[i], 0)
+    return float((i - most + fine) * per_bin), float(-(strong @ _PEAK_DELAYS) / strong.sum())
 
 
 def _noise(seen: np.ndarray, known: np.ndarray) -> float:
@@ -468,6 +621,7 @@ class BurstReceiver:
                 return True
             if end < reader.need:
                 if not reader.gone(self._x, self._base):
+                    reader.prepare(self._x, self._base)
                     return False
                 hopeless = reader.frame.faint
             elif reader.asks:

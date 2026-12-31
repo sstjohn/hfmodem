@@ -22,10 +22,12 @@ import time
 import tomllib
 
 from hfmodem.core.hamlib import rigctld_port
-from hfmodem.sabir.proof import PROOF_PROFILES
 from hfmodem.station import wire
 
 from . import arm, claim, station
+from .mercury import profile
+
+PROFILE = profile('sabir')
 
 
 def utc():
@@ -112,6 +114,7 @@ def station_settings():
 
 
 def parser():
+    from hfmodem.sabir.proof import PROOF_PROFILES
     result = argparse.ArgumentParser(prog='console sabir', description=__doc__)
     actions = result.add_subparsers(dest='action', required=True)
     prepare = actions.add_parser('prepare', help='render a proof and manifest offline')

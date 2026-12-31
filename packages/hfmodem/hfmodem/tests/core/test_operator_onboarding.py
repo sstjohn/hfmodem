@@ -104,6 +104,20 @@ def test_ardop_gateways_by_licence_band_and_distance(onboarding, tmp_path, monke
     assert menu.index('1. PACTOR:') < menu.index('2. VARA HF') < menu.index('3. ARDOP')
 
 
+@pytest.mark.parametrize('mode,bw', [('ohf2800', '500'), ('modem73', '2400')])
+def test_direct_mail(onboarding, monkeypatch, capsys, mode, bw):
+    import console
+    from consolelib import arm, gateways
+    station(onboarding)
+    monkeypatch.setattr(arm, 'source_evidence', lambda: {})
+    monkeypatch.setattr(arm, 'git_head', lambda: {})
+    monkeypatch.setattr('hfmodem.operator.bootstrap.console', console.run)
+    monkeypatch.setattr(onboarding.sys.stdin, 'isatty', lambda: False)
+    monkeypatch.setattr(gateways, 'refresh', lambda *a, **kw: pytest.fail('direct call fetched a list'))
+    assert onboarding.winlink([mode, 'W1AAA', '--dial', '7100000', '--bw', bw, '--dry-run']) == 0
+    assert f'{mode}-mail W1AAA 7101500 {bw}' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize('mode,service', [('data2g', 'DATA2G'), ('mercury', 'MERCURY'), ('aether', 'AETHER'), ('ion', 'IONHF')])
 def test_winlink_service_code_gateways(onboarding, monkeypatch, capsys, mode, service):
     import json
@@ -300,25 +314,37 @@ def test_data_preparation_is_verified_before_keying(onboarding, rig, monkeypatch
     calls = []
     sets_vfo = {'1036': False, '1042': True}    # `rigctl -m N -u`: Can set VFO
     def execute(argv, **kwargs):
-        calls.append((argv, kwargs['input']))
+        calls.append(kwargs['input'].splitlines())
         model = argv[argv.index('-m') + 1]
         # Hamlib 4.7 answers a capability the backend lacks on stdout, and exits 0.
-        lacking = not sets_vfo[model] and any(line.startswith('V ') for line in kwargs['input'].splitlines())
+        lacking = not sets_vfo[model] and any(line.startswith('V ') for line in calls[-1])
         return SimpleNamespace(returncode=0, stderr='', stdout=(
             'error = Backend version: 20241118.11, Status: Stable\n'
             'rigctl_set_vfo: set_vfo(VFOA) failed, requested VFOA\nFeature not available\n') if lacking else '')
     monkeypatch.setattr(radio, 'native_command', execute)
     expected = radio._MAIL_DATA_SETTINGS[rig]
-    monkeypatch.setattr(radio, 'rig_settings', lambda **kwargs: dict(menu=expected, levels={'RFPOWER': '.2'}, mode='PKTUSB 3000'))
+    ready = dict(raw={'VFO': '0'}, menu=expected, levels={'RFPOWER': '.2'}, mode='PKTUSB 3000')
+    initial = dict(raw={'VFO': '1'}, menu={}, levels={'RFPOWER': '.5'}, mode='USB 2400')
+    readings = [initial]
+    commands = []
+    if rig == 'ftdx10':
+        readings.append(dict(initial, raw=ready['raw']))
+        commands.append(['V VFOA', 'q'])
+    readings.extend([dict(readings[-1], mode=ready['mode']), ready])
+    commands.extend([['\\send_raw 0 MD0C;', 'q'],
+                     [*(f'\\send_raw 0 EX{item}{value};' for item, value in expected.items()),
+                      'L RFPOWER 0.2', 'q']])
+    monkeypatch.setattr(radio, 'rig_settings', lambda **kwargs: readings[len(calls)])
     plan = {'env': {'HFMODEM_STATION': str(Path(os.environ['HFMODEM_STATION']))}}
     radio.prepare_radio(plan)
-    assert len(calls) == 1
-    assert 'w MD0C;' in calls[0][1] and 'L RFPOWER 0.2' in calls[0][1]
-    assert ('V VFOA' in calls[0][1].splitlines()) == (rig == 'ftdx10')
-    assert not any(line.startswith('T ') for line in calls[0][1].splitlines())
-    monkeypatch.setattr(radio, 'rig_settings', lambda **kwargs: dict(menu=expected, levels={'RFPOWER': '.5'}, mode='PKTUSB 3000'))
+    assert calls == commands
+    radio.prepare_radio(plan)
+    assert calls == commands
+
+    monkeypatch.setattr(radio, 'rig_settings', lambda **kwargs: dict(ready, levels={'RFPOWER': '.5'}))
     with pytest.raises(ValueError, match='instead of'):
         radio.prepare_radio(plan)
+    assert calls == [*commands, ['L RFPOWER 0.2', 'q']]
 
 
 def test_ardop_mail_call_from_the_command_to_the_inbox(onboarding, tmp_path, monkeypatch, capsys):

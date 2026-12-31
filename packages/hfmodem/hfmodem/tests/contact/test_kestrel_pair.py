@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from hfmodem.mailroom.chat import ChatRows
 from hfmodem.contact import vchat as v
 from hfmodem.contact.bbs import HostCatalog
 from hfmodem.kestrel.host.server import HostSession
@@ -214,7 +215,7 @@ class Peer:
                                ready=ready)
         self.client.initialize(call, bw)
         self.flow = v.Flow(self.client, lambda hz: None)
-        self.mailbox = v.Mailbox(directory)
+        self.mailbox = ChatRows(directory)
         self.said, self.events, self.notices = [], [], []
         self.session = v.Session(self.client, self.flow, say=self.said.append,
                                  mailbox=self.mailbox, bandwidth=bw, bbs_catalog=catalog,

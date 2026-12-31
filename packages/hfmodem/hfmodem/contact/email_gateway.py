@@ -54,7 +54,7 @@ class EmailClient:
         self.session.require_service('email', generation=generation, operator=True, settled=not owned)
         from .chat_services import warn
         ready = any(part.raw in ('<E>', '<EA>') or
-                    (re.fullmatch(r'<S:[VEAB]+>', part.raw) and 'E' in part.raw[3:-1])
+                    (re.fullmatch(r'<S:[A-Z]+>', part.raw) and 'E' in part.raw[3:-1])
                     for seq, text in c.messages if seq > c.link_message_start
                     for part in decode_application(text).parts if part.tag)
         if not ready:

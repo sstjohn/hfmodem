@@ -9,9 +9,9 @@ Delivery-test messages retain the flight metadata used by the logbook.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -20,6 +20,7 @@ import re
 import secrets
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,7 @@ NOISE = 'noise'
 #: What an arm composes for itself, under a new message ID.
 COMPOSED = (DELIVERY, LONG, NOISE)
 OUTBOX = 'outbox'
+START_MAIL = 'Set station.mycall for Winlink or run hfmodem rp apply --help for RadioPost.'
 AGAIN = 'again'
 GUIDED = ContextVar('guided_mail', default=False)
 FINISHED = ('sent', 'held', 'refused')
@@ -162,14 +164,18 @@ def write(delivery):
     rebuild is proved here rather than promised: a body the record cannot
     reproduce is not evidence about anything.
     """
-    data = render(delivery['mode'], delivery['gateway'],
-                  datetime.fromisoformat(delivery['composed_utc']),
-                  delivery['mid'], delivery.get('profile'), delivery.get('metadata'),
-                  sender=delivery.get('sender'), recipient=delivery.get('recipient'),
-                  kind=delivery.get('kind', DELIVERY), noise=delivery.get('noise')).render()
+    data = rebuild(delivery).render()
     if hashlib.sha256(data).hexdigest() != delivery['sha256']:
         raise ValueError('The delivery message does not rebuild from its own record.')
     Path(delivery['path']).write_bytes(data)
+
+
+def rebuild(delivery):
+    return render(delivery['mode'], delivery['gateway'],
+                  datetime.fromisoformat(delivery['composed_utc']),
+                  delivery['mid'], delivery.get('profile'), delivery.get('metadata'),
+                  sender=delivery.get('sender'), recipient=delivery.get('recipient'),
+                  kind=delivery.get('kind', DELIVERY), noise=delivery.get('noise'))
 
 
 def offer_again(delivery):
@@ -224,9 +230,44 @@ def outbox_directory(station=None):
     return (directory if directory.is_absolute() else path.parent / directory).resolve()
 
 
-def queued(station=None):
-    return sorted((p for p in outbox_directory(station).glob('*.b2f') if p.is_file()),
-                  key=lambda p: (p.stat().st_mtime_ns, p.name))
+def queued(station=None, *, snapshots=None, peer=None):
+    from hfmodem.mailroom.address import Box
+    from hfmodem.winlink import decompress
+    from hfmodem.winlink.store import file_stem, write_durably
+    directory = outbox_directory(station)
+    with closing(room(station)) as store:
+        if snapshots is not None:
+            snapshots.update(store.drops)
+        rows = (store._available('wl', Box('wl', peer.upper()), held=False) if peer
+                else store.outbox(open_only=True))
+        waiting = {r['native']: r for r in rows
+                   if r['form']=='wl' and r['route']!='hold' and r['state']!='offered'}
+        paths = []
+        for path in sorted(directory.glob('*.b2f')):
+            if not path.is_file():
+                continue
+            try:
+                data = store.drops[path] if path in store.drops else path.read_bytes()
+                mid = Message.parse(data).mid
+            except (OSError, ValueError):
+                if not peer:
+                    paths.append(path)
+                continue
+            if mid in waiting and Message.parse(data).render() == decompress(waiting[mid]['raw']):
+                paths.append(path)
+                del waiting[mid]
+        sources = {ident for ident, in store._rows('SELECT message FROM outbox_file')}
+        for mid, row in waiting.items():
+            if row['id'] in sources:
+                continue
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', mid):
+                raise ValueError(f'Invalid Winlink MID {mid!r}.')
+            path = store.path.parent / 'outbox' / f'{file_stem(mid)}.b2f'
+            data = decompress(row['raw'])
+            if not path.exists() or path.read_bytes() != data:
+                write_durably(path, data)
+            paths.append(path)
+        return sorted(paths, key=lambda p: (p.stat().st_mtime_ns, p.name))
 
 
 def left_behind():
@@ -246,11 +287,12 @@ def send_flags(send):
 
 def queue_records(send, station=None, *, named=None):
     """Freeze the identity and bytes of queued mail, including a named queue file."""
-    directory = outbox_directory(station)
+    from .operator import data_root
+    directories = (outbox_directory(station), data_root() / 'mailroom' / 'outbox')
     records = []
     for path in send_paths(send):
         path = Path(path).resolve()
-        if path.parent == directory and path.suffix == '.b2f':
+        if path.parent in directories and path.suffix == '.b2f':
             data = path.read_bytes()
             records.append(_queue_record(path, data, Message.parse(data)))
         elif named is not None:
@@ -270,20 +312,23 @@ def _queue_record(path, data, message):
                 sha256=hashlib.sha256(data).hexdigest())
 
 
+def waiting_calls(station, *, held=True):
+    with closing(room(station)) as store:
+        return store.waiting_calls('wl', held=held)
+
+
 def prepare_p2p(peer, directory, station=None, *, say=print):
     from hfmodem.core import claim
     from hfmodem.core.contactlog import atomic_json
     from hfmodem.winlink import summarize, write_inbox
     from . import gateways, modes, operator
     messages, records = [], []
-    for path in queued(station):
-        data = path.read_bytes()
+    snapshots = {}
+    for path in queued(station, snapshots=snapshots, peer=peer):
+        data = snapshots[path] if path in snapshots else path.read_bytes()
         message = Message.parse(data)
-        delivered = _p2p_accepted(path, hashlib.sha256(data).hexdigest())
-        if (peer.upper() in {recipient.upper() for recipient in message.recipients}
-                and peer.upper() not in delivered):
-            messages.append(message)
-            records.append(_queue_record(path, data, message))
+        messages.append(message)
+        records.append(_queue_record(path, data, message))
 
     record = {}
 
@@ -308,6 +353,11 @@ def prepare_p2p(peer, directory, station=None, *, say=print):
 
     def finish(session):
         write_inbox(session, directory)
+        if session.inbox and session.inbox_store.room is None:
+            from hfmodem.mailroom.room import winlink
+            with closing(room(station)) as store:
+                for message in session.inbox:
+                    store.file(winlink(message, dict(session.received_blocks).get(message.mid)), door='wl', peer=peer)
         transcript = summarize(session)
         with suppress(Exception):
             getattr(say, 'log_only', say)(transcript)
@@ -326,6 +376,7 @@ def prepare_p2p(peer, directory, station=None, *, say=print):
                 say(command)
 
     finish.started = started
+    finish.room = lambda: room(station)
     return messages, finish
 
 
@@ -343,12 +394,6 @@ def _mail_lock(path):
         yield
 
 
-def _p2p_accepted(path, digest):
-    state = path.with_suffix('.p2p.json')
-    row = json.loads(state.read_text()) if state.exists() else {}
-    return set(row.get('accepted', ())) if row.get('sha256') == digest else set()
-
-
 def archive_sent(records, transcript, *, peer=None, moved=None):
     """Move the messages the far end took from the queue to `sent/`.
 
@@ -358,16 +403,37 @@ def archive_sent(records, transcript, *, peer=None, moved=None):
     those it went on past. One message that cannot be moved does not keep the others in the queue,
     and `moved` lists those that went.
     """
+    from hfmodem.winlink import decompress
     from logbook_view import link
+    from .outcomes import original_mids
     transcript = link.ANSI.sub('', transcript)
     prepared = set(re.findall(r'\bmail: prepared (\w+) — accepted\b', transcript))
     accepted = prepared & set(link.mail(transcript)['sent'])
+    reduced = {original for mid, original in original_mids(transcript).items() if mid in accepted}
     moved, failures = [] if moved is None else moved, []
     for record in records:
-        if record['mid'] not in accepted:
+        mid = record['mid']
+        if mid not in accepted and mid not in reduced:
             continue
         try:
-            sent = _retire(record, peer)
+            with closing(room()) as store, store._change():
+                copies = [r for r in store.outbox() if r['form'] == 'wl' and r['native'] == mid
+                          and r['route'] != 'hold']
+                # Only the door knows which copies a reduced offer included.
+                if mid in reduced and not copies:
+                    continue
+                remaining = False
+                for row in copies:
+                    if row['state'] in ('taken', 'collected'):
+                        continue
+                    if (mid in accepted and (not peer or (row['target_net'] == 'wl' and row['target_name'] == peer.upper()))
+                            and hashlib.sha256(decompress(row['raw'])).hexdigest() == record['sha256']
+                            and store._claim([row])):
+                        store.settle(row['copy_id'], 'taken', station=peer or '',
+                                     kind='direct' if peer else 'gateway', bytes=row['size'])
+                    else:
+                        remaining = True
+            sent = _retire(record, remaining)
         except (OSError, ValueError) as error:
             failures.append(error)
         else:
@@ -377,7 +443,7 @@ def archive_sent(records, transcript, *, peer=None, moved=None):
     return moved
 
 
-def _retire(record, peer):
+def _retire(record, remaining):
     """Where an accepted message now is, or None when it is gone or other recipients still wait for it."""
     path = Path(record['path'])
     with _mail_lock(path.with_suffix('.lock')):
@@ -385,24 +451,27 @@ def _retire(record, peer):
             return None
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != record['sha256']:
+            try:
+                changed = Message.parse(data)
+                if changed.mid == record['mid']:
+                    from hfmodem.mailroom.room import winlink
+                    replacement = hashlib.sha256(data).hexdigest()[:12].upper()
+                    changed.headers = [(k, replacement if k.lower() == 'mid' else v) for k, v in changed.headers]
+                    with closing(room()) as store:
+                        if not store._rows("""SELECT 1 FROM outbox_file f JOIN message m ON f.message=m.id
+                                WHERE m.native=? AND f.digest=?""", record['mid'], hashlib.sha256(data).digest()):
+                            store.file(winlink(changed, operator=True), door='operator')
+            except ValueError:
+                pass
             raise ValueError(f'Queued message changed; leaving {path} queued.')
-        state = path.with_suffix('.p2p.json')
-        if peer is not None:
-            delivered = _p2p_accepted(path, record['sha256']) | {peer.upper()}
-            with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False,
-                                             encoding='utf-8') as output:
-                json.dump(dict(sha256=record['sha256'], accepted=sorted(delivered)), output)
-                temporary = Path(output.name)
-            temporary.replace(state)
-            if not {r.upper() for r in Message.parse(data).recipients} <= delivered:
-                return None
+        if remaining:
+            return None
         sent = path.parent / 'sent' / path.name
         sent.parent.mkdir(exist_ok=True)
         # An exclusive hard link avoids replacing an existing sent message.
         # Both paths are on the same filesystem; unlink only after preservation.
         os.link(path, sent)
         path.unlink()
-        state.unlink(missing_ok=True)
         return sent
 
 
@@ -500,7 +569,7 @@ def _carried(record, rows=None):
     fates = [('held', moved.held), ('sent', moved.taken), ('refused', moved.refused),
              *([('unconfirmed', moved.doubtful)] if record.get('ended_utc') else [('unknown', offered)])]
     return [(mid, dict(call=record['call'], mode=mode, peer=(record.get('peer') or {}).get('id'),
-                       at=record['started_utc'], fate=fate))
+                       at=record['started_utc'], fate=fate, direct=bool(record.get('p2p'))))
             for mid in offered if (fate := next((name for name, mids in fates if mid in mids), None))]
 
 
@@ -563,10 +632,14 @@ def unfinished(only=None):
             batches.append(dict(rows=rows, delivery=record.get('delivery'), p2p=peer,
                                 call=call, at=record['started_utc'], peer=record.get('peer') or {},
                                 mode=record.get('protocol') or record['arm'].split('-', 1)[0]))
-    for batch in ([only] if only else sorted(batches, key=lambda b: logbook.moment(b['at']), reverse=True)):
+    pending_batches = [only] if only else sorted(batches, key=lambda b: logbook.moment(b['at']), reverse=True)
+    if any(batch['p2p'] for batch in pending_batches):
+        with closing(room()) as store:
+            done.update((r['native'], r['target_name']) for r in store.outbox()
+                        if r['form'] == r['target_net'] == 'wl' and r['state'] in ('taken', 'collected'))
+    for batch in pending_batches:
         peer = batch['p2p']
-        left = [row for row in batch['rows'] if (row['mid'], peer) not in done
-                and not (peer and peer in _p2p_accepted(Path(row['path']), row['sha256']))]
+        left = [row for row in batch['rows'] if (row['mid'], peer) not in done]
         if left:
             return dict(batch, rows=left)
     if only is None:
@@ -637,6 +710,7 @@ def may_have_arrived(record):
 
 def resend_command(mode, record):
     from . import modes
+    system = record.get('mail_system', {}).get('system', 'wl')
     argv = list(record.get('console_argv') or ())
     if argv[:2] == [mode, 'fly']:
         at = next((n for n, word in enumerate(argv) if word.partition('=')[0] == '--send'), None)
@@ -644,14 +718,14 @@ def resend_command(mode, record):
             at = len(argv) if '--' not in argv else argv.index('--')
         else:
             del argv[at:at + (1 if '=' in argv[at] else 2)]
-        said = [] if any(word.partition('=')[0] == '--mail' for word in argv) else ['--mail', 'wl']
+        said = [] if any(word.partition('=')[0] == '--mail' for word in argv) else ['--mail', system]
         words = ['tools/console', *argv[:at], *said, '--send', AGAIN, *argv[at:]]
         return subprocess.list2cmdline(words) if sys.platform == 'win32' else shlex.join(words)
     peer = record['peer']
     words = ['tools/console', mode, 'fly', peer.get('id') or record['call']]
     if record.get('band_m') and record['band_m'] in modes.resolve(mode).bands:
         words += ['--band', str(record['band_m'])]
-    words += ['--mail', 'wl']
+    words += ['--mail', system]
     how = record.get('mode', 'sense')
     words += ['--pounce', str(record['pounce_s'])] if how == 'pounce' else ['--' + how]
     options = record.get('adjustments', {})
@@ -803,21 +877,29 @@ def written(parsed, attachments=(), mid=None, *, call=None):
 def queue(message):
     """Put a message in the outbox, whole or not at all: its path there."""
     from hfmodem.contact.mail_storage import sync_directory
+    from hfmodem.mailroom.migrate import track_file
+    from hfmodem.mailroom.room import winlink
+    draft = winlink(message, operator=True)
+    data = message.render()
     directory = outbox_directory()
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f'{message.mid}.b2f'
-    with tempfile.NamedTemporaryFile(dir=directory, prefix='.', suffix='.tmp', delete=False) as output:
-        temporary = Path(output.name)
-    # Windows removes no file that is still open.
-    try:
-        with temporary.open('wb') as output:
-            output.write(message.render())
-            output.flush()
-            os.fsync(output.fileno())
-        os.link(temporary, target)          # refuses to replace a message that is there
-    finally:
-        temporary.unlink()
-    sync_directory(directory)
+    with closing(room()) as store, store._change():
+        with tempfile.NamedTemporaryFile(dir=directory, prefix='.', suffix='.tmp', delete=False) as output:
+            temporary = Path(output.name)
+        # Windows removes no file that is still open.
+        try:
+            with temporary.open('wb') as output:
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+            os.link(temporary, target)          # refuses to replace a message that is there
+        finally:
+            temporary.unlink()
+        sync_directory(directory)
+        filed = store.file(draft, door='operator')
+        if not filed.duplicate:
+            track_file(store, filed.id, target, data)
     return target
 
 
@@ -848,10 +930,32 @@ def edit_message(args, original=None):
     return 0
 
 
+def call_options(args):
+    words = ['--send', args.send] if args.send else []
+    if args.check:
+        words.append('--check')
+    if args.fetch:
+        words += ['--fetch', *args.fetch]
+    if args.choose:
+        words += ['--choose', '--choose-timeout', str(args.choose_timeout)]
+    return words
+
+
+def call_arguments(parser):
+    parser.add_argument('--send', metavar='FILE|delivery|long|noise[:SIZE]|outbox|again',
+                        help='send a B2F file or a delivery test. `long` sends lorem text '
+                             '(about 11.6 KB raw, 4.1 KB compressed) so the link can step up. '
+                             '`noise:SIZE` attaches random bytes, in bytes or KiB with a k suffix '
+                             '(default 4k, at most 64k). outbox offers waiting mail. '
+                             'again retries unfinished mail with the same IDs. RadioPost normally sends its '
+                             'queue. A Winlink VARA tx flight defaults to delivery.')
+    receive_arguments(parser)
+
+
 def receive_arguments(parser):
     group = parser.add_mutually_exclusive_group()
-    group.add_argument('--check', action='store_true', help='list waiting Winlink CMS mail and defer every proposal')
-    group.add_argument('--fetch', nargs='+', metavar='MID', help='pull only these Winlink MIDs or unique prefixes; defer the rest')
+    group.add_argument('--check', action='store_true', help='list waiting mail and defer it')
+    group.add_argument('--fetch', nargs='+', metavar='MID', help='fetch only these RadioPost IDs or Winlink MIDs or unique Winlink prefixes')
     group.add_argument('--choose', action='store_true', help='choose Winlink messages at each proposal batch; timeout defers all')
     parser.add_argument('--choose-timeout', type=float, default=60, metavar='SECONDS',
                         help='operator wait, 0 < seconds <= 60; shortened for smaller session budgets')
@@ -882,71 +986,42 @@ def receive_flags(args):
                 matches = match_prefixes([prefix], mids)
                 resolved.extend(sorted(matches) or [prefix])
             options['fetch'] = resolved
-    # Every flight consults the same inbox as `wl mail inbox`, even without
-    # selective fetching; older flights contain both held MIDs and restarts.
     if not any((options['check'], options['fetch'], options['choose'])):
         options = {}
-    options['inbox_dirs'] = [str(p) for p in inbox_directories()]
+    from .operator import data_root
+    options.update(room=str(data_root() / 'mailroom' / 'room.db'), outbox=str(outbox_directory()))
     return ['--mail-receive', json.dumps(options)]
 
 
-def inbox_directories(*, everywhere=True):
-    """write_inbox destinations: per-flight mail/ and older per-mode mail/.
-
-    Without `everywhere`, only the places mail is written now, which are quick to list.
-    """
-    from . import modes, operator
-    directories = set((operator.data_root() / 'working').glob('*/mail'))
-    directories.update((operator.data_root() / 'working').glob('*/*/*/mail'))
-    if everywhere:
-        directories.update(operator.data_root().glob('**/mail'))
-    directories.add(operator.ROOT / 'logs' / 'mail')
-    for name in modes.KNOWN:
-        mode = modes.resolve(name)
-        directories.update(mode.arms.glob('*/mail'))
-        directories.add(mode.arms.parent / 'mail')
-    return sorted(directories)
+def room(station=None, *, root=None, clock=time.time):
+    from hfmodem.core import config
+    from hfmodem.mailroom.room import Room
+    from . import operator
+    path = Path(station or operator.station_file())
+    settings = config.load(path) if path.is_file() else None
+    call = os.environ.get('MYCALL') or (settings.station.mycall if settings else '')
+    return Room.open((root or operator.data_root()) / 'mailroom' / 'room.db', clock=clock,
+                     mail=settings.mail if settings else config.Mail(),
+                     held_mail=settings.held_mail if settings else None,
+                     outbox=outbox_directory(station), mycall=call, history=carried,
+                     extra=(operator.ROOT / 'logs' / 'mail',))
 
 
-def inbox_messages(directories=None, *, known=None):
-    """{MID: (message, file)} of the received mail. `known` keeps what was read for the next time."""
-    found, known = {}, {} if known is None else known
-    for directory in inbox_directories() if directories is None else directories:
-        for path in sorted(directory.glob('*.b2f')):
-            try:
-                key = path, path.stat().st_mtime_ns
-                if key not in known:
-                    known[key] = Message.parse(path.read_bytes())
-            except (OSError, ValueError) as error:
-                print(f'Cannot read {path}: {error}', file=sys.stderr)
-                continue
-            message = known[key]
-            if message.mid:
-                found.setdefault(message.mid, (message, path))
-    return found
-
-
-def read_state_path():
-    from .operator import data_root
-    return data_root() / 'winlink' / 'read.json'
+def inbox_messages(*, damaged=None):
+    from hfmodem.winlink import decompress
+    with closing(room()) as store:
+        return {r['native']: (Message.parse(decompress(r['raw'])), r['id'])
+                for r in store.inbox() if r['form'] == 'wl'}
 
 
 def read_state():
-    path = read_state_path()
-    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    with closing(room()) as store:
+        return {r['native']: r['changed'] for r in store.inbox() if r['form']=='wl' and r['state']=='read'}
 
 
 def mark_read(mid):
-    path = read_state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _mail_lock(path.parent / 'read.lock'):
-        state = read_state()
-        state[mid] = datetime.now(timezone.utc).isoformat()
-        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False,
-                                         encoding='utf-8') as output:
-            json.dump(state, output, indent=2)
-            temporary = Path(output.name)
-        temporary.replace(path)
+    with closing(room()) as store:
+        store.mark_read(mid)
 
 
 def find_message(prefix):
@@ -960,7 +1035,8 @@ def find_message(prefix):
 
 def last_pending():
     records = []
-    for directory in inbox_directories():
+    from .operator import data_root
+    for directory in data_root().rglob('mail'):
         path = directory / 'pending.json'
         if path.is_file():
             records.append(json.loads(path.read_text(encoding='utf-8')))
@@ -983,15 +1059,16 @@ def list_inbox(pending=False):
     print('MID\tFrom\tSubject\tDate\tSize (bytes)\tState')
     for mid, (message, path) in sorted(inbox_messages().items(), key=lambda item: (item[1][0].get('Date'), item[0])):
         print(*(one_line(str(field)) for field in (mid, message.sender, message.subject, message.get('Date'))),
-              path.stat().st_size, 'read' if mid in state else 'unread', sep='\t')
+              len(message.render()), 'read' if mid in state else 'unread', sep='\t')
     return 0
 
 
-def display_message(message):
-    headers = '\n'.join(f'{key}: {value}' for key, value in message.headers)
+def display_message(message, *, date=None, save_with='--save DIR'):
+    headers = '\n'.join(f'{key}: {date if date is not None and key.lower() == "date" else value}'
+                        for key, value in message.headers)
     text = headers + '\n\n' + body_text(message)
     if message.attachments:
-        text += '\n\nAttachments (save with --save DIR):\n'
+        text += f'\n\nAttachments (save with {save_with}):\n'
         text += '\n'.join(f'{a.name}\t{len(a.data)} bytes' for a in message.attachments)
     return printable(text) + '\n'
 
@@ -1059,15 +1136,15 @@ def quoted(text):
     return ''.join(f'> {line}\n' for line in text.rstrip().splitlines())
 
 
-def held_store():
+def held_store(station=None):
     """The answering station's held mail, or None where it has none."""
     from hfmodem.core import config
     from hfmodem.winlink.held import HeldMail
     from .operator import mode_root, station_file
-    path = station_file()
+    path = Path(station or station_file())
     cfg = config.load(path) if path.is_file() else None
     return HeldMail.open(mode_root('vara-chat') / 'mail' / 'held', cfg.held_mail if cfg else config.HeldMail(),
-                         os.environ.get('MYCALL') or (cfg.station.mycall if cfg else '') or 'N0CALL')
+                         os.environ.get('MYCALL') or (cfg.station.mycall if cfg else '') or 'N0CALL', opener=lambda: room(path))
 
 
 def held_mail(args):
@@ -1146,6 +1223,8 @@ def run_namespace(argv):
 def verb_parser():
     parser = argparse.ArgumentParser(prog='hfmodem wl mail', description='Read and write Winlink mail offline, or answer stations that call with it.')
     sub = parser.add_subparsers(dest='action', required=True)
+    from . import mailgate
+    mailgate.arguments(sub)
     sub.add_parser('listen', help='answer P2P mail beside chat on one multimode listener')
     new = sub.add_parser('new', help='edit a plain To/Cc/Subject/body template in EDITOR')
     new.add_argument('--to', nargs='+', action='extend', default=[], metavar='CALL_OR_ADDR', help='who gets it')
@@ -1179,6 +1258,9 @@ def run(argv):
         from . import onboarding
         return onboarding.winlink(argv, verbs)
     args = parser.parse_args(argv)
+    if args.action == 'heard':
+        from . import mailgate
+        return mailgate.run(args, 'wl')
     if args.action == 'held':
         return held_mail(args)
     if args.action == 'new':
@@ -1220,4 +1302,737 @@ def run(argv):
             age = max(0, int(now - path.stat().st_mtime))
             print(f'{message.mid}\t{", ".join(message.get_all("To"))}\t{message.subject}\t'
                   f'{len(data)}\t{age // 86400}d {age // 3600 % 24}h {age // 60 % 60}m\t{last_call(calls.get(message.mid))}')
+    return 0
+
+
+def post_store():
+    return room()
+
+
+def accounts(mycall):
+    domain = ''
+    with suppress(sqlite3.Error, ValueError, OSError, TypeError, AttributeError), closing(post_store()) as store:
+        if account := store.credential:
+            domain = account.domain
+    systems = []
+    if domain:
+        systems.append('rp')
+    if mycall or os.environ.get('MYCALL'):
+        systems.append('wl')
+    return dict(systems=systems, domain=domain)
+
+
+def network_inbox():
+    from hfmodem.winlink import decompress
+    from hfmodem.radiopost.message import open_air
+    rows = []
+    with closing(room()) as store:
+        notes = list(store.notes)
+        for row in store.inbox():
+            system = row['form']
+            try:
+                if system == 'wl':
+                    msg = Message.parse(decompress(row['raw']))
+                    mid, date = msg.mid, msg.get('Date') or ''
+                    to, cc = msg.get_all('To'), msg.get_all('Cc')
+                elif system == 'rp':
+                    msg = open_air(row['raw'])
+                    mid, date = msg.id, datetime.fromtimestamp(msg.date, timezone.utc).isoformat()
+                    to, cc = msg.to, msg.cc or ()
+                else:
+                    continue
+                rows.append(dict(system=system, mid=mid, sender=printable(msg.sender.removeprefix('SMTP:')),
+                                 subject=printable(msg.subject), date=printable(date), unread=row['state']=='unread',
+                                 files=row['files'], to=printable(', '.join(to)), cc=printable(', '.join(cc))))
+            except (ValueError, OSError, OverflowError):
+                notes.append(f"Cannot read {system} message {row['native']}.")
+    return rows, notes
+
+
+def inbox_date(value):
+    try:
+        date = datetime.fromisoformat(value.replace('/', '-'))
+        return (date if date.tzinfo else date.replace(tzinfo=timezone.utc)).astimezone().strftime('%Y-%m-%d %H:%M')
+    except (ValueError, OverflowError, OSError):
+        return value
+
+
+def inbox_command(argv):
+    from hfmodem.core.config import MAIL_SYSTEMS, load
+    from . import operator, radiopost
+    parser = argparse.ArgumentParser(prog='hfmodem inbox', description='List received mail or open one message.')
+    parser.add_argument('id', nargs='?', metavar='ID', help='the ID shown in the list, or a unique prefix')
+    parser.add_argument('--save', metavar='DIR', help='save attachments, without overwriting files')
+    args = parser.parse_args(argv)
+    if args.save is not None and args.id is None:
+        parser.error('--save needs a message ID')
+    rows, notes = network_inbox()
+    for line in notes:
+        print(line, file=sys.stderr)
+    if args.id is None:
+        if not rows and not notes:
+            path = operator.station_file()
+            if not accounts(load(path).station.mycall if path.is_file() else '')['systems']:
+                print(START_MAIL)
+                return 0
+        print('ID\tSystem\tFrom\tSubject\tDate\tState')
+        for row in rows:
+            system = row['system']
+            print(one_line(f'{system}:{row["mid"]}'), MAIL_SYSTEMS[system], one_line(row['sender']),
+                  one_line(row['subject']), one_line(inbox_date(row['date'])), 'unread' if row['unread'] else 'read', sep='\t')
+        return 0
+    system, _, prefix = args.id.lower().rpartition(':')
+    matches = [row for row in rows if (not system or row['system'] == system)
+               and prefix and row['mid'].lower().startswith(prefix)]
+    if len(matches) != 1:
+        raise ValueError('Give one message ID from hfmodem inbox, including the system if needed.')
+    row, = matches
+    date = inbox_date(row['date'])
+    try:
+        if row['system'] == 'rp':
+            with closing(post_store()) as held:
+                return radiopost.read(held, argparse.Namespace(id=row['mid'], save=args.save), date=date)
+        message, _ = inbox_messages(damaged=set())[row['mid']]
+        page(display_message(message, date=date))
+        if args.save:
+            save_attachments(message, args.save)
+        mark_read(message.mid)
+    except FileExistsError as error:
+        raise ValueError(f'File already exists: {error.filename}') from None
+    except (OSError, sqlite3.Error, LookupError, ValueError):
+        raise ValueError('This message is unavailable. Check the inbox again.') from None
+    return 0
+
+
+def common_parser():
+    parser = argparse.ArgumentParser(prog='hfmodem mail', description='Read, write and call for station mail.')
+    sub = parser.add_subparsers(dest='action', help='what to do with station mail')
+    sub.add_parser('out', help='show the state of each outgoing copy')
+    sub.add_parser('held', help='list mail waiting here for collection')
+    lx = sub.add_parser('lx', help='manage Reticulum mail and private, open or plain contacts over MODEM73', allow_abbrev=False)
+    lx.add_argument('operation', nargs='?', default='status',
+                    choices=('status', 'backup', 'heard', 'add', 'announce', 'listen', 'collect'),
+                    help='show identity, back up, list or save announces, advertise, answer or collect')
+    lx.add_argument('value', nargs='?', metavar='FILE|ADDRESS', help='new backup file or heard lx: address to add')
+    lx.add_argument('--name', default='', help='address book name for add')
+    lx.add_argument('--dry-run', action='store_true', help='show a contact without transmitting')
+    lx.add_argument('--yes', action='store_true', help='make a contact without asking')
+    internet = sub.add_parser('internet', help='send and collect Internet mail over TLS', allow_abbrev=False)
+    internet.add_argument('--dry-run', action='store_true', help='show the account and servers without connecting')
+    action = internet.add_mutually_exclusive_group()
+    action.add_argument('--check', action='store_true', help='test both logins without sending or collecting')
+    action.add_argument('--older', action='store_true', help='also collect mail from before account setup')
+    plan = sub.add_parser('plan', help='show routes without calling')
+    plan.add_argument('selector', type=int, nargs='?', metavar='N', help='copy number from mail out')
+    call = sub.add_parser('call', help='show the plan and ask before one call', allow_abbrev=False,
+                          description='Run hfmodem mail plan to see available calls. '
+                                      'One call can exchange all waiting mail on that service.')
+    call.add_argument('selector', nargs='?', metavar='N|STATION', help='copy number from hfmodem mail out or station to call')
+    call_arguments(call)
+    call.add_argument('--mode', choices=('ohf2800', 'modem73'), help='mode to call on --dial (default ohf2800)')
+    call.add_argument('--dial', type=int, metavar='HZ', help='USB dial for an OHF 2800 or MODEM73 call')
+    call.add_argument('--bw', type=int, choices=(500, 2400, 2800), help='width with --dial (MODEM73 2400, OHF 2800 default 2800)')
+    call.add_argument('--mail', choices=('wl', 'rp'), help='Winlink or RadioPost with --dial')
+    call.add_argument('--force', action='store_true', help='skip the channel check with --dial')
+    call.add_argument('--dry-run', action='store_true', help='show the call without asking or transmitting')
+    call.add_argument('--yes', action='store_true', help='make the call without asking')
+    for name, help_text in (('read', 'read a received message'), ('reply', 'reply to the original mailbox'),
+                            ('forward', 'forward a message with attachments where supported'), ('save', 'save attachments'),
+                            ('retry', 'queue a refused or expired copy again'), ('withdraw', 'stop offering a copy')):
+        command = sub.add_parser(name, help=help_text)
+        command.add_argument('number', type=int, metavar='N',
+                             help='copy number from mail out' if name in ('retry', 'withdraw') else 'inbox ID')
+        if name == 'forward':
+            command.add_argument('boxes', nargs='*', metavar='MAILBOX', help='recipient mailboxes')
+        if name == 'save':
+            command.add_argument('directory', type=Path, nargs='?', default=Path('.'), metavar='DIR',
+                                 help='where to save the attachments')
+    writing = sub.add_parser('new', help='edit a message and queue it')
+    writing.add_argument('boxes', nargs='*', metavar='MAILBOX', help='recipient mailboxes with their networks')
+    box = sub.add_parser('box', help='manage board sign-in codes')
+    commands = box.add_subparsers(dest='operation', required=True, help='add, list or remove a mailbox')
+    commands.add_parser('list', help='list local mailboxes')
+    for verb in ('add', 'remove'):
+        commands.add_parser(verb, help=f'{verb} a sign-in code').add_argument(
+            'mailbox', metavar='MAILBOX', help='bbs:CALL or rp:OFFICE/CALL')
+    book = sub.add_parser('book', help='show remembered mailboxes')
+    actions = book.add_subparsers(dest='operation', help='address book command')
+    card = actions.add_parser('card', help='group mailboxes under a name')
+    card.add_argument('label', help='name for the group')
+    card.add_argument('boxes', nargs='+', metavar='MAILBOX', help='mailboxes to group')
+    return parser
+
+
+def _address(store, text):
+    from hfmodem.mailroom.address import Box, Incomplete, parse
+    if text.lower().startswith('lx:'):
+        from hfmodem.mailroom.reticulum import resolve
+        return resolve(store, text)
+    known = [Box(*row[:3]) for row in store.book()]
+    try:
+        return parse(text, known=known)
+    except Incomplete as error:
+        if not sys.stdin.isatty():
+            raise
+        for i, box in enumerate(error.known, 1):
+            print(f'{i}  {one_line(box.office)}')
+        office = input(f'Office for {error.name}: ').strip()
+        if office.isdecimal() and 1 <= int(office) <= len(error.known):
+            return error.known[int(office)-1]
+        return parse(f'rp:{office}/{error.name}')
+
+
+def destinations(store, boxes, parent=None):
+    from . import radiopost
+    from hfmodem.mailroom.address import SERVICES
+    from hfmodem.mailroom.cross import service
+    # An e-mail is answered through the service that brought it.
+    via = [parent['form']] if parent and parent['form'] in SERVICES else store.mail.email_via
+    result = {}
+    for box in boxes:
+        net = box.net
+        if net == 'email':
+            if not via:
+                raise ValueError('Set [mail] email_via in the station file before sending e-mail.')
+            net = service(store, via)
+            if not net:
+                raise ValueError('No account is available for [mail] email_via.')
+        if net == 'lx':
+            if not store.mail.lx:
+                raise ValueError('Set up [mail.lx] in the station file first.')
+        elif net == 'rp':
+            radiopost.account(store)
+        elif net != 'internet' and not store.mycall:
+            raise ValueError('Set station.mycall before composing mail.')
+        result[box] = net
+    return result
+
+
+def answer(source, reply):
+    from hfmodem.mailroom.address import Box, show
+    from . import radiopost
+    sender = Box(source['net'], source['name'], source['office'])
+    files, held = [], []
+    prefix = 'Re:' if reply else 'Fwd:'
+    subject = one_line(source['subject'])
+    if not subject.lower().startswith(prefix.lower()):
+        subject = f'{prefix} {subject}'
+    who = one_line(show(sender))
+    from hfmodem.mailroom.evidence import verified
+    if not verified(source['proof']):
+        who += ' (unverified)'
+    quote = f"\nOn {radiopost.when(source['date'])}, {who} wrote:\n"
+    text, attachments = _contents(source)
+    quote += ''.join(f'| {line}\n' for line in printable(text).splitlines())
+    if not reply:
+        if source['form'] == 'rp':
+            from hfmodem.radiopost.message import open_air
+            original = open_air(source['raw'])
+            files = [(f[1], f[2], f[3]) for f in original.files or ()]
+            held = [f'{f[1]} (held at the office)' for f in original.held or ()]
+        else:
+            files = [(a.name, 'application/octet-stream', a.data) for a in attachments]
+
+    return sender, subject, quote, files, held
+
+
+def omitted(net, files, held):
+    from hfmodem.mailroom.address import NETWORKS, SERVICES
+    network = SERVICES.get(net) or NETWORKS[net]
+    names = held if network.files else held + [f[0] for f in files]
+    return f'| {len(names)} attachment(s) omitted: {", ".join(map(one_line, names))}\n' if names else ''
+
+
+def enqueue(store, to, cc, subject, text, files, held, *, parent=None):
+    from dataclasses import replace
+    import uuid
+    from hfmodem.mailroom.address import Box, routed, show, to_rp_wire
+    from hfmodem.mailroom.room import Draft, winlink
+    from . import radiopost
+    notes = []
+    reply_to = None
+    original = parent
+    if parent is not None:
+        sender = Box(parent['net'], parent['name'], parent['office'])
+        if list(to) != [sender] or cc:
+            raise ValueError('A reply goes to the original mailbox. Use mail forward to change the recipient.')
+        if parent['form'] == 'rp':
+            reply_to = bytes.fromhex(parent['native'])
+        parent = parent['id']
+    with store._change():
+        from hfmodem.mailroom import internet
+        for net in reversed(list(dict.fromkeys(b.net for b in to | cc))):
+            recipients, copies = (tuple(b for b in group if b.net == net) for group in (to, cc))
+            if net == 'email':
+                for box in reversed((*recipients, *copies)):
+                    note = omitted((to | cc)[box], files, held)
+                    if note:
+                        notes.append(f'email: {note[2:]}')
+                    internet.queue(store, box, 'to' if box in to else 'cc', subject,
+                                   text.rstrip() + '\n' + note if note else text, files, parent)
+                continue
+            body = text
+            if note := omitted(net, files, held):
+                notes.append(f'{net}: {note[2:]}')
+                body = text.rstrip('\r\n') + '\n' + note
+            if net == 'lx':
+                for box in reversed((*recipients, *copies)):
+                    store.lx.queue_mail(box, 'to' if box in to else 'cc', subject, body, original)
+                continue
+            if net == 'rp':
+                msg = radiopost.Message.compose(store.credential.address, list(map(to_rp_wire, recipients)),
+                      subject, body, cc=list(map(to_rp_wire, copies)), files=files, reply_to=reply_to)
+                store.queue(store.sign(routed(msg, (*recipients, *copies))), to=recipients, cc=copies, answers=parent)
+            elif net == 'wl':
+                if wrong := lost(subject, body):
+                    raise ValueError(f'Winlink cannot carry these characters: {wrong}')
+                def names(group):
+                    return [b.name if b.net=='wl' else show(b) for b in group]
+                msg = written(dict(to=names(recipients), cc=names(copies), subject=subject,
+                                   body=body), [Attachment(n, data) for n, _, data in files], call=store.mycall)
+                draft = replace(winlink(msg, operator=True), date=store._now())
+            else:
+                if net == 'chat':
+                    from hfmodem.contact.mail_parking import validate_content
+                    validate_content(subject, body, local=True)
+                draft = Draft('text', uuid.uuid4().hex, body.encode(), Box(net, store.mycall),
+                              'operator', subject, store._now(), recipients, copies)
+            if net != 'rp':
+                store.file(replace(draft, answers=parent), door='operator')
+    return notes
+
+
+def _new(store, boxes, *, source=None, reply=False):
+    from hfmodem.mailroom.address import show
+
+    def resolve(words):
+        return destinations(store, (_address(store, word) for word in words), source if reply else None)
+
+    subject = quote = ''
+    files, held = [], []
+    if source:
+        sender, subject, quote, files, held = answer(source, reply)
+        if reply:
+            boxes = [show(sender)]
+    initial = resolve(boxes)
+    preview = omitted(next(iter(initial.values())), files, held) if len(set(initial.values())) == 1 else ''
+    quote += preview
+    with edited(template([show(b) for b in initial], subject=subject) + quote, 'mail-') as fields:
+        if not fields:
+            return
+        to, cc = resolve(fields['to']), resolve(fields['cc'])
+        text = fields['body']
+        if preview:
+            text = text.replace(preview, '', 1)
+        for note in enqueue(store, to, cc, fields['subject'], text, files, held, parent=source if reply else None):
+            print(note, end='')
+    print('Queued for ' + ', '.join(show(b) for b in to | cc))
+    if store.mail.lx:
+        from hfmodem.mailroom.reticulum import mode, spell
+        for box, net in (to | cc).items():
+            if net == 'lx':
+                print(show(box), spell(mode(store.mail.lx, box)))
+
+
+def _contents(row):
+    if row['form'] == 'lx':
+        from hfmodem.mailroom.reticulum import text
+        return text(row['raw']), []
+    if row['form'] == 'email':
+        from hfmodem.mailroom.internet import unpack
+        body, files = unpack(row['raw'])
+        return body, [Attachment(n, data) for n, _, data in files]
+    if row['form'] == 'internet':
+        from hfmodem.mailroom import internet
+        text, files = internet.contents(internet.parse(row['raw']))
+        return text, [Attachment(name, data) for name, _, data in files]
+    from hfmodem.winlink import decompress
+    from hfmodem.radiopost.message import display_body, open_air
+    if row['form'] == 'wl':
+        message = Message.parse(decompress(row['raw']))
+        return body_text(message), message.attachments
+    if row['form'] == 'rp':
+        message = open_air(row['raw'])
+        return display_body(message), [Attachment(f[1], f[3]) for f in message.files or ()]
+    return (json.loads(row['raw'])['body'] if row['form'] == 'chat' else row['raw'].decode()), []
+
+
+def _routes(store, selector):
+    from . import planner
+    rows = store.outbox(open_only=True)
+    station = ''
+    if selector:
+        if selector.isdecimal():
+            rows = [r for r in rows if r['copy_id'] == int(selector)]
+            if not rows:
+                raise ValueError('Give a waiting copy number from hfmodem mail out.')
+        else:
+            station = selector.upper()
+    for row, steps in planner.mail_routes(store, rows, datetime.now(timezone.utc)):
+        if station:
+            steps = [s for s in steps if s.station == station]
+            if not steps:
+                continue
+        yield row, steps
+
+
+def _spell_step(step):
+    from . import planner, gateways
+    from hfmodem.mailroom.address import NETWORKS
+    network = 'Internet' if step.protocol == 'internet' else NETWORKS[step.protocol].title
+    parts = [network, step.kind, step.station]
+    if step.dial_hz:
+        band = gateways.band_for(step.dial_hz + gateways.DIAL_OFFSET_HZ)
+        parts += [f'{band} m', f'{step.dial_hz} Hz USB', step.mode.upper()]
+        if step.width:
+            parts.append(f'{step.width} Hz')
+    if step.when and step.when > datetime.now(timezone.utc) + timedelta(minutes=5):
+        parts.append(step.when.strftime('at %H:%MZ'))
+    if step.chance is not None:
+        parts.append(planner.in_ten(step.chance))
+    if step.needs:
+        parts.append('Unavailable.')
+    return one_line(' '.join(filter(None, [*parts, step.reason, step.needs])))
+
+
+def option_call(args, step=None):
+    import console
+    from . import arm, capability, claim, mailsystem, modes, planner
+    if args.dial is not None:
+        from .gateways import direct
+        mode = modes.resolve(args.mode or 'ohf2800')
+        peer = direct(args.selector, args.dial, args.bw, mode=mode.name)
+        words = ['fly', peer['call'], '--dial', str(args.dial), '--bw', str(peer['bw_hz']),
+                 '--force' if args.force else '--sense']
+        if args.mail:
+            words += ['--mail', args.mail]
+    elif step is None:
+        cfg = planner.station_config()
+        if not cfg:
+            raise ValueError('Set up the station file and callsign.')
+        channels = planner.mail_channels(cfg.station, [], cfg, datetime.now(timezone.utc))
+        steps = [item['route'] for item in sorted(channels, key=planner.turn)]
+        step = next((s for s in steps if s.peer_id and not s.needs and
+                     (not args.selector or s.station == args.selector.upper())), None)
+    if args.dial is None:
+        if not step or not step.peer_id:
+            raise ValueError('These mail options need a listed gateway. Check hfmodem mail plan.')
+        mode = modes.resolve(step.mode)
+        words = ['fly', step.peer_id, '--sense']
+        if args.selector and args.selector.isdecimal():
+            words += ['--mail', step.protocol]
+    words += [*call_options(args), '--dry-run' if args.dry_run else '--execute']
+    flight = console.parser_for(mode).parse_args(words)
+    flight.console_argv = [mode.name, *words]
+    capability.flight(f'{mode.name} fly', flight)
+    plan = arm.plan(mode, flight, datetime.now(timezone.utc))
+    label = 'OHF 2800' if mode.name == 'ohf2800' else mode.name.upper()
+    print(f'Next call  {plan["call"]} on {label} at {plan["dial_hz"]} Hz')
+    arm.said_first(mode, plan)
+    mailsystem.warn(mode, plan.get('mail_system'))
+    print(arm.spelled(plan))
+    if args.dry_run or not confirm_call(args):
+        return 0
+    if args.selector and args.selector.isdecimal():
+        with closing(room()) as current:
+            check_route(current, args.selector, int(args.selector), step)
+    claim.hardware.reserve()
+    return arm.fly(mode, plan, flight.qualify)
+
+
+def confirm_call(args):
+    if args.yes:
+        return True
+    try:
+        answer = input('Exchange mail on this service? [y/N] ')
+    except EOFError:
+        answer = ''
+    if answer.strip().lower() in ('y', 'yes'):
+        return True
+    print('No call made.')
+    return False
+
+
+def _call(store, step, number=None):
+    if step.protocol == 'lx':
+        from .modem73 import contact
+        return contact(store, 'send', number=number)
+    if step.protocol == 'internet':
+        from hfmodem.mailroom import exchange
+        return exchange.run(store)
+    import console
+    from . import ale_gateway, capability, claim, mailgate, operator, radiopost, talk
+    if step.kind == 'office':
+        return radiopost.exchange_office(store)
+    if step.peer_id:
+        words = [step.mode, 'fly', step.peer_id, '--mail', step.protocol, '--sense', '--execute']
+        if step.protocol == 'wl':
+            words += ['--send', OUTBOX]
+        if step.width and step.mode in operator.WIDTHS and step.mode not in ('rpr', 'ion'):
+            words += ['--bw', str(step.width)]
+        return console.main(words)
+    if step.protocol == 'chat':
+        claim.hardware.reserve()
+        words = [step.station, '--mode', step.mode, '--khz', str(step.dial_hz / 1000), '--now']
+        if step.width in talk.widths(step.mode):
+            words += ['--bw', str(step.width)]
+        return talk.run(words)
+    visit = mailgate.fixed_plan(operator.station_file(), step.protocol, step.station, step.dial_hz,
+                                [f'{step.mode.upper()}/{step.width}'])
+    visit.require_proof = step.kind == 'direct'
+    if step.kind == 'gateway':
+        visit.gateways = {visit.once.peer: visit.once.service}
+    capability.flight('chat', argparse.Namespace(dry_run=False))
+    claim.hardware.reserve()
+    return ale_gateway.operate(visit)
+
+
+def call_key(step):
+    key = [step.station, step.mode, step.protocol, step.kind, step.dial_hz, step.width, step.peer_id]
+    if step.protocol == 'lx':
+        key.append(step.reason)
+    return key
+
+
+def callable_step(steps):
+    if steps and not steps[0].needs and steps[0].kind not in ('hold', 'relay'):
+        return steps[0]
+
+
+def _plan(store, args):
+    from hfmodem.mailroom.address import show
+    from hfmodem.mailroom.room import target
+    from . import mailsystem
+    plans = list(_routes(store, args.selector))
+    choices = []
+    for row, steps in plans:
+        state = standing(store, row)
+        print(f"Copy {row['copy_id']}  {one_line(show(target(row)))}  {state}")
+        shown = steps[:25] if args.selector else [s for s in steps if not s.needs and s.kind != 'hold'][:3] or steps[:3]
+        for step in shown:
+            print('  ' + _spell_step(step))
+        if len(steps) > len(shown) and not args.selector:
+            print(f"  More: hfmodem mail plan {row['copy_id']}")
+        if step := callable_step(steps):
+            choices.append((row, step))
+    if not plans:
+        print('No waiting mail matches.' if args.selector else 'No mail waiting.')
+    if args.action == 'plan':
+        return 0
+    if not choices:
+        raise ValueError('No call is ready. Check hfmodem mail plan.' if plans else
+                         'No call is ready. Check hfmodem mail out or write with hfmodem mail new.')
+    if args.selector and not args.selector.isdecimal() and len({s.protocol for _, s in choices}) > 1:
+        system = mailsystem.setting()
+        choices = [(r, s) for r, s in choices if s.protocol == system]
+        if not choices:
+            raise ValueError('More than one service. Give a copy number from hfmodem mail out.')
+    row, step = choices[0]
+    if call_options(args):
+        return option_call(args, step)
+    print('Next call  ' + _spell_step(step), flush=True)
+    if args.dry_run or not confirm_call(args):
+        return 0
+    with closing(room()) as current_room:
+        check_route(current_room, args.selector, row['copy_id'], step)
+        if step.protocol == 'lx':
+            return _call(current_room, step, row['copy_id'])
+        return _call(current_room, step)
+
+
+def check_route(store, selector, number, step):
+    current = next((steps for copy, steps in _routes(store, selector) if copy['copy_id'] == number), [])
+    confirmed = os.environ.get('HFMODEM_WEB_MAIL_PLAN')
+    if (not callable_step(current) or call_key(current[0]) != call_key(step)
+            or confirmed and json.loads(confirmed) != [number, *call_key(step)]):
+        raise ValueError('The plan changed. Run mail plan again.')
+
+
+def change_copy(store, action, number):
+    held = next((r for r in store.held_rows() if r['copy_id'] == number), None)
+    if action == 'withdraw':
+        from hfmodem.mailroom.route import queued_at
+        with store._change():
+            row = next((r for r in store.outbox(open_only=True) if r['copy_id'] == number), None)
+            if row and (gateway := queued_at(store, row)):
+                raise ValueError(f'Already queued at {one_line(gateway)}. This station cannot recall it.')
+            changed = store.withdraw(number)
+            if changed:
+                return one_line(store.copy(number)['why'])
+    elif held and held['state'] in ('refused', 'expired'):
+        with closing(held_store()) as service:
+            changed = service.change(held['native'], 'held', held['target_name'])
+    else:
+        changed = store.retry(number)
+    if not changed:
+        raise ValueError(f'Cannot {action} copy {number}. Check hfmodem mail out.')
+
+
+def held_here(store, row, named):
+    from hfmodem.mailroom.room import target
+    from hfmodem.mailroom.route import expects
+    return (row['route'] == 'hold' or row['target_net'] == 'bbs'
+            or not row['route'] and expects(store, target(row), named))
+
+
+def contact_column(store, rows):
+    """Heading, cells and key for how each message crosses. All empty on a station without Reticulum."""
+    if not store.mail.lx:
+        return (), [()] * len(rows), ()
+    from hfmodem.mailroom.reticulum import contact, spell
+    words = [contact(store, row) for row in rows]
+    return ('Contact',), [(w.capitalize() or '-',) for w in words], [spell(w) for w in dict.fromkeys(words) if w]
+
+
+def standing(store, row):
+    from hfmodem.mailroom.route import queued_at
+    if row['state'] in ('waiting', 'unconfirmed') and (gateway := queued_at(store, row)):
+        return f'Queued at {one_line(gateway)}'
+    if row['why'] == 'paused' and row['state'] == 'waiting':
+        return 'Paused'
+    if row['form'] == 'internet' and row['state'] == 'unconfirmed':
+        return 'May have been sent'
+    labels = dict(offered='Sending', taken='Sent', unconfirmed='May have arrived')
+    return labels.get(row['state'], row['state'].capitalize())
+
+
+def common(argv):
+    from hfmodem.mailroom.address import Box, show
+    from hfmodem.mailroom.room import target
+    from hfmodem.winlink import decompress
+    from hfmodem.radiopost.message import open_air
+    from . import radiopost
+    args = common_parser().parse_args(argv)
+    if args.action == 'internet' and args.dry_run:
+        from hfmodem.core import config
+        from hfmodem.mailroom import internet
+        from . import operator
+        print(internet.describe(config.load(operator.station_file()).mail.internet))
+        print('Check logins only.' if args.check else 'Send waiting Internet mail and collect ' +
+              ('including older mail.' if args.older else 'new mail.'))
+        return 0
+    if args.action == 'call':
+        if args.dial is not None:
+            return option_call(args)
+        if args.mode or args.mail or args.bw or args.force:
+            raise ValueError('Give the station call and --dial HZ.')
+        if call_options(args) and not (args.selector or '').isdecimal():
+            return option_call(args)
+        if args.dry_run or call_options(args):
+            from hfmodem.mailroom.room import Room
+            from . import operator
+            path = operator.data_root() / 'mailroom' / 'room.db'
+            if not path.is_file():
+                raise ValueError('No waiting mail. Give a station and a message to send.')
+            with closing(Room.preview(path, operator.station_file())) as store:
+                return _plan(store, args)
+    with closing(room()) as store:
+        for line in store.imports:
+            print(line, file=sys.stderr)
+        if args.action == 'lx':
+            from . import modem73
+            return modem73.command(store, args)
+        if args.action == 'internet':
+            from hfmodem.mailroom import exchange
+            return exchange.run(store, check=args.check, older=args.older)
+        if args.action in ('plan', 'call'):
+            if args.selector is not None:
+                args.selector = str(args.selector)
+            return _plan(store, args)
+        if args.action == 'box':
+            from hfmodem.mailroom import signin
+            if args.operation == 'list':
+                for box in signin.homes(store):
+                    print(one_line(show(box)))
+            else:
+                box = _address(store, args.mailbox)
+                if args.operation == 'add':
+                    key = signin.add(store, box)
+                    print(f'{show(box)} HOTP, six digits, counter 0. Save this secret now.')
+                    print(key)
+                else:
+                    signin.remove(store, box)
+                    print(f'Removed {show(box)}. Mail kept.')
+        elif args.action == 'book':
+            if args.operation:
+                store.card(args.label, [_address(store, text) for text in args.boxes])
+            print('Mailbox\tCard\tSource')
+            for row in store.book():
+                print(one_line(show(Box(*row[:3]))), one_line(row['card']), row['source'], sep='\t')
+        elif args.action == 'new':
+            _new(store, args.boxes)
+        elif args.action in ('retry', 'withdraw'):
+            note = change_copy(store, args.action, args.number)
+            print(f'Copy {args.number} ' + ('queued again.' if args.action == 'retry' else 'withdrawn.'))
+            if note:
+                print(note)
+        elif args.action in ('out', 'held'):
+            from . import planner
+            cfg = planner.station_config() if args.action == 'held' else None
+            from hfmodem.mailroom.evidence import summary
+            if args.action == 'held' and store.mail.lx and store.mail.lx.node:
+                for item in store.lx.listing()['held']:
+                    print(item['address'], item['count'], 'sealed copies')
+            rows = [row for row in store.outbox(open_only=args.action == 'held')
+                    if args.action == 'out' or held_here(store, row, cfg.held_mail.named if cfg else ())]
+            heading, contacts, key = contact_column(store, rows)
+            print('Copy\tTo\tSubject\tState\tLast attempt\tSent as\tDelivery', *heading, sep='\t')
+            for row, contact in zip(rows, contacts):
+                state = standing(store, row)
+                last = ' '.join(filter(None, (row['last'], row['station'], row['why'])))
+                print(row['copy_id'], one_line(show(target(row))), one_line(row['subject']),
+                      state, one_line(last) or '-', *map(one_line, summary(store, row)), *contact, sep='\t')
+            print(*key, sep='\n', end='\n' if key else '')
+        elif args.action in ('read', 'save', 'reply', 'forward'):
+            headers = store.headers()
+            header = next((r for r in headers if r['box'] == 'in' and r['id'] == args.number), None)
+            if not header:
+                raise ValueError('Give a message number from hfmodem mail.')
+            row = store.copy(header['copy_id'], inbox=True)
+            if args.action == 'save':
+                _, files = _contents(row)
+                if not files:
+                    raise ValueError('This message has no attachments.')
+                save_attachments(Message(attachments=files), args.directory)
+                return 0
+            if args.action != 'read':
+                _new(store, getattr(args, 'boxes', ()), source=row, reply=args.action == 'reply')
+                return 0
+            save_with = f'hfmodem mail save {args.number} DIR'
+            if row['form'] == 'wl':
+                text = display_message(Message.parse(decompress(row['raw'])), save_with=save_with)
+            elif row['form'] == 'rp':
+                msg = open_air(row['raw'])
+                text = radiopost.display(msg, session_account=store.sender_account(row['via_session']),
+                                         status=store.signature_status(msg), save_with=save_with)
+            else:
+                body, files = _contents(row)
+                text = printable(f"{row['subject']}\n\n{body}\n")
+                if row['form'] == 'lx':
+                    from hfmodem.mailroom.evidence import PROOF
+                    from hfmodem.mailroom.reticulum import contact, spell
+                    crossed = contact(store, row)
+                    text = (f"From lx:{row['name']}  {PROOF[row['proof']]}\n"
+                            + (spell(crossed) + '\n' if crossed else '') + text)
+                if row['form'] == 'internet':
+                    text = f"From {one_line(show(Box(row['net'], row['name'], row['office'])))} via Internet\n" + text
+                    related = [f"Inbox {r['id']}" if r['box'] == 'in' else f"Outbox copy {r['copy_id']}"
+                               for r in headers if r['thread'] == row['thread'] and r['id'] != row['id']
+                               and r['form'] == 'internet' and not r['operator']]
+                    if related:
+                        text = 'In this thread  ' + ', '.join(related) + '\n' + text
+                    if files:
+                        text += '\n'.join(f'{one_line(f.name)} ({len(f.data)} bytes)' for f in files)
+                        text += f'\nSave with {save_with}\n'
+            page(text)
+            store.read(row['id'], target(row))
+        else:
+            rows = [row for row in store.headers() if row['box'] == 'in']
+            heading, contacts, key = contact_column(store, rows)
+            print('ID\tFrom\tSubject\tDate (UTC)\tState', *heading, sep='\t')
+            for row, contact in zip(rows, contacts):
+                box = Box(row['net'], row['name'], row['office'])
+                print(row['id'], one_line(show(box)), one_line(row['subject']), radiopost.when(row['date']),
+                      row['state'].capitalize(), *contact, sep='\t')
+            print(*key, sep='\n', end='\n' if key else '')
     return 0

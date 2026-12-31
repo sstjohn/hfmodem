@@ -108,6 +108,17 @@ def test_dsc_receives_an_alert_at_the_chosen_centre_and_sends_nothing(centre):
     assert (row['kind'], row['station'], row['grade']) == ('DISTRESS', '366999999', 'confirmed')
 
 
+def test_flsu_shows_the_call_or_the_bits_it_could_not_check():
+    from hfmodem.bateleur.flsu import bw5, pdu
+    bits = [0, 0] + [1, 0, 1] * 16
+    rows = heard(R.receiver(R.parser().parse_args(['--protocol', 'flsu'])),
+                 bw5.audio([pdu.Pdu(40, 10, argument=18), bits]), bw5.FS)
+    assert [(r['kind'], r.get('station'), r['grade']) for r in rows] == [
+        ('CALL', '10', 'confirmed'), ('BURST', None, 'tentative')]
+    assert 'FROM 10 TO 40' in rows[0]['detail']
+    assert rows[1]['sent']['detail']['bits'] == ''.join(map(str, bits))
+
+
 def test_hfdl_shows_each_unit_of_a_burst():
     from hfmodem.peregrine import code, pdu, phy
     down = pdu.Down(4, 77, (pdu.Unit(pdu.LOGOFF, 0xABCDEF, reason=6), pdu.Unit(pdu.LOGON_DLS, 0x123456)))

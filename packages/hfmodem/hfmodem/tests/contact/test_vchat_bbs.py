@@ -55,6 +55,15 @@ def test_unknown_or_excessive_directory_preserves_raw_but_does_not_fabricate_ent
     assert desk.texts == ['5 <BLR>']
 
 
+def test_a_board_without_files_says_so():
+    desk = linked()
+    desk.session.command('/bbs list')
+    desk.receive('<BL:No file>')
+    assert desk.session.steps is None and desk.host.client.connected
+    assert any('OH8XAT has no files to download' in line for line in desk.said)
+    assert not any('not understood' in line for line in desk.said)
+
+
 def test_rejection_and_no_implicit_retry():
     desk = linked()
     desk.session.command('/bbs list')

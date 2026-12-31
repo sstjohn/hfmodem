@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 
 from hfmodem.core.linehost import LineHost
 from . import gpr
-from .controller import Event
+from .controller import Event, SoundReport
 from .modem import AleModem, Observer
 
 DEFAULT_PORT = 8330
@@ -155,10 +155,15 @@ class AleHost(LineHost, Observer):
                                                   capabilities="CAPABILITIES" in what))
                 return f"OK QUERY {peer.upper()} {' '.join(sorted(what))}"
             if word == "SOUND":
+                if len(args) > 1:
+                    raise ValueError("Use SOUND, SOUND <channel> or SOUND ALL.")
+                if args:
+                    ch = None if args[0].upper() == "ALL" else self._channel(args[0])
+                    self._on_modem(lambda: m.ctl.sound_channels(m.now, ch))
+                    return "OK SOUND " + ("ALL" if ch is None else self.names[ch])
                 ok = self._on_modem(lambda: m.ctl.sound(m.now))
                 if not ok:
-                    raise ValueError("not sounding: the controller is not available, "
-                                     "or the channel is occupied")
+                    raise ValueError("Wait until the station and channel are free to sound.")
                 return "OK SOUND"
             if word == "HANGUP":
                 self._on_modem(lambda: m.ctl.hang_up(m.now))
@@ -167,7 +172,7 @@ class AleHost(LineHost, Observer):
                 if len(args) != 1 or args[0].upper() not in ("ON", "OFF"):
                     raise ValueError("SCAN <ON|OFF>")
                 on = args[0].upper() == "ON"
-                self._on_modem(lambda: setattr(m.ctl.cfg, "scanning", on))
+                self._on_modem(lambda: m.ctl.scan(on, m.now))
                 return f"OK SCAN {args[0].upper()}"
             if word == "CHANNEL":
                 if len(args) != 1:
@@ -197,7 +202,9 @@ class AleHost(LineHost, Observer):
             return int(arg)
         if arg in self.names:
             return self.names.index(arg)
-        raise ValueError(f"no channel {arg!r}; CHANNELS lists them")
+        if arg.isdigit() and arg + ".0" in self.names:
+            return self.names.index(arg + ".0")
+        raise ValueError(f"Channel {arg!r} is not in the list. Type CHANNELS to see it.")
 
     def event(self, ev: Event) -> None:
         name = self.names[ev.channel] if 0 <= ev.channel < len(self.names) else "-"
@@ -221,6 +228,12 @@ class AleHost(LineHost, Observer):
             line = f"{ev.kind} CHANNEL {name} {ev.text}"
         elif ev.kind == "SOUNDED":
             line = f"SOUNDED CHANNEL {name}"
+        elif ev.kind == "SOUND_BUSY":
+            line = f"BUSY CHANNEL {name}"
+        elif isinstance(ev, SoundReport):
+            sounded = " ".join(self.names[ch] for ch in ev.sounded) or "-"
+            busy = " ".join(self.names[ch] for ch in ev.busy) or "-"
+            line = f"SOUND {ev.text} SOUNDED {sounded} BUSY {busy}"
         elif ev.kind == "SENT":
             line = f"SENT {ev.peer} CHANNEL {name} {ev.text}".rstrip()
         elif ev.kind in ("CALL_FAILED", "LINK_ENDED"):

@@ -115,6 +115,9 @@ NO_AUDIO_CAUSE = ("at this level the codec is not delivering samples at all. The
                   "interface is unplugged or asleep, or a transmitter is holding "
                   "the receiver muted.")
 
+QUIET_RECEIVER = ("The input is live but too low to confirm receive. On a dummy load, "
+                  "open the squelch and leave receiver noise audible.")
+
 #: The knob that reaches this converter, and the one that does not. `AF` drives
 #: the speaker output, which on this station is the separate `KT USB Audio` tap;
 #: the modems are fed from `USB Audio Device` off the data port, and an operator
@@ -320,9 +323,8 @@ def rx_verdict(audio: np.ndarray, fs: int = 48000) -> tuple[str, str]:
     level = float(db.max()) if db.size else float("-inf")
     if level < RX_FLOOR_DBFS:
         return "quiet", (f"receiver {level:.1f} dBFS in band -> TOO QUIET: "
-                         f"{RX_FLOOR_DBFS - level:.1f} dB under the {RX_FLOOR_DBFS} "
-                         f"dBFS at which this chain still hears its own transmission "
-                         f"come back, so nothing keyed from here can be read out of the "
-                         f"recording. {QUIET_CONTROLS}")
+                         f"{RX_FLOOR_DBFS - level:.1f} dB below the {RX_FLOOR_DBFS} "
+                         f"dBFS reference for hearing your own transmission in the recording. "
+                         f"{QUIET_CONTROLS}")
     return "live", (f"receiver {level:.1f} dBFS in band, rms {rms:.3f}, nothing "
                     f"railed -> LIVE")

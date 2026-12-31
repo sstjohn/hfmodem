@@ -6,8 +6,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "creance"
-version = "0.10.4"
-description = "Conformance and performance harness for the radio flock (kestrel, shrike, sabir)"
+version = "0.10.5"
+description = "Receive-only HF signal monitoring for hfmodem"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE", "LICENSES/*.txt"]
 requires-python = ">=3.13"
@@ -15,18 +15,8 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Communications :: Ham Radio",
 ]
-# Inline, for the same reason hfhost's is: no README.md sits beside this file, and a
-# dangling path builds a wheel with an empty long description.
-readme = { content-type = "text/markdown", text = """
-The conformance and performance bench for the modems in
-[hfmodem](https://github.com/sstjohn/hfmodem) -- **kestrel** (VARA), **shrike**
-(PACTOR) and **sabir**.
-
-It runs a transfer between two modem instances over a simulated channel and sums
-both ends to prove the same bytes arrived, so a claim about a protocol is
-something you can re-run rather than something you read. Pre-alpha.
-""" }
-dependencies = ["hfhost>=0.10.4"]
+readme = "README.md"
+dependencies = ["hfhost>=0.10.5"]
 
 [project.urls]
 Homepage = "https://hfmodem.ssj.lol"

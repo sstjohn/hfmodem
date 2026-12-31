@@ -29,10 +29,9 @@ from ..core import config
 from ..core.config import ptt_line
 from ..core.devices import find_device
 from ..core.ptt import PttError
-from ..core.occupied import FILTER_HZ
-from ..core.rigs import RIGS, mode_passband
+from ..core.rigs import RIGS
 from .ota import (GATEWAYS, NO_KEYING_LINE, Rig, _play, center_to_dial, explicit_ptt_port,
-                  hold_ota_dial, ptt_device)
+                  hold_ota_dial, ptt_device, setup)
 
 
 def build_parser():
@@ -106,10 +105,7 @@ def _run(args, dial, admission):
                   ptt_type="LINE", ptt_port=ptt_port, ptt_line=ptt_line(),
                   descriptor=admission.claim, max_key_s=args.max_key)
     try:
-        if not (rig.set_mode(r["mode"], mode_passband(r, FILTER_HZ)) and rig.set_freq(dial)):
-            raise SystemExit(f"NOT KEYING: rigctl on {args.serial} did not take "
-                             f"the mode/frequency commands -- the CAT channel "
-                             f"is not standing")
+        setup(rig, dial, r)
         centre = dial + int(spec.CENTER_FREQ_HZ)
         print(f"beacon: dial {dial} Hz, signal centre ~{centre} Hz {r['mode']}  "
               f"({args.count} x {dur:.1f}s connect, {args.gap}s gap ~= "

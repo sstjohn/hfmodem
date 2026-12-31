@@ -142,7 +142,7 @@ def disposition(mode, code, record):
 
 
 def fly_one(call):
-    if getattr(call.args, 'send', None) == mail.AGAIN:
+    if getattr(call.args, 'send', None) == mail.AGAIN and not getattr(call.args, 'post_retry', None):
         call.args.retry = mail.unfinished(getattr(call.args, 'retry', None))
         if not call.args.retry:
             raise ValueError('No unfinished mail to send.')
@@ -298,14 +298,18 @@ def execute(calls, campaign, records, now):
     `campaign` is the record's header, which whoever planned the pass wrote; this
     adds the cycles to it and saves it after every arm.
     """
-    retries = [call for call in calls if getattr(call.args, 'send', None) == mail.AGAIN]
-    if retries:
-        batch = mail.unfinished()
-        for call in retries:
-            mail.retry_paths(batch, call.peer['call'])
-            call.args.retry = batch
+    calls = [replace(call, args=argparse.Namespace(**vars(call.args))) for call in calls]
     for call in calls:
-        mailsystem.choose(call.mode, call.peer, call.args)      # refused before the pass opens the radio
+        chosen = mailsystem.choose(call.mode, call.peer, call.args)
+        post = chosen and chosen['system'] == 'rp'
+        if getattr(call.args, 'send', None) == mail.AGAIN:
+            if post:
+                call.args.post_retry = mailsystem.post_batch(mailsystem.post_again())
+            else:
+                call.args.retry = mail.unfinished()
+                mail.retry_paths(call.args.retry, call.peer['call'])
+        elif post and getattr(call.args, 'send', None):
+            arm.plan(call.mode, step_args(call.args, call.peer), now)
     records.mkdir(parents=True, exist_ok=True)
     path = records / f'{now:%Y%m%dT%H%M%SZ}.json'
     cycles_asked = campaign['cycles_asked']
@@ -359,9 +363,12 @@ def execute(calls, campaign, records, now):
                              if entry['outcome'] == modes.ANSWERED else ' -- stays in the list')
                           + (f' ({entry["note"]})' if entry.get('note') else ''), flush=True)
                     save()
-                    if getattr(call.args, 'send', None) == mail.AGAIN and not mail.unfinished(call.args.retry):
-                        finished_mail = True
-                        break
+                    if getattr(call.args, 'send', None) == mail.AGAIN:
+                        pending = (mailsystem.post_again(call.args.post_retry) if hasattr(call.args, 'post_retry')
+                                   else mail.unfinished(call.args.retry))
+                        if not pending:
+                            finished_mail = True
+                            break
                     if not entry.get('interrupted'):
                         break
                     stop = rescue.run(call, entry)

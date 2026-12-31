@@ -82,9 +82,11 @@ termios = posix.module("termios")
 #: leaving a generic radio's identity unverified behind another rigctld (reviewed 2026-12-27).
 #: Then rig.py leaving out the Windows port check for a radio keyed by CAT, which
 #: answers Hamlib on its port before it is armed (reviewed 2026-12-28).
+#: Then rig.py reading the dial under the tune lease, writing only on a change
+#: or missing reading, and yielding to a key or dial pin during asynchronous CAT.
 REVIEWED = {
     'ptt': 'a2eab3cf4544590c2da811119ae9fdb2f293c27071c2aef392bf0da9c605929d',
-    'rig': '050bb5cb62148d0d4cead44c1e8b51ed0a1528c3d65eecd2d973da6c8b18cfca',
+    'rig': '602d088876dfda305a40313c3bd9c8bab2cb623cb8a120c3202f910d59063ca1',
 }
 GUARD = '''
 if os.environ.get("HFMODEM_COEXIST_HARNESS") == "1" and os.environ.get("HFMODEM_COEXIST_INSTRUMENT") == "1":

@@ -81,6 +81,8 @@ _CONTROL_CRISP_FLOOR = 9.5
 # exceeded 6.91 over ~845k scanned window positions, so 8.0 keeps the calibrated
 # margin over noise while admitting a session-corroborated reply.
 _EXPECTED_CONTROL_CRISP_FLOOR = 8.0
+# A ConAck alone can corroborate a weaker header with three identical bytes.
+_CONACK_CRISP_FLOOR = 6.75
 
 
 #: The smallest payload any rung of the data ladder carries, and so the test that
@@ -490,7 +492,7 @@ def _header_candidates(au: np.ndarray, lo: int, hi: int, shift: float,
     cols = (np.arange(hi - lo)[:, None]
             + _SYM_50 * np.arange(_HEADER_SYMS)[None, :])
     crisp = (mags.max(0) / np.maximum(mags.sum(0), 1))[cols].sum(1)
-    viable = np.flatnonzero(crisp >= _HEADER_CRISP_FLOOR)   # the least any type faces
+    viable = np.flatnonzero(crisp >= _HEADER_CRISP_FLOOR)
     out: list[_Candidate] = []
     unknown: list[_Candidate] = []
     for i in viable[np.argsort(-crisp[viable], kind="stable")]:
@@ -516,7 +518,37 @@ def _header_candidates(au: np.ndarray, lo: int, hi: int, shift: float,
         out.append(_Candidate(score, lo + int(i), decoded[0], decoded[1],
                               _slipped_session(block[:, 5:9], decoded[0],
                                                decoded[1], expected)))
+    if expected is not None and not out and not unknown:
+        # Read only peaks, without shifting the window to fit a session.
+        peaks = np.flatnonzero((crisp[1:-1] >= _CONACK_CRISP_FLOOR)
+                               & (crisp[1:-1] < _HEADER_CRISP_FLOOR)
+                               & (crisp[1:-1] > crisp[:-2]) & (crisp[1:-1] >= crisp[2:])) + 1
+        for i in peaks[np.argsort(-crisp[peaks])]:
+            if crisp[i] < crisp[max(0, i - _SYM_50 // 2):i + _SYM_50 // 2 + 1].max():
+                continue
+            decoded = F.decode_header(mags[:, cols[i]].argmax(0).tolist())
+            if (decoded and decoded[1] == expected and decoded[0] in F.FRAMES
+                    and F.FRAMES[decoded[0]].name.startswith("ConAck")):
+                out.append(_Candidate(float(crisp[i]), lo + int(i), *decoded, None))
+                break
+    if expected is not None:
+        out = [c for c in out if c.session != expected
+               or not F.FRAMES[c.ftype].name.startswith("ConAck")
+               or _clear_conack(mags, cols[c.offset - lo], c.crisp)]
     return sorted(out + unknown, key=lambda c: -c.crisp)
+
+
+def _clear_conack(mags: np.ndarray, columns: np.ndarray, crisp: float) -> bool:
+    # The session is the type XOR the second byte. Don't trust a marginal
+    # tone in both bytes, or in the second byte at all on a weak header.
+    # Measure each decision against the other three tones over ±1 ms.
+    at = columns.reshape(2, 5)[:, :4]
+    chosen = mags[:, at].argmax(0)
+    window = np.clip(at[..., None] + np.arange(-12, 13), 0, mags.shape[1] - 1)
+    power = mags[:, window].sum(axis=-1)
+    signal = np.take_along_axis(power, chosen[None], axis=0)[0]
+    first, second = np.all(2 * signal > power.sum(0), axis=1)
+    return bool(second or first and crisp >= _HEADER_CRISP_FLOOR)
 
 
 _LEADER_MIXED = 0.15
@@ -1091,7 +1123,8 @@ class Demodulator:
             if (np.count_nonzero(np.diff(F.header_symbols(c.ftype, c.session))) <= 1
                     and not _two_tones_before(au, c.offset, shift)):
                 continue
-            frame = self._decode_body(au, c.offset, c.ftype, c.session, shift)
+            frame = self._decode_body(au, c.offset, c.ftype, c.session, shift,
+                                      unanimous=c.crisp < _HEADER_CRISP_FLOOR)
             if frame.ok:
                 if c.repaired is not None and F.FRAMES[c.ftype].k >= _DATA_K:
                     frame.session_id = c.repaired
@@ -1099,7 +1132,7 @@ class Demodulator:
         if not legacy:
             return None
         for c in cands:
-            if c.offset >= nominal + 170 or shadowed(c):
+            if c.crisp < _HEADER_CRISP_FLOOR or c.offset >= nominal + 170 or shadowed(c):
                 continue
             if c.session != expected and c.crisp < _CONTROL_CRISP_FLOOR:
                 continue
@@ -1189,7 +1222,7 @@ class Demodulator:
     # -- body dispatch ------------------------------------------------------
 
     def _decode_body(self, au: np.ndarray, header_start: int, ftype: int,
-                     session: int, shift: float):
+                     session: int, shift: float, *, unanimous: bool = False):
         self._bodies += 1
         fd = F.FRAMES[ftype]
         body_start = header_start + _HEADER_LEN
@@ -1210,7 +1243,7 @@ class Demodulator:
         off = body_start - lo
 
         if fd.name.startswith("ConAck"):
-            return self._decode_conack(work, off, shift, ftype, base)
+            return self._decode_conack(work, off, shift, base, unanimous)
         if fd.name == "PingAck":
             return self._decode_pingack(work, off, shift, ftype, base)
         if fd.name == "IDFrame":
@@ -1240,10 +1273,13 @@ class Demodulator:
             return None
         return mags[:, idx]
 
-    def _decode_conack(self, work, off, shift, ftype, base):
+    def _decode_conack(self, work, off, shift, base, unanimous):
         mags = self._fsk_symbol_series(work, 50, shift)
         sym = self._fsk_tones(mags, off, _SYM_50, 3)
-        timing = _majority(_fsk_bytes(sym)) if sym is not None else None
+        triple = _fsk_bytes(sym) if sym is not None else None
+        timing = _majority(triple) if triple else None
+        if unanimous and triple and (len(set(triple)) != 1 or not np.all(sym.max(0) > 1)):
+            timing = None
         base.ok = timing is not None
         if sym is not None:
             base.quality = Q.fsk_quality(sym)

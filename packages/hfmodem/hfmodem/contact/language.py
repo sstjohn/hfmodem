@@ -255,10 +255,18 @@ def _validate_reply(value, schema):
         raise ValueError('invalid value')
 
 
+class EndpointError(RuntimeError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f'Language endpoint HTTP {status}; check credentials, model, quota and endpoint settings')
+
+
 class OpenAILanguage(Language):
-    """Chat Completions JSON mode; no local host, model downloads or API retries."""
+    """Chat Completions; no local host, model downloads or API retries."""
     completion_path = '/chat/completions'
     process = None
+    #: Held to the schema, a model cannot respell a station fact. Cleared for a service that only knows JSON mode.
+    exact = True
 
     def __init__(self, settings):
         self.model = settings.language_model
@@ -287,8 +295,7 @@ class OpenAILanguage(Language):
             status = exc.code
             exc.close()
             # Provider bodies may echo credentials or prompts; do not log them.
-            raise RuntimeError(f'Language endpoint HTTP {status}; check credentials, model, '
-                               'quota and endpoint settings') from None
+            raise EndpointError(status) from None
         except (URLError, TimeoutError, OSError):
             raise RuntimeError('Language endpoint unavailable or timed out; edit or redraft') from None
         except ValueError:
@@ -301,11 +308,18 @@ class OpenAILanguage(Language):
             options.update(sampling)
             if 'max_tokens' in sampling and self.token_parameter != 'max_tokens':
                 options[self.token_parameter] = options.pop('max_tokens')
-        return dict(model=self.model, messages=messages, **options,
-                    response_format=dict(type='json_object'))
+        form = (dict(type='json_schema', json_schema=dict(name='reply', schema=schema)) if self.exact
+                else dict(type='json_object'))
+        return dict(model=self.model, messages=messages, **options, response_format=form)
 
     def complete(self, instruction, content, schema, history=(), sampling=None):
-        result = super().complete(instruction, content, schema, history, sampling)
+        try:
+            result = super().complete(instruction, content, schema, history, sampling)
+        except EndpointError as exc:
+            if not self.exact or exc.status not in (400, 422):
+                raise
+            self.exact = False
+            result = super().complete(instruction, content, schema, history, sampling)
         try:
             _validate_reply(result, schema)
         except ValueError:

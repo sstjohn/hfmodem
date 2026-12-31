@@ -227,6 +227,7 @@ def test_data_flows_iss_to_irs_with_ack():
     pair.pump()
 
     assert bytes(pair.obs_b.received) == b"hello winlink"
+    assert pair.caller.link_confirmed == len(b"hello winlink")
     assert pair.obs_a.buffers[-1] == 0          # TX queue drained on ACK
     from hfmodem.besra.arq import session as S
     assert any(S._is_dataack(ft) for who, ft in pair.relay.log if who == "K7ABC")
@@ -440,9 +441,23 @@ def test_the_conack_leg_keeps_its_repeats_and_gets_the_same_tail():
         s.tick(now)
     assert tx.sent.count(CONACK[500]) == conacks + 10
     assert s.state == P.ArdopState.ISS
+    assert obs.statuses[-1] == "CALLING KY4RY ENDED, LISTENING 15 S FOR A LATE ANSWER"
 
     s.tick(now + _CONNECT_TAIL_S)
     assert s.state == P.ArdopState.DISC
+
+
+def test_answering_station_waits_for_confirmation():
+    pair = Pair()
+    pair.caller.connect("K7ABC")
+    dest, ft, payload, sid = pair.relay.q.popleft()
+    dest.on_receive(ft, payload, sid, True)
+    for _ in range(11):
+        pair.tick(2.5)
+    assert pair.obs_b.statuses[-1] == "ANSWER SENT TO W9SSJ, LISTENING 15 S FOR CONFIRMATION"
+    assert not pair.responder.connected
+    pair.responder.on_receive(CONACK[500], bytes([22]) * 3, sid, True)
+    assert pair.responder.connected
 
 
 def test_inbound_connect_announces_pending_then_target_before_connected():

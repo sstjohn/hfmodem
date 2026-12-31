@@ -4,6 +4,8 @@
 from difflib import get_close_matches
 from typing import NamedTuple
 
+from textwrap import fill
+
 from .chat_channels import MODES
 
 
@@ -28,12 +30,11 @@ def spoken(names):
     return f'{", ".join(most)} or {last}'
 
 
-ALL_MODES = spoken(MODES)
-BEACON_MODES = spoken(name for name, mode in MODES.items() if mode.beacons)
+ALL_MODES = fill(spoken(MODES), width=76)
 BROADCAST_MODES = spoken(name for name, mode in MODES.items() if mode.broadcasts)
 
 CALL_DETAIL = """\
-VARA uses --bw for calls, CQ and beacons. /answer uses the CQ's width.
+VARA uses --bw for calls and CQ. /answer uses the CQ's width.
 On PACTOR, add p1, p2, p3 or p4 for the highest level to use, and normal,
 robust or longpath for the kind of call."""
 
@@ -77,9 +78,10 @@ Then broadcast there:
 /all yes, /all no    answer the question about retuning
 /all off             stop and go back to normal monitoring
 Nobody acknowledges a broadcast. /stop ends the wait for a clear channel.
-In console chat, name the mode first, as in /all pactor TEXT. It is
-""" + BROADCAST_MODES + """, and holds for the /all lines after it. An ARDOP
-broadcast carries about 36 bytes of text."""),
+In console chat, name the mode first, as in /all pactor TEXT. Choose
+""" + BROADCAST_MODES + """.
+Later /all lines use the same mode.
+An ARDOP broadcast carries about 36 bytes of text."""),
         Entry('/js8 CALL TEXT', 'send one line in JS8', """\
 /js8 CALL TEXT       to one station; a group such as @ALLCALL works too
 /js8 auto on|off     answer JS8 queries by itself, or not
@@ -101,7 +103,9 @@ broadcast carries about 36 bytes of text."""),
 /auto                say whether calls are answered
 /auto on             answer calls, in every mode
 /auto off            answer no calls, in any mode
-VARA answers 500, 2300 and 2750 Hz callers at their own width. Each retune
+--answer-bw HZ limits incoming calls in every mode, including upgrades.
+It overrides [listener] answer_bw. VARA answers at the caller's width
+up to that limit (500, 2300 or 2750 Hz). Each retune
 checks the band rules for answers and leaves your call width alone.
 With auto-answer off, a contact already up goes on, calls you place still
 work, and answers to your own CQ are still taken. A console chat started with
@@ -120,17 +124,26 @@ Start with --no-answer to have it off from the beginning."""),
                      A last number of 15 or less is minutes; 15m is the band.
 /beacon hop status   show the hopping schedule
 In console chat, end /beacon, now or force with a mode:
-""" + BEACON_MODES + """. With hop, it goes after the bands.""", line_only=('/beacon min',)),
+""" + ALL_MODES + """.
+With /beacon hop, put the mode after the bands.
+A beacon skips a channel if the signal and identification cannot fit.""", line_only=('/beacon min',)),
         Entry('/away [TEXT]', 'answer calls, say you are away, and take mail',
               'Turns auto-answer on if it was off. /back ends the away reply and leaves\n'
               'auto-answer on; /auto off stops it.'),
         Entry('/back', 'end /away and show how much mail came'),
+        Entry('/gateways', 'list unsigned mail reports and preview calls', screen=False),
         Entry('/advertise BANDS', 'tell other bands about your home frequency', """\
 /advertise BANDS [MODES] [every MINUTES] [dwell SECONDS]
                      beacon and broadcast on each band's calling frequency,
                      listen, then come home (every 30 min, dwell 120 s)
 /advertise text TEXT
                      set the broadcast; text default goes back to the usual
+/advertise mail off|on
+                     send one mail report in place of both (automatic control)
+                     e.g. /advertise 20 sabir,vara every 30
+                     or /advertise vchat20 sabir to name one channel
+/advertise names off|on
+                     include calls with waiting mail. Both settings start off.
 /advertise status    show the next trip and the last one
 /advertise off       stop
 Needs a home frequency: see /home.""", multimode=True, screen=False),
@@ -143,19 +156,21 @@ Beacons and the opening of a contact carry the letters.""", screen=False),
 To turn it on, start the chat with --pskreporter."""),
     )),
     ('Mode and frequency', (
-        Entry('/mode [MODE]', 'show or set the mode you send in', """\
+        Entry('/mode [MODE [on|off|only]]', 'choose the mode you send in, or those that are on', """\
+/mode MODE           send in MODE
+/mode MODE off       stop listening and answering in it; on starts it again
+/mode MODES only     leave just those on, as in /mode vara,ardop only
 MODE is one of these:
 """ + ALL_MODES + """.
-It is what /cq, /beacon and /call use when they name none, until you change it
-or move with /channel or /band N MODE.
-Every mode that is on keeps receiving; /monitor turns them on and off.""", multimode=True, screen=False),
+The mode you send in is what /cq, /beacon and /call use when they name none,
+until you change it or move with /channel or /band N MODE.
+Every mode that is on keeps receiving; /monitor shows them.""", multimode=True, screen=False),
         Entry('/channel ID', 'move to a channel', """\
-vchat20 is the VARA calling channel on 20 m, pchat20 the PACTOR one and js820
-the JS8 one. A channel
-from the --channels file goes by its own ID.""", multimode=True, screen=False),
+On 20 m, vchat20 and pchat20 name the narrow and wide CHAT calling channels.
+js820 names the JS8 channel. A channel from --channels goes by its own ID.""", multimode=True, screen=False),
         Entry('/band N', "move to a band's calling frequency",
               'N is in metres. In console chat, end the line with pactor or\n'
-              'js8 to move to the PACTOR or JS8 one.'),
+              'js8 to move to the wide CHAT or JS8 calling frequency.'),
         Entry('/home [HZ]', 'show or set your home frequency',
               'HZ is the USB dial, off the calling frequencies; setting it moves you there.\n'
               '--dial sets it at the start.',
@@ -172,7 +187,7 @@ from the --channels file goes by its own ID.""", multimode=True, screen=False),
 /monitor             show which are on
 /monitor MODE on     turn one on; off turns it off
 /monitor MODE only   leave that one on alone
-/monitor all         turn them all on
+/monitor all         turn on every mode
 MODE is one of these, or several, as in /monitor vara,ardop only:
 """ + ALL_MODES + """.
 A mode that is off is not heard, answered, beaconed or advertised, and takes
@@ -210,7 +225,7 @@ Replies go to REPLY_EMAIL, not to this chat."""),
 /bbs term plain      show it as plain text; ansi16 80 24 for colour
 /bbs answer on|off   send your callers into your own board, or don't
 /bbs reload          read your board's settings again
-Files and boards work in VARA, PACTOR and ARDOP chat alike. Nothing is asked
+VARA, PACTOR, ARDOP and Sabir support files and boards. Nothing is asked
 of the other station until you type one of these.""", line_only=('/bbs answer',)),
         Entry('/game', 'play chess or Battleship with the linked station', """\
 /game                list the games

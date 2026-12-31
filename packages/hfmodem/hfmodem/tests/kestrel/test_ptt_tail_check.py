@@ -385,8 +385,9 @@ def test_the_preparation_asks_the_rig_only_what_it_uses(rigctld, run):
     server = rigctld()
     r = run(server, dial=7101.0)
     assert r.returncode == 2, r.stdout
-    assert server.commands == ["\\dump_caps", "t", "F 7101000", "M PKTUSB 2400",
-                               ";f", ";m"], server.commands
+    # The mode and filter already match, so only the dial is written.
+    assert server.commands == ["\\dump_caps", "t", ";f", ";m", "F 7101000",
+                               ";f", ";m", ";f", ";m"], server.commands
 
 
 @PTY

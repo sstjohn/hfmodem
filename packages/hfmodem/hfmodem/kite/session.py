@@ -16,6 +16,7 @@ import random
 from typing import NamedTuple
 import zlib
 
+from hfmodem.core.contact_end import CallAnswer
 from . import draft, link, transmit
 from .draft import (DECODE_S, FRAMES, GUARD_S, KEY_S, LEVELS_S, LINK_TIMER_S, REPEAT_WINDOW, SILENT_SLOTS, SLACK_S,
                     TONE_KINDS)
@@ -124,6 +125,7 @@ class Outbox:
         self._written, self._cuts = 0, deque()
         # Read each new block once to know the original byte position even inside a compression cut.
         self._count = zlib.decompressobj(-15) if compress else None
+        self.wire_confirmed = 0
         self._assigned = self.confirmed = self.ahead = 0
         #: (block's number, rung) of each data frame in the last transmission.
         self.last = []
@@ -278,6 +280,7 @@ class Outbox:
             self.rate.outcome(rung, seq in have or seq not in self.blocks)
         self.last = []
         for seq in have:
+            self.wire_confirmed += len(self.blocks[seq].body)
             del self.blocks[seq]
         oldest = next(iter(self.blocks.values()), None)
         self.confirmed = oldest.first if oldest else self._assigned
@@ -291,6 +294,7 @@ class Inbox:
     """What we receive: blocks put back in order."""
 
     def __init__(self, compressed):
+        self.wire_received = 0
         self.base, self._held, self._pieces = 0, {}, {}
         self._swell = zlib.decompressobj(-15) if compressed else None
 
@@ -309,6 +313,7 @@ class Inbox:
             if (body := self._whole(pieces)) is None:
                 return b''
         self._pieces.pop(said.seq, None)
+        self.wire_received += len(body)
         self._held[said.seq] = body
         data = b''
         while self.base in self._held:
@@ -512,6 +517,9 @@ class Session:
             return self._called(said, frame, tones, start, end)
         if said.kind == 'ACCEPT':
             return self._accepted(said, frame, end)
+        if said.kind == 'DATAGRAM':
+            self.events.append(('heard', said, frame.snr_db))
+            return
         if said.kind in ('BEACON', 'IDENT', 'PROBE', 'PROBE_ACK'):
             return self._overheard(said, end, frame.snr_db)
         if said.kind not in ('HEADER', 'ANSWER', 'DISC', 'DISC_ACK', 'DATA', 'MEASURE'):
@@ -674,9 +682,10 @@ class Session:
                 or fields['caller_code'] != link.caller_code(peer.mine)):
             return
         if fields['version'] != draft.PROTOCOL or fields['bandwidth'] != peer.width:
-            return self.events.append(('warning', f'{peer.call} answers with Aether link version {fields["version"]} '
-                                                  f'at {fields["bandwidth"]} Hz; ours is {draft.PROTOCOL} '
-                                                  f'at {peer.width} Hz'))
+            answer = CallAnswer(f'{peer.call} answered with Aether HF version {fields["version"]} '
+                                f'at {fields["bandwidth"]} Hz. We called with version {draft.PROTOCOL} '
+                                f'at {peer.width} Hz')
+            return self.events.append(('warning', answer))
         peer.turnaround_s, peer.identifier_s = fields['turnaround_s'], fields['identifier_s']
         peer.compression = self.compress and fields['compression']
         self.opening = frame

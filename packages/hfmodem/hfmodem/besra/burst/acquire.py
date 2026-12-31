@@ -9,7 +9,7 @@ from functools import lru_cache
 import numpy as np
 
 from .demod import analytic, carriers_of, mix
-from .formats import (GUARD, LONG_MASK, SAMPLE_RATE, SYMBOL, Format, format_at, format_ids)
+from .formats import LONG_MASK, SAMPLE_RATE, SYMBOL, Format, format_at, format_ids
 from .waveform import signal_hash, symbols, sync_tones, training
 
 FFT = 8192
@@ -117,6 +117,9 @@ class _Columns:
         self._last = end
 
 
+_NEAR_DELAYS = np.arange(-12, 13)
+
+
 class HeadingFinder:
     NEAR = 24
     KEEP = 50 * SYMBOL
@@ -143,6 +146,9 @@ class HeadingFinder:
         self._base = 0
         self._done = {name: 0 for name in self.shapes}
         self.candidates: list[tuple[float, float, int, str]] = []
+        # Headings already looked at that carried no format: a candidate waiting for a
+        # longer heading is asked again with every block of audio.
+        self._empty: set[tuple[int, int, int, int]] = set()
 
     def _clear(self) -> None:
         rows = len(self.correlator.shifts)
@@ -153,6 +159,7 @@ class HeadingFinder:
         self._base = at
         self._done = dict.fromkeys(self._done, at)
         self.candidates.clear()
+        self._empty.clear()
 
     @property
     def next_start(self) -> int:
@@ -184,6 +191,21 @@ class HeadingFinder:
         phase = np.exp(-2j * np.pi * self.correlator.offsets * SYMBOL / SAMPLE_RATE)
         phase = phase.astype(np.complex64)[:, None]
         stride = 2 if self.width >= 2000 else 4
+        sides, joined = {}, {}
+
+        def pair(at: int, to: int, sign: int):
+            """Two symbols added up, over the noise beside them. The shapes share most of
+            their pairs."""
+            if (at, to) not in sides:
+                first, second = slice(at, to, stride), slice(at + SYMBOL, to + SYMBOL, stride)
+                scale = np.maximum(mean[:, first], floor) + np.maximum(mean[:, second], floor)
+                sides[at, to] = first, second, scale, c[:, second] * phase
+            if (at, to, sign) not in joined:
+                first, _, scale, turned = sides[at, to]
+                joint = c[:, first] + turned if sign > 0 else c[:, first] - turned
+                joined[at, to, sign] = (joint.real ** 2 + joint.imag ** 2) / scale
+            return joined[at, to, sign], sides[at, to][:3]
+
         for name, signs in self.shapes.items():
             span = (len(signs) - 1) * SYMBOL
             lo = max(self._done[name] - self._base, 0)
@@ -191,15 +213,8 @@ class HeadingFinder:
             if hi - lo < SYMBOL // 4:
                 continue
             pairs = np.flatnonzero(signs[::2])
-            terms, sides = [], []
-            for j in pairs:
-                a, b = 2 * j * SYMBOL, (2 * j + 1) * SYMBOL
-                first, second = slice(lo + a, hi + a, stride), slice(lo + b, hi + b, stride)
-                scale = np.maximum(mean[:, first], floor) + np.maximum(mean[:, second], floor)
-                joint = (c[:, first]
-                         + c[:, second] * (int(signs[2 * j] * signs[2 * j + 1]) * phase))
-                terms.append((joint.real ** 2 + joint.imag ** 2) / scale)
-                sides.append((first, second, scale))
+            terms, beside = zip(*(pair(lo + 2 * j * SYMBOL, hi + 2 * j * SYMBOL,
+                                       signs[2 * j] * signs[2 * j + 1]) for j in pairs))
             total = sum(terms)
             count = len(pairs)
             limit = erlang_threshold(count, 3e-6 if name == ('H', 1) else 3e-8)
@@ -209,7 +224,7 @@ class HeadingFinder:
                 if count > 1 and np.median([t[row, at] for t in terms]) < .45 * best[at] / count:
                     continue
                 loose = sum((power[row, first][at] + power[row, second][at]) / scale[row, at]
-                            for first, second, scale in sides)
+                            for first, second, scale in beside)
                 if count > 1 and best[at] - count < 1.5 * (loose - count):
                     continue
                 start = lo + int(at) * stride
@@ -269,6 +284,7 @@ class HeadingFinder:
         if rival > .6 * strength:
             return None
         self.candidates = keep
+        self._empty = {seen for seen in self._empty if seen[0] >= base}
         return found
 
     def _cells(self, audio, base, start, hz, rows):
@@ -291,6 +307,8 @@ class HeadingFinder:
             rows = 4 * heads
             if start + rows * SYMBOL > end:
                 wait = True
+                continue
+            if (start, row, heads, self.session) in self._empty:
                 continue
             y = self._cells(audio, base, start, hz, rows)
             pairs = y.reshape(heads, 4, count)
@@ -326,12 +344,22 @@ class HeadingFinder:
             quality = (low.max() / np.sqrt(energy[0] + 1e-30)
                        + high.max() / np.sqrt(energy[1] + 1e-30))
             fmt = self.by_value.get((value & 31, heads))
-            if fmt is None or quality < 9.0 or fmt.control and value >> 6:
+            if fmt is None or fmt.control and value >> 5:
+                self._empty.add((start, row, heads, self.session))
+                continue
+            # Format 16 has only one training pair. A selective fade can
+            # depress its score even when both halves read exactly. Trust
+            # that short heading only once its session check passes.
+            faint = quality < 9.0
+            if faint and not (fmt.id == 16 and value == 16):
+                self._empty.add((start, row, heads, self.session))
                 continue
             if best is None or quality > best.quality:
-                at = start + slope / (2 * np.pi) * 512
-                best = Heading(at if abs(at - start) < GUARD else start, hz + extra, fmt, value,
-                               quality)
+                # The training cells of all the pairs add up at the delay of the path, which
+                # is within a few samples of where the pairs stood out.
+                paths = np.abs(np.fft.fft(known.sum(axis=(0, 1)), 512)[_NEAR_DELAYS])
+                best = Heading(start - _NEAR_DELAYS[paths.argmax()], hz + extra, fmt, value,
+                               quality, faint)
         return best, wait and best is None
 
     def _long(self, start, row, score, fid, audio, base) -> Heading | None:
@@ -339,13 +367,52 @@ class HeadingFinder:
         y = self._cells(audio, base, start, hz, 24)
         signs = np.array([-1 if LONG_MASK[fid] >> r & 1 else 1 for r in range(24)])[:, None]
         known = y * signs * training(self.session, y.shape[1]).conj()
+        fmt = format_at(fid, self.width)
         faint = not _smooth(known)
+        if faint:
+            level, turn, delay = _whole(known)
+            if level > _WHOLE:
+                return Heading(start + delay, hz + turn, fmt, 0, score, faint)
         # A fade within the heading spoils its sum long before it spoils a control word.
-        if faint and not (format_at(fid, self.width).control and _smooth(known, .035, .6)):
+        if faint and not (fmt.control and _smooth(known, .035, .6)):
             return None
         turn = np.angle(np.sum(known[:-1].conj() * known[1:]))
-        return Heading(start, hz + turn / (2 * np.pi * SYMBOL / SAMPLE_RATE),
-                       format_at(fid, self.width), 0, score, faint)
+        return Heading(start, hz + turn / (2 * np.pi * SYMBOL / SAMPLE_RATE), fmt, 0, score,
+                       faint)
+
+
+# The sum of all the cells of a long heading, each carrier and each symbol at the same
+# level, at the best frequency and delay within reach, over what noise alone adds up to. A
+# heading is only looked at where pairs of its symbols already stood out, and there noise
+# reaches 10 often. In an hour of band recordings with other stations' headings it reached
+# 33 where the carriers also added up together; a heading whose word can just be read
+# gives 60. The heading of another session has the same signs from symbol to symbol, but
+# its carriers do not add up: their sum is seldom 10 times what each carrier holds alone.
+_WHOLE, _TOGETHER, _WHOLE_HZ, _WHOLE_DELAYS = 45., 10., 4.4, np.arange(-40, 41)
+
+
+def _whole(known: np.ndarray) -> tuple[float, float, float]:
+    """How far a long heading stands above the noise as a whole, where every cell is far
+    below it, with its frequency offset in Hz and its delay in samples."""
+    rows, count = known.shape
+    # A carrier is one station's tone and a crash of static one symbol: neither counts for
+    # more than the others.
+    even = known / np.maximum(np.sqrt(np.mean(np.abs(known) ** 2, axis=0)), 1e-30)
+    even /= np.maximum(np.sqrt(np.mean(np.abs(even) ** 2, axis=1)), 1e-30)[:, None]
+    size = 128
+    per_bin = SAMPLE_RATE / (SYMBOL * size)
+    most = int(_WHOLE_HZ / per_bin)
+    turns = np.fft.fft(even, size, axis=0)[np.r_[-most:most + 1]]
+    power = np.abs(np.fft.fft(turns, 512, axis=1)[:, _WHOLE_DELAYS]) ** 2
+    i, j = np.unravel_index(power.argmax(), power.shape)
+    if power[i, j] < _TOGETHER * np.sum(np.abs(turns[i]) ** 2):
+        return 0., 0., 0.
+    fine = 0.
+    if 0 < i < 2 * most:
+        a, b, c = power[i - 1:i + 2, j]
+        fine = .5 * (a - c) / (a - 2 * b + c)
+    return (float(power[i, j] / known.size), float((i - most + fine) * per_bin),
+            float(-_WHOLE_DELAYS[j]))
 
 
 def _smooth(known: np.ndarray, whole_share: float = .125, near_share: float = .7) -> bool:

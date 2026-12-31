@@ -35,8 +35,6 @@ RETURN_S = FOLLOW_S + 22
 YIELD_S, CALLED_S = 8, 30
 #: A change of modem takes a disconnect, a probe each way and the new call.
 MOVE_S = 60
-#: The longest another station keeps a link that has gone silent, where that is not 120 s.
-HOLD_S = {'vara': 80}
 #: A talk is left alone this long after a line before the modem changes.
 PAUSE_S = 6
 
@@ -205,9 +203,10 @@ class Talk:
                     modem = MODEMS[way.mode]
                     local = self._channel(way).slot_width_hz
                     room = min(local, probe.width_hz or local)
-                    if not probe.modems & modem.bit or modem.need_db and modem.width_hz > room:
+                    sized = modem.need_db is not None or way.mode in ('sabir', 'ohf2800', 'modem73')
+                    if not probe.modems & modem.bit or sized and modem.width_hz > room:
                         self._stay()
-                    elif modem.need_db:
+                    elif sized:
                         self.ways[0] = way.within(room)
         if (left := self._holds_until - self.now()) > 0:
             self.say(f'{self.call} may still hold the last link; calling in {left:.0f} s, /stop to give up')
@@ -409,7 +408,8 @@ class Talk:
         mode, why = chosen
         known = next((way for way in self.ways if (way.mode, way.dial_hz) == (mode, dial)), Way(mode, dial))
         self.ways = deque([known.within(self._room()), *(way for way in self.ways if way != known)])
-        self.say(f'{self.call} hears you; {mode.upper()} chosen: {why}')
+        label = 'OHF 2800' if mode == 'ohf2800' else mode.upper()
+        self.say(f'{self.call} hears you; {label} chosen: {why}')
         self._call()
         return True
 
@@ -641,9 +641,11 @@ class Talk:
             self._declined.remove(call)
         now = next(mode for mode, stack in self.roam.stacks.items() if stack.session is session)
         better = choose(self.roam.stacks, peer.modems, snr, fading, self._room(), text)
-        if better is None or better[0] == now or MODEMS[now].need_db is None:
+        if better is None or better[0] == now:
             return None
         here, there = MODEMS[now], MODEMS[better[0]]
+        if here.need_db is None or there.need_db is None:
+            return None
         spare, there_spare = (snr - modem.need_db[fading or SLOW] for modem in (here, there))
         if text:
             worth = here.seconds(spare, text, fading) - there.seconds(there_spare, text, fading) > self._worth
@@ -711,8 +713,8 @@ class Talk:
         elif self.linked and self.moving:
             self.linked = self.moving = False
             client, mode = self._last.client, self._back.mode
-            # Only ARDOP answers a disconnect. VARA's is one burst, and PACTOR's may have gone unheard.
-            self._holds_until = 0 if mode == 'ardop' and client.close_answered else self.now() + HOLD_S.get(mode, 120)
+            carrier = MODES[mode]
+            self._holds_until = 0 if carrier.close_confirmed and client.close_answered else self.now() + carrier.hold_s
             self.held = client.resend + self.held
             self.place()
             return

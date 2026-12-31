@@ -28,9 +28,9 @@ protocol, parked or not, and `/power` goes to whichever session has the rig's
 CAT. One VMail parking store serves every session on a mailbox, since only one
 handle may hold its lock.
 
-`/beacon hop BANDS [vara|pactor|ardop|aether] [every N]` walks the channels of those bands,
-VARA chat then PACTOR chat within each band. With no protocol named, ARDOP also
-beacons wherever its FEC form fits; `ardop` alone visits both sets of channels.
+`/beacon hop BANDS [MODE] [every N]` walks the channels of those bands,
+narrow then wide within each band. The listener uses each running mode
+that fits, or just the one named.
 `hop auto` lets `hop_score` pick. Each step is a
 readback-confirmed move and beacons once the channel is clear, then listening
 until the next step. Operator commands act at once and hold the hop until the
@@ -61,8 +61,10 @@ from ..core import quiet
 from ..core.rig import RigBusy, RigError
 from ..core.regulatory import Emission, NotPermitted
 from . import chat_help, hop_score
+from . import mail_carriers
 from .beacon_hop import DEFAULT_DWELL_MINUTES, LEAST_INTERVAL_MINUTES, band_number, hop_words
-from .chat_channels import JS8_HZ, MODES as CARRIED, Channel, js8_channel, pchat_channel, vara_channel, widths
+from .chat_channels import (CALLING_HZ, PCHAT_HZ, JS8_HZ, MODES as CARRIED, CARRIERS, REPORTS, Channel,
+                            js8_channel, pchat_channel, vara_channel, widths)
 from .chat_geometry import AUDIO_CENTRE_HZ, FORMS
 from .chat_heard import validate as validate_heard
 from .chat_names import OLD, current
@@ -72,9 +74,10 @@ from .report_talk import ReportTalk
 from .vchat import (AGAIN_S, HEARD_STALE_S, QSY_INVITE_S, SLOT_WAIT_S, HostError, Session, Unlent, base_call,
                     call_options, callsign, khz)
 
+SEPARATE_HZ = {40: 7_099_000, 30: 10_139_300, 15: 21_098_000, 10: 28_130_000}
 PREFIX = {'vara': 'vchat', 'pactor': 'pchat'}
-#: These and the channels of the modes that have no beacon to hop with.
-NAMED = PREFIX | {'js8': 'js8', 'ion': 'vchat'}
+#: Default calling plans for a session running just one mode.
+NAMED = PREFIX | {'js8': 'js8', 'ion': 'pchat', 'modem73': 'pchat'}
 #: Every name the operator may give a protocol.
 PROTOCOLS = {mode: mode for mode in CARRIED}
 for _mode, _one in CARRIED.items():
@@ -95,11 +98,13 @@ MONITOR_USAGE = ('/monitor MODE on|off, /monitor MODES only or /monitor all; MOD
 OVERLOAD_LOSSES = 3
 OVERLOAD_WINDOW_S = 300
 OVERLOAD_AGAIN_S = 900
-MODE_USAGE = f'/mode [{"|".join(CARRIED)}]: the mode /cq, /beacon and /call use when none is named'
+MODE_USAGE = (f'/mode [{"|".join(CARRIED)}]: the mode /cq, /beacon and /call use when none is named; '
+              '/mode MODES on|off|only chooses the ones that listen and answer')
 HOP_USAGE = f'/beacon hop [auto] BANDS [{_BEACONS}] [every MINUTES], bands named once'
 #: The `/all` keywords that may take the mode last, as `/beacon now pactor` does.
 ALL_KEYWORDS = (['cf'], ['force'], ['status'], ['off'], ['clear'], ['yes'], ['no'])
 ADVERTISE_USAGE = (f'/advertise BANDS [{_BEACONS} ...] [every MINUTES] [dwell SECONDS], '
+                   f'/advertise mail on|off (carriers {", ".join(REPORTS)}), /advertise names on|off, '
                    '/advertise text TEXT|default, /advertise off|status; /home [HZ] sets or shows the home dial')
 #: Minutes between advertising trips when none are named.
 ADVERTISE_MINUTES = 30
@@ -134,25 +139,17 @@ READY_POLL_S = 1
 
 def builtin(ident):
     """`vchatBAND`, `pchatBAND` or `js8BAND`: the calling channel of that protocol on that band."""
-    from .pchat import CALLING_HZ as PCHAT_HZ
-    from .vchat import CALLING_HZ
     ident = current(ident)
-    protocol = next((p for p, prefix in NAMED.items()
-                     if ident.startswith(prefix) and ident[len(prefix):].isdigit()), None)
-    band = protocol and int(ident[len(NAMED[protocol]):])
-    if protocol == 'vara' and band in CALLING_HZ:
-        return replace(vara_channel(band), id=ident)
-    if protocol == 'pactor' and band in PCHAT_HZ:
-        return replace(pchat_channel(band), id=ident)
-    if protocol == 'js8' and band in JS8_HZ:
-        return js8_channel(band)
+    for prefix, factory, dials in (('vchat', vara_channel, CALLING_HZ), ('pchat', pchat_channel, PCHAT_HZ),
+                                   ('js8', js8_channel, JS8_HZ)):
+        suffix = ident.removeprefix(prefix)
+        if suffix != ident and suffix.isdigit() and int(suffix) in dials:
+            return replace(factory(int(suffix)), id=ident)
     raise ValueError(f'no channel {ident}')
 
 
 def bands():
     """Every band with a built-in chat channel, longest wavelength first."""
-    from .pchat import CALLING_HZ as PCHAT_HZ
-    from .vchat import CALLING_HZ
     return tuple(sorted({*CALLING_HZ, *PCHAT_HZ}, reverse=True))
 
 
@@ -176,13 +173,11 @@ def _packet(word):
 
 def beaconing(modes):
     """Refuse the first of `modes` that has no beacon."""
-    if 'js8' in modes:
-        raise ValueError('JS8 has heartbeats, not beacons: /js8 heartbeat MINUTES')
     if without := [mode for mode in modes if not CARRIED[mode].beacons]:
         raise ValueError(f'{CARRIED[without[0]].name} has no beacon; /cq calls instead')
 
 
-def advertise_words(words):
+def advertise_words(words, lookup=None):
     """`BANDS [MODE ...] [every N] [dwell S]` as (bands, modes, minutes, dwell seconds), with
     the band spellings `/beacon hop` takes."""
     words = [w for word in words for w in word.split(',') if w]
@@ -200,14 +195,35 @@ def advertise_words(words):
             if at < len(words) and words[at].lower() in units[word]:
                 at += 1
             continue
-        if word in PROTOCOLS:
-            modes.append(PROTOCOLS[word])
+        if word in PROTOCOLS or (lookup and word in REPORTS):
+            modes.append(PROTOCOLS.get(word, word))
         elif (band := band_number(word)) is not None and band not in bands:
             bands.append(band)
         elif not (word == 'm' and at and band_number(words[at - 1]) is not None):
-            raise ValueError(f"didn't understand {words[at]!r}; use {ADVERTISE_USAGE}")
+            if not lookup:
+                raise ValueError(f"didn't understand {words[at]!r}; use {ADVERTISE_USAGE}")
+            channel = lookup(words[at])
+            if channel.calling_hz is None:
+                raise ValueError(f'{channel.id} has no calling frequency')
+            bands.append(channel)
         at += 1
     return bands, tuple(dict.fromkeys(modes)), numbers.get('every'), numbers.get('dwell')
+
+
+def carrier_dials(home_band, named):
+    from .mailgate import band
+    selected = {home_band}
+    for item in named:
+        metres = item.band if isinstance(item, Channel) else item
+        if metres >= 1000000:
+            metres = band(metres)
+        if metres not in CALLING_HZ:
+            raise ValueError(f'no CHAT calling frequency for {item}')
+        selected.add(metres)
+    if len(selected) == 1:
+        selected.update((80, 40, 30, 20))
+    return tuple(dial for metres, calling in CALLING_HZ.items() if metres in selected
+                 for dial in (calling, SEPARATE_HZ.get(metres)) if dial)
 
 
 @dataclass
@@ -215,7 +231,7 @@ class Hop:
     """The `/beacon hop` schedule and the evidence `hop auto` scores."""
     channels: tuple = ()
     auto: bool = False
-    #: The selected beacon protocol, or None for each channel's mode plus ARDOP.
+    #: The selected mode, or None for every running mode that fits.
     protocol: str | None = None
     pending: list = field(default_factory=list)
     minutes: int = DEFAULT_DWELL_MINUTES
@@ -249,6 +265,11 @@ class Advert:
     #: When a signal was last being received at a stop ready to be left, and the rows heard by then.
     hearing: tuple | None = None
     sending: list = field(default_factory=list)
+    listening: bool = False
+    transmission: mail_carriers.Transmission | None = None
+    clear_since: float | None = None
+    frame: int = 0
+    due: float | None = None
     broadcasting: str | None = None
     broadcast: list = field(default_factory=list)
     #: What each stop of this trip came to, and the last trip's account and end.
@@ -265,7 +286,7 @@ class Advert:
 
 
 #: What a trip is doing at a stop, as /advertise status says it.
-STAGES = {'beacon': 'beaconing', 'broadcast': 'broadcasting', 'dwell': 'listening',
+STAGES = {'announce': 'announcing mail', 'beacon': 'beaconing', 'broadcast': 'broadcasting', 'dwell': 'listening',
           'answering': 'answering a caller', 'home': 'returning home'}
 
 
@@ -281,7 +302,10 @@ def broadcast_args(line):
 
 
 def shorthand(words):
-    """`/stop MODE` and `/restart MODE` as the `/monitor` command they stand for."""
+    """`/stop MODE`, `/restart MODE` and `/mode MODES on|off|only` as the `/monitor` command they stand for."""
+    if words[0] == '/mode' and len(words) > 2 and words[-1].lower() in ('on', 'off', 'only') and all(
+            name.lower() in PROTOCOLS for word in words[1:-1] for name in word.split(',') if name):
+        return ['/monitor', *words[1:]]
     action = {'/stop': 'off', '/restart': 'on'}.get(words[0]) if len(words) == 2 else None
     return ['/monitor', words[1], action] if action and words[1].lower() in PROTOCOLS else words
 
@@ -329,6 +353,10 @@ class Roam:
     def __init__(self, station, stacks, channel, *, say, log=lambda text: None, lookup=builtin, clock=time.time,
                  beacon_min=DEFAULT_DWELL_MINUTES, runtimes=None, home=None):
         from ..station.listener import Listener
+        self.scanner = self.announcer = None
+        self.advert_mail = self.advert_names = False
+        self.last_mail_trip = float('-inf')
+        self.mail_sent = {}
         self.listener = station if isinstance(station, Listener) else None
         if self.listener is not None:
             station = self.listener.station
@@ -337,7 +365,10 @@ class Roam:
         self.station, self.say, self.lookup = station, say, lookup
         #: The session's record alone, not the screen: the operator's own command lines.
         self.log = log
-        self.report_talk = ReportTalk(say)
+        self.air = getattr(runtimes, 'air', None)
+        if self.air is not None:
+            self.say = self.air.notice
+        self.report_talk = ReportTalk(self.say)
         self.stacks = {stack.protocol: stack for stack in stacks}
         self.heard = self.listener.heard if self.listener is not None else []
         self.operator = next(iter(self.stacks.values())).session.operator
@@ -349,12 +380,7 @@ class Roam:
             if session.parking.store is not store:
                 session.parking.store.close()
                 session.parking.store = store
-        takes = [name for protocol, name in (('vara', 'VARA'), ('pactor', 'PACTOR'), ('ardop', 'ARDOP'),
-                                                ('mercury', 'Mercury'), ('data2g', 'Data2G'),
-                                                ('aether', 'Aether HF'), ('ion', 'Ion HF'))
-                 if protocol in self.stacks and self.stacks[protocol].session.link.profile.takes_mail]
-        if 0 < len(takes) < len(self.stacks):
-            self.operator.vmail_on = ' and '.join(filter(None, (', '.join(takes[:-1]), takes[-1])))
+        self._mail_modes()
         self.active = None
         #: The operator's `/mode` on a listener; None follows the channel.
         self.mode = None
@@ -377,13 +403,11 @@ class Roam:
         self._arrival = False
         self._deferred = None
         self._bandwidth_notices = set()
-        self._ardop_missing = False
+        self._missing_beacons = set()
         #: The protocol `/all` last named; its session holds the broadcast.
         self.broadcast_mode = None
         #: Starts, retires and vouches for each protocol's stack (listener_chat.open_chat), or None.
         self.runtimes = runtimes
-        #: The bursts and the status line, where the station reports them.
-        self.air = getattr(runtimes, 'air', None)
         self.restarts = {protocol: Restart(self.clock(), first=True) for protocol in runtimes.starting} if runtimes else {}
         #: Recent failure times, and what each stopped protocol had, by protocol.
         self.failures, self.kept = {}, {}
@@ -482,7 +506,7 @@ class Roam:
         stack = next((s for s in self.stacks.values() if s.session.client.connected), self.active)
         channel = self.channel
         contact = stack.session.snapshot() if stack is not None else {}
-        if stack is not None and stack.protocol == 'pactor' and contact['linked']:
+        if stack is not None and CARRIED[stack.protocol].levels and contact['linked']:
             level = getattr(getattr(getattr(stack.session, 'host_bridge', None), 'link', None), 'level', None)
             contact['speed'] = f'P{level}' if level else None
         for name, s in self.stacks.items():
@@ -498,7 +522,7 @@ class Roam:
                     channel=channel.id, band=channel.band,
                     dial_hz=stack.session.flow.dial if stack is not None else channel.dial_hz,
                     calling_hz=channel.calling_hz, slots=channel.slot_dials,
-                    slot_width_hz=CARRIED[stack.protocol if stack is not None else channel.protocol].slot_width_hz,
+                    slot_width_hz=channel.slot_width_hz,
                     modes=list(self.stacks), paused=self.paused, away=bool(self.operator.away), heard=heard)
 
     def _on_air(self):
@@ -517,6 +541,18 @@ class Roam:
 
     def command(self, line):
         """One operator line; False ends the session."""
+        try:
+            return self._command(line)
+        finally:
+            if self.air is not None:
+                self.air.refresh(self._on_air)
+
+    def _command(self, line):
+        if self.scanner and self.listener.away:
+            if line.strip() == '/quit':
+                return False
+            self.say('ALE has the dial. Wait for the listener to return or use /quit.')
+            return True
         words = line.split()
         if refuses(line):
             self.say(quiet.REFUSED)
@@ -619,7 +655,7 @@ class Roam:
             if words[:1] == ['/all']:
                 mode, rest = broadcast_args(line)
                 if mode is not None and (self.active is None or mode != self.active.protocol):
-                    raise HostError(f'/all {mode} goes from a {mode} channel; /band N {mode} moves there')
+                    raise HostError(f'/all {mode} needs {mode} active. Use /band N {mode}')
                 line = f'/all {rest}'.rstrip()
             placing, level, variant, type4 = call_options(words)
             if placing[:1] == ['/answer'] and len(placing) == 2 and placing[1].isdigit():
@@ -731,7 +767,7 @@ class Roam:
         action = words.pop() if words[-1:] and words[-1] in ('on', 'off', 'only') else None
         if words and all(word in DECODERS for word in words):
             if 'pactor' not in self.on:
-                raise HostError(f'pactor is off; /monitor pactor on turns it on. On now: {self._on_now()}')
+                raise HostError(f'pactor is off; /mode pactor on turns it on. On now: {self._on_now()}')
             switches = self._decoders()
             for n, word in enumerate(words):
                 switches.set(word, 'on' if action == 'only' and n else action)
@@ -781,6 +817,13 @@ class Roam:
     def _sending_in(self, before):
         if self._is_off(before) and self.on:
             self.say(f'{before} is off; you now send in {self.default_mode}')
+
+    def _mail_modes(self):
+        takes = [carrier.name for name, carrier in CARRIED.items()
+                 if name in self.stacks and self.stacks[name].session.link.profile.takes_mail]
+        self.operator.vmail_on = None
+        if 0 < len(takes) < len(self.stacks):
+            self.operator.vmail_on = ' and '.join(filter(None, (', '.join(takes[:-1]), takes[-1])))
 
     def _turn_on(self, mode):
         if mode in self.leaving:
@@ -847,8 +890,8 @@ class Roam:
         idle = [mode for mode in self.on if mode not in heard and mode != self.default_mode
                 and self.stacks[mode].session.contact is None]
         self.say(f"This computer can't keep up with {len(self.on)} modes: received audio is being lost. "
-                 + (f'Not heard so far: {", ".join(idle)}; /monitor {",".join(idle)} off turns them off' if idle else
-                    '/monitor MODE off turns one off'))
+                 + (f'Not heard so far: {", ".join(idle)}; /mode {",".join(idle)} off turns them off' if idle else
+                    '/mode MODE off turns one off'))
 
     def set_mode(self, args):
         if args:
@@ -863,7 +906,7 @@ class Roam:
 
     def _running(self, mode):
         if self._is_off(mode) and mode in self.available:
-            raise HostError(f'{mode} is off; /monitor {mode} on turns it on. On now: {self._on_now()}')
+            raise HostError(f'{mode} is off; /mode {mode} on turns it on. On now: {self._on_now()}')
         if mode not in self.stacks:
             raise HostError(f'{mode} is not running in this session; name one of {", ".join(self.stacks)}'
                             + (f'; {PACKETS}' if _packet(mode) else ''))
@@ -904,8 +947,8 @@ class Roam:
         if verb == '/call':
             placing, level, variant, type4 = call_options(words)
             via = ()
-            if len(placing) > 4 and placing[3].lower() == ('as' if PROTOCOLS.get(placing[2].lower()) == 'sitor'
-                                                           else 'via'):
+            if (len(placing) > 4 and (mode := PROTOCOLS.get(placing[2].lower()))
+                    and placing[3].lower() == (CARRIED[mode].route or 'via')):
                 via = tuple(callsign(call) for word in placing[4:] for call in word.split(',') if call)
                 del placing[3:]
             dialect = placing.pop().lower() if placing[-1].lower() in DIALECTS else None
@@ -1042,6 +1085,9 @@ class Roam:
         if obs is None or entry.band is None:
             return None
         if self.listener is not None:
+            for channel in (self.home, *self.hop.channels):
+                if channel and channel.id == obs.channel:
+                    return channel
             return self.lookup(obs.channel)
         return self.lookup(NAMED[obs.protocol] + str(entry.band))
 
@@ -1080,6 +1126,8 @@ class Roam:
         """Put the rig on `target`, confirmed by readback, and the target's session there."""
         if self.listener is not None:
             self.listener.poll()
+            if self._mail_busy():
+                raise HostError('a call or transfer is in progress')
             if any(not link.closed for link in self.listener.incoming.values()):
                 raise HostError('a contact is active; close it before moving')
             for stack in self.stacks.values():
@@ -1149,8 +1197,6 @@ class Roam:
 
     def at(self, dial, width):
         """The channel on `dial`: a calling channel where there is one, else a plain dial `width` Hz wide."""
-        from .pchat import CALLING_HZ as PCHAT_HZ
-        from .vchat import CALLING_HZ
         for protocol, dials in (('vara', CALLING_HZ), ('pactor', PCHAT_HZ)):
             for band, calling in dials.items():
                 if dial == calling:
@@ -1238,14 +1284,11 @@ class Roam:
                         and s.session.steps is None) for s in self.stacks.values()))
 
     def _arrive(self, stack, target):
-        from ..station.listener import VARA_HOSTS
         from ..station.listener_chat import plan
         mode, session = stack.protocol, stack.session
         cap = self.listener.caps.get(mode)
-        if mode in VARA_HOSTS and cap:
-            session.bandwidth = session.client.bandwidth = int(cap[2:])
-        elif mode == 'ardop' and cap:
-            session.bandwidth = session.client.bandwidth = int(cap[:-3])
+        if isinstance(cap, str):
+            session.bandwidth = session.client.bandwidth = int(cap.removeprefix('BW').removesuffix('MAX'))
         session.id_free = lambda: self._id_free(session)
         session.id_readback = self._id_readback
         session._arrive(target.band, self.listener.dial_hz, plan(target, mode))
@@ -1328,6 +1371,15 @@ class Roam:
         return True
 
     def tick(self, timeout=.1):
+        advert = self.hop.advert
+        travelling = self.advert_mail and advert and advert.stage
+        if travelling == 'dwell' and self.announcer.network:
+            # A call can use the dial during a long listening stop. The scanner restores it.
+            travelling = not self.listener.away and self._scan_due(self.clock())
+        if self.scanner and not travelling and self.scanner.tick(self):
+            if timeout:
+                time.sleep(min(timeout, .05))
+            return
         self.report_talk.tick()
         if self.air is not None:
             self.air.tick(self._on_air)
@@ -1451,7 +1503,7 @@ class Roam:
         """The session whose hfmodem station has sent and taken nothing for a while. PACTOR hears from its
         station every cycle, or ends the link itself."""
         return next((s for mode, s in ((mode, stack.session) for mode, stack in self.stacks.items())
-                     if mode != 'pactor' and s.contact is not None and s.client.connected and s.steps is None
+                     if CARRIED[mode].drop_silent and s.contact is not None and s.client.connected and s.steps is None
                      and s.client.clock() - s.client.active_at >= SILENT_S and self._knows(s.peer)), None)
 
     def silent(self):
@@ -1489,6 +1541,8 @@ class Roam:
                 stack.session.quit()
             except BaseException as error:
                 failure = failure or error
+        if self.air is not None:
+            self.air.finish()
         if failure is not None:
             raise failure
 
@@ -1501,21 +1555,23 @@ class Roam:
         return minutes
 
     def set_hop(self, words):
-        """`/beacon hop [auto] [BANDS] [vara|pactor|ardop|aether] [every N]`."""
+        """`/beacon hop [auto] [BANDS] [MODE] [every N]`."""
         auto, named, protocol, minutes = hop_words(words, HOP_USAGE, PROTOCOLS)
         if not (named or auto):
             raise ValueError(f'name the bands: {HOP_USAGE}')
         if minutes is not None:
             self._minutes(minutes)
-        if self.listener is not None and protocol in (None, 'ardop') and 'ardop' not in self.stacks:
-            if not self._ardop_missing:
-                self.say('ardop is not running; hopping continues with the other protocols')
-                self._ardop_missing = True
-            protocol = None
-        if protocol is not None and protocol != 'ardop' and protocol not in self.stacks:
+        for mode, carrier in CARRIED.items():
+            if (self.listener is not None and carrier.shared_beacon
+                    and protocol in (None, mode) and mode not in self.stacks):
+                if mode not in self._missing_beacons:
+                    self.say(f'{mode} is not running; hopping continues with the other protocols')
+                    self._missing_beacons.add(mode)
+                protocol = None
+        if protocol is not None and protocol not in self.stacks:
             raise ValueError(f'{protocol} is not running')
-        ardop_channels = 'ardop' in self.stacks and protocol in (None, 'ardop')
-        running = [p for p in PREFIX if (p in self.stacks or ardop_channels) and protocol in (None, p, 'ardop')]
+        shared = self._shared(protocol)
+        running = [p for p in PREFIX if shared or p in self.stacks and protocol in (None, p)]
         if protocol is not None:
             beaconing((protocol,))
         channels = []
@@ -1594,9 +1650,13 @@ class Roam:
             self._arrival = False
         return self._arrival
 
+    def _shared(self, protocol):
+        return [m for m in self.stacks if protocol in (None, m)
+                and (CARRIED[m].shared_beacon or self.listener is not None and CARRIED[m].beacons)]
+
     def _candidates(self):
-        ardop_channels = 'ardop' in self.stacks and self.hop.protocol in (None, 'ardop')
-        return [c for c in self.hop.channels if (c.protocol in self.stacks or ardop_channels)
+        shared = self._shared(self.hop.protocol)
+        return [c for c in self.hop.channels if (c.protocol in self.stacks or shared)
                 and c.band not in self.failed_bands]
 
     def _busy(self, *, pending=False):
@@ -1647,9 +1707,11 @@ class Roam:
             if self.active is None or self.channel.id != target.id:
                 return
         if now - hop.beacons.get(target.id, float('-inf')) >= self.beacon_min * 60:
-            hop.pending = ([target.protocol] if hop.protocol != 'ardop' else [])
-            if self.listener is not None and hop.protocol in (None, 'ardop') and 'ardop' in self.stacks:
-                hop.pending.append('ardop')
+            shared = self._shared(hop.protocol)
+            if self.listener is None:
+                hop.pending = [target.protocol]
+            else:
+                hop.pending = sorted(shared, key=lambda mode: mode != target.protocol)
             self._hop_beacon()
             hop.beacons[target.id] = now
             hop.evidence.append(hop_score.Evidence(now, target.id, 'beacon'))
@@ -1662,11 +1724,16 @@ class Roam:
         if mode not in self.stacks:
             return
         session = self.stacks[mode].session
-        if mode == 'ardop':
+        if CARRIED[mode].rendered_beacon:
+            from .chat_geometry import fits
+            if not any(fits(self.channel, item.form) for item in CARRIED[mode].announcements):
+                self.say(f'{mode} scheduled beacon skipped on {self.channel.id}: no form fits')
+                return
+        if CARRIED[mode].shared_beacon:
             from .chat_geometry import placement
-            warnings = placement(self.channel, '4FSK.500.100', session.flow.dial)
+            warnings = placement(self.channel, CARRIED[mode].calling_form, session.flow.dial)
             if warnings:
-                self.say(f'ardop scheduled beacon skipped on {self.channel.id}: {"; ".join(warnings)}')
+                self.say(f'{mode} scheduled beacon skipped on {self.channel.id}: {"; ".join(warnings)}')
                 return
         if self.listener is not None:
             session.operator_send = False
@@ -1744,10 +1811,22 @@ class Roam:
             except HostError as error:
                 self.say(f'staying here for now: {error}')
 
+    def _mail_channel(self, dial, *, calling=False):
+        from .mailgate import band
+        metres = band(dial)
+        if calling and dial == CALLING_HZ.get(metres):
+            return builtin(f'vchat{metres}')
+        channel = replace(self.home, id=f'mail-{dial}', band=metres, dial_hz=dial, calling_hz=dial,
+                          slots=(), saved_slots=(), spacing_hz=3000, slot_width_hz=3000)
+        return replace(channel, saved_slots=tuple((n, hz) for n, hz in channel.slot_dials
+                                                  if channel.contains_span(hz, hz + 3000)))
+
     def advertise(self, words, line):
         """`/advertise BANDS [MODE ...] [every N] [dwell S]`, `text TEXT|default`, `off` or `status`."""
         if self.listener is None:
             raise HostError('advertising trips run on the multimode listener')
+        if words is None:
+            words = ['sabir']
         if words in ([], ['status']):
             self.advert_status()
             return
@@ -1756,6 +1835,28 @@ class Roam:
                 self.say('advertising is off')
             self._hop_off()
             return
+        if words[:1] in (['mail'], ['names']):
+            if words[1:] not in (['on'], ['off']):
+                raise ValueError('/advertise mail on|off or /advertise names on|off')
+            if self.hop.advert and self.hop.advert.stage:
+                raise ValueError('stop the advertising trip first with /advertise off')
+            on = words[1] == 'on'
+            if on:
+                if not self.announcer:
+                    raise ValueError('start the listener with mail answering')
+                self.announcer.check()
+            if words[0] == 'mail':
+                if self.advert_mail and not on and self.hop.advert:
+                    self._hop_off()
+                self.advert_mail = on
+                if not on:
+                    self.advert_names = False
+            else:
+                if on and not self.advert_mail:
+                    raise ValueError('use /advertise mail on first')
+                self.advert_names = on
+            self.say(f'advertising {words[0]} {words[1]}')
+            return
         if words[:1] == ['text']:
             text = line.split(None, 2)[2].strip() if len(words) > 1 else ''
             if not text:
@@ -1763,33 +1864,53 @@ class Roam:
             elif text == 'default':
                 self.advert_text = None
                 self.say('advertising text: the default, built from the home dial and the board')
+            elif '<GW:' in text or '<GWM:' in text:
+                raise ValueError('GW and GWM tags are reserved for /advertise mail')
             elif not text.isprintable():
                 raise ValueError('the advertising text is one printable line')
             else:
                 self.advert_text = text
                 self.say(f'advertising text: {text}')
             return
-        named, chosen, minutes, dwell = advertise_words(words)
+        named, chosen, minutes, dwell = advertise_words(words, self.lookup if self.advert_mail else None)
         if self.home is None:
             raise HostError('advertising needs a home dial: /home HZ, or launch with --dial')
+        network = self.announcer.network if self.advert_mail else None
+        if network:
+            dials = network.dials or carrier_dials(self.home.band, named)
+            named = [self._mail_channel(dial, calling=not network.dials) for dial in dials]
+            chosen = tuple(dict.fromkeys(('sabir', *chosen)))
+            minutes = minutes or 30
+        elif self.advert_mail:
+            named = [self._mail_channel(d) if isinstance(d, int) and d >= 1000000 else d for d in named]
         if not named:
             raise ValueError(f'name the bands: {ADVERTISE_USAGE}')
-        for mode in chosen:
-            self._running(mode)
-        beaconing(chosen)
+        if self.advert_mail:
+            for mode in chosen:
+                if mode not in REPORTS:
+                    raise ValueError(f'{mode} has no mail announcement frame')
+        else:
+            for mode in chosen:
+                self._running(mode)
+            beaconing(chosen)
         modes = self._advert_modes(chosen)
         if not modes:
             raise HostError(f'no mode that is on has a beacon; on now: {self._on_now()}')
         visited, channels = self._visited(modes), []
         for band in named:
+            if isinstance(band, Channel):
+                channels.append(band)
+                continue
             here = [c for c in (self._channel(p, band) for p in PREFIX) if c is not None]
             if not any(c.protocol in visited for c in here):
                 raise ValueError(f'no calling channel on {band} m for {", ".join(visited)}')
             channels += here
-        stops = [c for c in channels if c.protocol in visited]
+        if self.advert_mail:
+            channels = list({c.calling_hz: c for c in channels}.values())
+        stops = [c for c in channels if self.advert_mail or c.protocol in visited]
         minutes = self._minutes(minutes) if minutes is not None else ADVERTISE_MINUTES
         self.beacon_min = min(self.beacon_min, minutes)
-        self.failed_bands -= set(named)
+        self.failed_bands -= {c.band for c in channels}
         self._finish_ids()
         self._end_broadcast_hold('advertising')
         hop = self.hop
@@ -1803,6 +1924,8 @@ class Roam:
         hop.advert.modes, hop.advert.dwell = chosen, SLOT_WAIT_S if dwell is None else dwell
         hop.advert.last, hop.advert.ended = last, ended
         hop.channels, hop.auto, hop.protocol, hop.minutes = tuple(channels), False, None, minutes
+        if network:
+            network.trip_dials = dials
         hop.index, hop.held, hop.paused = 0, False, None
         if under_way is None:
             hop.due = self.clock()
@@ -1812,16 +1935,22 @@ class Roam:
 
     def _advert_modes(self, chosen):
         """The modes a trip sends in now: those the operator chose for it, or every one, that are on."""
+        if self.advert_mail:
+            if chosen:
+                return list(chosen)
+            return [m for m in self.on if m in REPORTS and CARRIED[m].broadcasts]
         return [mode for mode in chosen or CARRIED if mode in self.on and CARRIED[mode].beacons]
 
-    @staticmethod
-    def _visited(modes):
-        """Whose calling frequencies a trip in MODES goes to."""
+    def _visited(self, modes):
+        if self.advert_mail:
+            return list(PREFIX)
         return [p for p in PREFIX if p in modes] or list(PREFIX)
 
     def advert_status(self):
         hop, advert, now = self.hop, self.hop.advert, self.clock()
         home = f'home {self._home_text()}' if self.home is not None else 'no home dial (/home HZ)'
+        if self.advert_mail:
+            self.say('Mail announcements on, waiting calls ' + ('on' if self.advert_names else 'off'))
         if advert is None:
             self.say(f'Advertising: off; {home}')
             return
@@ -1831,14 +1960,22 @@ class Roam:
                  f'next trip in {max(0., hop.due - now) / 60:.0f} min'
                  + (f', waiting while {advert.waiting}' if advert.waiting else ''))
         modes = self._advert_modes(advert.modes)
-        stops = [c.id for c in hop.channels if c.protocol in self._visited(modes)]
+        stops = [c.id for c in hop.channels if self.advert_mail or c.protocol in self._visited(modes)]
         self.say(f'Advertising every {hop.minutes} min from {home}: {", ".join(stops)} '
                  f'in {", ".join(modes) or "no mode, for none that is on has a beacon"}; {state}')
         self.say('  last trip: ' + (f'{(now - advert.ended) / 60:.0f} min ago: {advert.last}'
                                     if advert.last is not None else 'none yet'))
 
+    def _mail_busy(self):
+        return self.listener.pending or any(s.busy() for s in self.listener.services.values())
+
+    def _scan_due(self, now):
+        return self.advert_mail and int(now // 60) % 60 in self.announcer.scans
+
     def _trip_blocked(self):
         """Why a due trip may not leave home now, or None."""
+        if self._mail_busy():
+            return 'a call or transfer is in progress'
         if self.typing():
             return 'a line is half typed at the console'
         if self._busy(pending=True):
@@ -1854,28 +1991,84 @@ class Roam:
 
     def _trip_start(self, now):
         hop, advert = self.hop, self.hop.advert
-        if now < hop.due:
+        network = self.announcer.network if self.advert_mail else None
+        listen_only = now < hop.due
+        if listen_only and (not network or not network.away(now, self.announcer.scans)):
             return
         why = self._trip_blocked()
+        if self.advert_mail and not why:
+            minimum = self.station.cfg.beacon.min_interval_min * 60
+            if not listen_only and now < self.last_mail_trip + minimum:
+                hop.due = self.last_mail_trip + minimum
+                return
+            if self._scan_due(now):
+                why = 'ALE is scheduled'
+            elif not network and self.home.dial_hz in self._calling_dials() | {c.calling_hz for c in hop.channels}:
+                why = 'choose a home dial off the calling frequencies'
+            else:
+                why = self.announcer.prepare(self.home, self.on, self.advert_names, listening=listen_only)
         if why is not None:
             if why != advert.waiting:
                 self.say(f'advertising trip waits: {why}')
-            advert.waiting, hop.due = why, now + TRIP_RETRY_S
+            advert.waiting = why
+            if not listen_only:
+                hop.due = now + TRIP_RETRY_S
             return
         visited = self._visited(self._advert_modes(advert.modes))
-        stops = [c for c in self._candidates() if c.protocol in visited]
+        if network:
+            stops = hop.channels
+            advert.listening = listen_only
+        elif self.advert_mail:
+            stops = [c for c in hop.channels if c.band not in self.failed_bands and self._permitted_modes(c)]
+        else:
+            stops = [c for c in self._candidates() if c.protocol in visited]
         if not stops:
             hop.paused = 'no stop is left; /advertise names the bands again'
             self.say(hop.paused)
             return
+        if self.advert_mail and not listen_only:
+            self.last_mail_trip = now
         advert.waiting, advert.started, advert.report, advert.stops = None, now, [], list(stops)
         advert.busy = advert.reached = False
-        hop.due = now + hop.minutes * 60
+        if not listen_only:
+            hop.due = now + (network.interval * hop.minutes / 30 if network else hop.minutes * 60)
         self.say(f'advertising trip: {", ".join(c.id for c in stops)}, then home')
         self._next_stop(now)
 
+    def _permitted_modes(self, stop):
+        modes = self._advert_modes(self.hop.advert.modes)
+        if self.advert_mail:
+            network = self.announcer.network
+            if not network or network.dials:
+                return modes
+
+            def fits(channel, mode):
+                return mail_carriers.fits(self.station.cfg, channel, mode,
+                                          identity=self.station.arbiter.identity, call=self.listener.mycall)
+
+            calling = vara_channel(stop.band) if stop.calling_hz == SEPARATE_HZ.get(stop.band) else None
+            return [mode for mode in modes if fits(stop, mode) and not (calling and fits(calling, mode))]
+        return modes
+
     def _trip_tick(self, now):
         hop, advert = self.hop, self.hop.advert
+        network = self.announcer.network if self.advert_mail else None
+        time_up = network and (now >= hop.due or advert.listening and not network.away(now, self.announcer.scans))
+        if self._mail_busy():
+            advert.clear_since = None
+            return
+        if (time_up or self._scan_due(now) or self.advert_mail and not self.announcer.current(self.home, self.on)) and (
+                advert.stage in ('announce', 'beacon', 'broadcast', 'dwell') and not self._caller()):
+            if self._busy(pending=True) or any(s.broadcast.active for s in self._trip_sessions(advert)):
+                return
+            for session in self._trip_sessions(advert):
+                session.broadcast.polite = False
+                session.end_broadcast_hold('the return home')
+            hop.pending.clear()
+            if not time_up:
+                advert.report.append('returning for ALE' if self._scan_due(now) else 'mail answering changed')
+            self._trip_over(now, home=True)
+            return
         if hop.held:
             if self._busy(pending=True):
                 return
@@ -1887,8 +2080,11 @@ class Roam:
             self._answering(now)
             return
         if self.typing():
+            advert.clear_since = None
             return
-        if advert.stage == 'beacon':
+        if advert.stage == 'announce':
+            self._trip_announce(now)
+        elif advert.stage == 'beacon':
             self._trip_beacons(now)
         elif advert.stage == 'broadcast':
             self._trip_broadcasts(now)
@@ -1913,7 +2109,7 @@ class Roam:
         return now - ended < READ_WAIT_S and len(self.heard) == rows
 
     def _trip_sessions(self, advert):
-        return [self.stacks[mode].session for mode in self._advert_modes(advert.modes)]
+        return [self.stacks[m].session for m in self._advert_modes(advert.modes) if m in self.stacks]
 
     def _beacon_time(self, mode):
         session = self.stacks[mode].session
@@ -1932,7 +2128,12 @@ class Roam:
             except (ValueError, HostError, OSError, RigError) as error:
                 advert.report.append(f'{stop.id}: not reached ({error})')
                 continue
-            modes = self._advert_modes(advert.modes)
+            modes = [] if advert.listening else self._permitted_modes(stop)
+            if self.advert_mail:
+                advert.stop, advert.stage, advert.until = stop, 'announce', now + CLEAR_WAIT_S
+                advert.sending, advert.broadcast = modes, []
+                advert.transmission = advert.clear_since = None
+                return
             modes.sort(key=lambda mode: mode != stop.protocol)
             advert.stop, advert.stage, advert.until = stop, 'beacon', now + CLEAR_WAIT_S
             advert.before = {mode: self._beacon_time(mode) for mode in modes}
@@ -1942,6 +2143,107 @@ class Roam:
             self._arrival = True
             return
         self._trip_over(now, home=True)
+
+    def _trip_announce(self, now):
+        from ..station.arbiter import BurstInvalidated, Refused
+        from .vchat import BEACON_CLEAR_S
+
+        advert = self.hop.advert
+        stop, listener = advert.stop, self.listener
+        if self._busy(pending=True) or (self.prober and self.prober.pending()):
+            advert.clear_since = None
+            return
+        if not advert.sending:
+            advert.report.append(f'{stop.id}: mail {", ".join(advert.broadcast) or "not sent"}')
+            dwell = advert.dwell if advert.broadcast else 0
+            if network := self.announcer.network:
+                stops = len(advert.stops) + 1
+                if network.away(now, self.announcer.scans):
+                    dwell = network.remaining(now, self.announcer.scans) / stops
+                dwell = min(dwell, (self.hop.due - now) / stops)
+            advert.stage, advert.until = 'dwell', now + dwell
+            return
+        mode = advert.sending[0]
+        key = (stop.calling_hz, mode)
+        minimum = self.station.cfg.beacon.min_interval_min * 60
+
+        def finish(reason=None):
+            if reason:
+                self.say(f'{mode} mail announcement skipped on {stop.id}: {reason}')
+            else:
+                advert.broadcast.append(mode)
+                advert.reached = True
+            advert.sending.pop(0)
+            advert.transmission = advert.clear_since = None
+            advert.until = self.clock() + CLEAR_WAIT_S
+
+        if advert.transmission is None:
+            last = self._beacon_time(mode) if mode in self.stacks else None
+            if (last is not None and last < advert.started and now < last + minimum
+                    or now < self.mail_sent.get(key, float('-inf')) + minimum):
+                return finish('sent recently')
+            advert.transmission = CARRIERS[mode].prepare(listener, stop, self.announcer.notice)
+            advert.frame, advert.due = 0, None
+        tx = advert.transmission
+        if not tx or not mail_carriers.in_filter(listener, tx.form):
+            return finish('no form fits the channel, filter and key limit')
+        if not advert.frame and now >= advert.until:
+            advert.busy = True
+            return finish('channel stayed busy')
+        if advert.frame and advert.due - now > .65:
+            return
+        if listener.occupied(tx.form) is not None:
+            advert.clear_since = advert.due = None
+            if advert.frame:
+                finish('busy between frames')
+            return
+        if advert.clear_since is None:
+            advert.clear_since = now
+        if not advert.frame and now - advert.clear_since < BEACON_CLEAR_S:
+            return
+        if tx.slot_s:
+            if advert.due is None:
+                advert.due = ((now + .3 - tx.start_s) // tx.slot_s + 1) * tx.slot_s + tx.start_s
+            if advert.due - now > .65:
+                return
+            if advert.due - now < .2:
+                return finish('missed the next slot')
+        end = (advert.due or now) + tx.duration - advert.frame * tx.slot_s
+        if self.announcer.network and end > self.hop.due:
+            return finish('not enough time before the next trip')
+        if any(m % 60 in self.announcer.scans for m in range(int(now // 60), int(end // 60) + 1)):
+            return finish('ALE is due')
+
+        def admit():
+            if (self.hop.advert is not advert or advert.stage != 'announce' or not self.advert_mail
+                    or self._caller() or self._mail_busy() or self._scan_due(self.clock())
+                    or quiet.on() or self._quitting or (self.prober and self.prober.pending())
+                    or not mail_carriers.in_filter(listener, tx.form)
+                    or not self.announcer.current(self.home, self.on) or self.typing()
+                    or listener.dial_hz != stop.calling_hz or listener.channel != stop
+                    or any(getattr(s.session, 'transmit_refusal', None) or getattr(s.session, '_band_fault', False)
+                           for s in self.stacks.values())
+                    or not mail_carriers.allowed(self.station.cfg, stop, tx.form)):
+                raise Refused('station or channel changed')
+
+        try:
+            admit()
+            if not mail_carriers.send(listener, stop, tx, advert.frame, advert.due, admit, self.clock):
+                if advert.frame:
+                    finish('channel changed between frames')
+                advert.clear_since = advert.due = None
+                return
+        except (Refused, BurstInvalidated, RigError, OSError) as error:
+            return finish(str(error))
+        self.mail_sent[key] = self.clock()
+        if mode in self.stacks and (hopping := getattr(self.stacks[mode].session, 'hopping', None)):
+            hopping.last_tx[stop.band] = self.mail_sent[key]
+        advert.frame += 1
+        if advert.frame == len(tx.frames):
+            self.say(f'{stop.id}: {mode} mail announcement sent ({tx.seconds:.1f} s)')
+            finish()
+        else:
+            advert.due += tx.slot_s
 
     def _trip_beacons(self, now):
         """One mode's beacon at a time, each once the channel is clear; a stop that stays busy is skipped."""
@@ -1972,13 +2274,16 @@ class Roam:
             advert.report.append(f'{advert.stop.id}: no beacon went out, skipped')
             advert.stage, advert.until = 'dwell', now
             return
-        advert.sending, advert.stage, advert.reached = sent, 'broadcast', True
+        advert.sending = [mode for mode in sent if CARRIED[mode].broadcasts]
+        advert.stage, advert.reached = 'broadcast', True
         self._trip_broadcasts(now)
 
     def advert_texts(self):
         """The trip broadcast's forms, longest first; each mode sends the first its frame carries."""
         sessions = [stack.session for stack in self.stacks.values()]
         core = next((s.bbs.core for s in sessions if getattr(getattr(s, 'bbs', None), 'core', None) is not None), None)
+        if core is not None and not getattr(core, 'available', True):
+            return []
         title = core.config.title if core is not None else 'BBS'
         games = ' '.join(name for _, name in core._available()) if core is not None else ''
         where = f'{self.home.dial_hz / 1000:.1f} USB'
@@ -2068,7 +2373,7 @@ class Roam:
         hop, advert = self.hop, self.hop.advert
         advert.last, advert.ended = '; '.join(advert.report) or 'nothing visited', now
         # The next trip is due N minutes after this one left, and never straight after it.
-        if advert.started + hop.minutes * 60 <= now:
+        if not (self.advert_mail and self.announcer.network) and advert.started + hop.minutes * 60 <= now:
             hop.due = now + hop.minutes * 60
         if advert.busy and not advert.reached:
             hop.due = min(hop.due, now + BUSY_TRIP_S)
@@ -2107,6 +2412,9 @@ class Roam:
         now = self.clock()
         for entry in self.heard[self._booked:]:
             obs = entry.observation
+            if (self.announcer and self.announcer.network and obs and entry.live
+                    and obs.frame_kind in ('beacon', 'rup-beacon')):
+                self.announcer.network.beacon(obs.dial_hz)
             if obs is not None and obs.actionable and (channel := self._heard_on(entry)) is not None:
                 self.hop.evidence.append(hop_score.Evidence(now, channel.id, 'heard', entry.call))
         self._booked = len(self.heard)
@@ -2118,9 +2426,10 @@ class Roam:
     def _leave(self, protocol):
         """`protocol` leaves the listener and the session; what it had is kept for its return."""
         stack = self.stacks.pop(protocol)
+        self._mail_modes()
         session = stack.session
         self.kept[protocol] = dict(beacon=session.beacon, beacon_last=getattr(session, '_beacon_last', None),
-                                   store=session.parking.store, hop=self.hop.protocol == protocol == 'ardop')
+                                   store=session.parking.store, hop=self.hop.protocol == protocol and CARRIED[protocol].shared_beacon)
         self.listener.drop(protocol)
         if self.kept[protocol]['hop']:
             self.hop.protocol = None
@@ -2180,7 +2489,7 @@ class Roam:
     def _nothing_running(self):
         if self.restarts:
             return f'no protocol is running; {", ".join(self.restarts)} restarts on its own'
-        return f'no protocol is running; /monitor {next(iter(self.kept), "vara")} on starts one'
+        return f'no protocol is running; /mode {next(iter(self.kept), "vara")} on starts one'
 
     def _failed(self, protocol, why):
         """Count a failure of `protocol` and schedule its restart, unless it has failed too often."""
@@ -2189,7 +2498,7 @@ class Roam:
         history[:] = [at for at in history if now - at < RESTART_WINDOW_S] + [now]
         if len(history) >= RESTART_LIMIT:
             self.say(f'{protocol} stopped: {why}; {len(history)} failures in {RESTART_WINDOW_S // 60} min, '
-                     f'so it is not restarted again; /monitor {protocol} on tries once more; {self._carrying()}')
+                     f'so it is not restarted again; /mode {protocol} on tries once more; {self._carrying()}')
             return
         delay = RESTART_BACKOFF_S[min(len(history), len(RESTART_BACKOFF_S)) - 1]
         self.restarts[protocol] = Restart(now + delay)
@@ -2240,13 +2549,14 @@ class Roam:
             session.parking.store.close()
             session.parking.store = store
         self.stacks[protocol] = stack
+        self._mail_modes()
         order = list(dict.fromkeys(PROTOCOLS.values()))
         self.stacks = dict(sorted(self.stacks.items(), key=lambda item: order.index(item[0])))
         self._arrive(stack, self.channel)
         if self.active is None:
             self.active = self.stacks.get(self.channel.protocol) or stack
         if kept.get('hop') and self.hop.channels and self.hop.protocol is None:
-            self.hop.protocol = 'ardop'
+            self.hop.protocol = protocol
         self.joined(stack)
         self.say(f'{protocol} {"started" if first else "restarted"} on {self.channel.id}; receiving {", ".join(self.stacks)}')
         if kept.get('beacon'):

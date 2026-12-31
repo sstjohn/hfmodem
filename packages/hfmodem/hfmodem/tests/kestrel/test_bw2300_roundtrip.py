@@ -61,3 +61,17 @@ if __name__ == "__main__":
         print(f"level {lv:2d} {rx.RECORDS[lv].name:10s} "
               f"payload={rx.payload_bytes(lv):4d}B crc_ok={fr.crc_ok} "
               f"byte_exact={fr.payload == pl}")
+
+
+@pytest.mark.parametrize("level", rx.LEVELS)
+def test_every_onset_reads_as_its_own_transform_does(level):
+    r = rx.RECORDS[level]
+    rng = np.random.default_rng(level)
+    audio = tx.synth_burst(_payload(level, seed=level), level)
+    audio = np.r_[audio, np.zeros(r.dw50)] + rng.normal(0, 0.1, len(audio) + r.dw50)
+    onsets = 0
+    for onset, mag in rx._onset_mags(audio, level):
+        direct = rx._band_mag(audio[onset:], level, (len(audio) - onset) // r.dw50)
+        np.testing.assert_allclose(mag, direct, rtol=1e-9, atol=1e-9 * direct.max())
+        onsets += 1
+    assert onsets == r.dw50 // rx._ONSET_STEP

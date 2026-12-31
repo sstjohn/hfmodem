@@ -5,7 +5,7 @@ from ..core import quiet
 from . import chat_state
 
 #: Commands that only read, retune or set something here, whatever follows them.
-LOCAL = frozenset(('/status', '/help', '/heard', '/slots', '/follow', '/channel', '/band', '/home', '/mode', '/clear',
+LOCAL = frozenset(('/status', '/help', '/heard', '/gateways', '/slots', '/follow', '/channel', '/band', '/home', '/mode', '/clear',
                    '/verbose', '/monitor', '/pskreporter', '/power', '/report', '/back', '/stop', '/restart', '/quit',
                    '/chess'))
 #: The rest that do, by what follows: an empty tuple is the command alone.

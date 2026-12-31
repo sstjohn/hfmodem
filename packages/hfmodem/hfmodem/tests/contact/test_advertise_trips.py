@@ -127,6 +127,18 @@ def test_home_is_off_the_calling_frequencies_and_advertising_needs_one(listener)
     assert listener.warnings[-1] == 'home 14112.000 kHz USB (20 m)'
 
 
+def test_sabir_advertises_on_both_calling_channels(listener):
+    air = Air(listener)
+    roam = Roam(listener, [Stack(mode, Trip(mode, air)) for mode in ('vara', 'pactor', 'sabir')],
+                builtin('vchat20'), say=listener.warnings.append, clock=lambda: air.now[0])
+    roam.command(f'/home {HOME}')
+    roam.command('/advertise 40 every 30')
+    run(roam, air, 3600, until=lambda: home(roam))
+    assert [(at, what) for at, mode, what in air.sent if mode == 'sabir'] == [
+        (stop, what) for stop in ('vchat40', 'pchat40')
+        for what in ('beacon', 'W9SSJ BBS on 14112.0 USB · VARA PACTOR SABIR')]
+
+
 def test_a_trip_visits_each_calling_frequency_beacons_and_broadcasts_per_mode_and_returns_home(trip):
     roam, air = trip
     roam.command('/advertise 40 20 every 30 dwell 60')

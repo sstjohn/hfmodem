@@ -31,6 +31,7 @@ class Heard:
     text: str | None        # what the text channel said: usually a call sign
     features: np.ndarray    # vocoder features, 100 rows a second
     spectrum: np.ndarray    # log10 mel power, 100 rows a second, as a speech recognizer takes it
+    grid: str | None = None
 
 
 class Receiver:
@@ -42,22 +43,22 @@ class Receiver:
         self._code = code
         self._layers = sum(name.startswith('rx.rnn.') and name.endswith('.weight_ih_l0') for name in self._weights)
 
-    def hear(self, samples) -> list[Heard]:
+    def hear(self, samples, *, read_text=True) -> list[Heard]:
         """Every over in a complex recording, 8000 samples a second, tuned within 90 Hz."""
-        return [heard for over in overs(samples) if (heard := self._read(over))]
+        return [heard for over in overs(samples) if (heard := self._read(over, read_text))]
 
     def text_bits(self, samples) -> list[np.ndarray]:
         """The text channel's soft bits in each over, one to a frame, positive for zero."""
         return [read[0][:, _FEATURES_END] for over in overs(samples) if (read := self._outputs(over))]
 
-    def _read(self, over: Over) -> Heard | None:
+    def _read(self, over: Over, read_text: bool) -> Heard | None:
         read = self._outputs(over)
         if read is None:
             return None
         out, shift = read
         return Heard(over.starts[0] / RATE, (over.starts[-1] + 160) / RATE,
                      float(np.median(over.offset)) + shift * SPACING, over.ended,
-                     over.snr_db, text.decode(out[:, _FEATURES_END], self._code),
+                     over.snr_db, text.decode(out[:, _FEATURES_END], self._code) if read_text else None,
                      out[:, :_FEATURES_END].reshape(-1, FEATURES), out[:, _FEATURES_END + 1:].reshape(-1, MELS))
 
     def _outputs(self, over: Over) -> tuple[np.ndarray, int] | None:

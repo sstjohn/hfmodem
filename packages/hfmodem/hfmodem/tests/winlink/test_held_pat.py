@@ -46,7 +46,7 @@ class Holder:
                 try:
                     listener.hosts[mode] = replace(listener.hosts[mode], write=pipe.sendall)
                     listener.events[mode] += (
-                        [('line', f'CONNECTED {caller} W9SSJ-10 500')] if mode in VARA_HOSTS else
+                        [('line', f'CONNECTED {caller} W9SSJ-10 500')] if mode in VARA_HOSTS or mode == 'sabir' else
                         [('line', 'TARGET W9SSJ-10'), ('line', f'CONNECTED {caller} 500')] if mode == 'ardop' else
                         [('line', f'(4) CONNECTED to {caller} via W9SSJ-10')])
                     listener.poll()
@@ -108,8 +108,11 @@ def test_pat_dropped_mid_message_leaves_it_on_the_next_call(post):
     holder.called_by(sender, 'vara', cut=1500)
     assert holder.states() == []
     assert (sender.mailbox / 'out' / f'{message.mid}.b2f').exists()
-    assert list((holder.root / 'mail').glob('*.partial.lzh'))
+    partial = holder.held.room.partial(sender.call, message.mid)
+    assert 0 < len(partial) < 1500
     holder.called_by(sender, 'vara')
     assert holder.states() == ['held']
+    assert not holder.held.room.partial(sender.call, message.mid)
+    assert holder.held.room.held_rows()[0]['raw'].startswith(partial)
     holder.called_by(addressee, 'ardop')
     content_equal(Message.parse((addressee.mailbox / 'in' / f'{message.mid}.b2f').read_bytes()), message)

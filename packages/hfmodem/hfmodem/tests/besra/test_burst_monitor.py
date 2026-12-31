@@ -43,6 +43,13 @@ def test_a_link_heard_from_its_call_on():
     assert told[-1].detail == 'heard 24 B from W9SSJ, 18 B from K7ABC'
 
 
+def test_an_answer_is_named_by_the_form_it_was_keyed_in(install):  # noqa: F811
+    audio = overheard(OFF, bandwidth=500, lose=(0,))
+    heard = []
+    feed(BurstMonitor(on_heard=heard.append), audio)
+    assert [(h.kind, h.format) for h in heard][:2] == [('offer', 21), ('accept', 23)]
+
+
 class Listener:
     def __init__(self):
         self.heard = []

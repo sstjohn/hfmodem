@@ -22,7 +22,7 @@ from . import forms
 #: How many of the newest records of each kind are read for one listing.
 RECENT = 80
 MODES = {'pactor': 'PACTOR', 'vara': 'VARA', 'ardop': 'ARDOP', 'mercury': 'Mercury', 'data2g': 'Data2G',
-         'aether': 'Aether HF', 'ion': 'Ion HF', 'js8': 'JS8', 'rtty': 'RTTY', 'sitor': 'SITOR-A',
+         'aether': 'Aether HF', 'ion': 'Ion HF', 'ohf2800': 'OHF 2800', 'modem73': 'MODEM73', 'js8': 'JS8', 'rtty': 'RTTY', 'sitor': 'SITOR-A',
          'sabir': 'Sabir', 'rpr': 'Robust Packet', 'packet': 'HF packet', 'ale': 'ALE', 'voice': 'Voice', 'cw': 'CW'}
 #: Lanes that hold a distant receiver's audio rather than this station's.
 DISTANT = 'witness'

@@ -38,7 +38,7 @@ class Match:
     game: str = ''
     #: Our own call sign in it.
     mycall: str = ''
-    #: What the other program calls this game, as it was sent.
+    #: The game number sent by the station.
     number: str | None = None
     status: str = 'playing'
     #: 'us' or 'them'; '' when the invitation was not heard.
@@ -179,7 +179,7 @@ class Store:
         self._keep_invitations(invitations)
         return match
 
-    # -- what the other program calls each game ---------------------------------
+    # -- game numbers by station ---------------------------------
 
     def _numbers(self):
         try:

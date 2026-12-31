@@ -73,8 +73,9 @@ class Bench:
 
 
 def heard(text, *, slot=1.8e9, **changes):
-    message = unpack(pack(text))
-    return replace(Heard('ohfd30', slot, message.text, 0, message.call, '', message.grid, -21.34, 2581.2, None,
+    bits = pack(text) if isinstance(text, str) else text
+    message = unpack(bits, display=True)
+    return replace(Heard('ohfd30', slot, message.text, bits, message.call, message.to, message.grid, -21.34, 2581.2, None,
                          power_dbm=message.power_dbm, dial_hz=14085000), **changes)
 
 
@@ -160,15 +161,21 @@ def test_a_heartbeat_the_site_put_off_is_sent_when_it_allows(site):
 @pytest.mark.parametrize('text, sent', [
     ('K1ABC-7 FN42AB 23dBm caps=QRP,SOTA tag=HELLO',
      dict(tx_ssid=7, schema_id=0, tx_pwr_dbm=23, telemetry=dict(caps=5, tag='HELLO'))),
-    ('K1ABC-11 FN42AB 10dBm balloon alt=12360 temp=-52 volts=4.2 fix=1',
-     dict(tx_ssid=11, schema_id=1, telemetry=dict(altitude_m=12360, temp_c=-52, voltage_v=4.2, gps_live=True))),
+    ('K1ABC-11 FN42AB 10dBm balloon alt=12360 temp=-52 volts=4.2 gps=0 sub=0',
+     dict(tx_ssid=11, schema_id=1, telemetry=dict(altitude_m=12360, temp_c=-52, voltage_v=4.2,
+                                               gps_even_sec=0, grid8_suffix=0, gps_live=True, gps_stale=False))),
+    ('K1ABC balloon gps=stale', dict(schema_id=1, telemetry=dict(gps_live=False, gps_stale=True))),
+    ('K1ABC balloon', dict(schema_id=1, telemetry=dict(gps_live=False, gps_stale=False))),
     ('K1ABC weather volts=12.6 temp=19 hpa=1016 humidity=44 wind=6 alarm=3',
      dict(schema_id=2, telemetry=dict(voltage_v=12.6, temp_c=19, pressure_hpa=1016, humidity_pct=44, wind_kt=6,
                                       alarm_flags=3))),
     ('K1ABC telemetry a=1 c=255 bits=9', dict(schema_id=3, telemetry=dict(channels=[1, 0, 255, 0], digital_bits=9))),
     ('K1ABC FN42AB category=1 text=US3186', dict(schema_id=4, telemetry=dict(category=1, text='US3186'))),
-    ('VP2E/W1AB FN42AB', dict(tx_call='VP2E/W1AB', schema_id=5)),
-    ('K1ABC raw bits=123456789A', dict(schema_id=7, telemetry=dict(bits38='123456789A')))])
+    ('K1ABC position lat=0 lon=127 speed=0 course=0 status=8',
+     dict(schema_id=6, telemetry=dict(lat_sub7=0, lon_sub7=127, speed_kt=0, course_deg=0, check_in_status=8))),
+    ('VP2E/W1AB-7 FN42AB caps=QRP aux=2047', dict(tx_call='VP2E/W1AB', tx_ssid=7, schema_id=7,
+                                                telemetry=dict(sub_id=2, call_suffix='B', caps=1, aux11=2047))),
+    ('K1ABC raw bits=123456789', dict(schema_id=7, telemetry=dict(sub_id=7, bits35='123456789')))])
 def test_each_kind_of_message_goes_in_the_sites_own_fields(site, text, sent):
     bench = Bench()
     assert bench.hears(text)
@@ -178,6 +185,26 @@ def test_each_kind_of_message_goes_in_the_sites_own_fields(site, text, sent):
     assert body | dict(rx_call='W9SSJ', rx_grid='EN61', tier='OHFD30', freq_hz=14087581, snr_db=-21.3) == body
     assert abs(body['ts_utc'] - (1.8e9 + bench.now)) <= 1
     assert ('tx_grid' in body) == ('FN42' in text) and None not in body.values()
+
+
+@pytest.mark.parametrize('info, schema, fields', [
+    ('a5229263ac0057a2654358dc000c72', 5, dict(freq_idx=12728, freq_hz=14062300, mode=0, activity_ref=3186)),
+    ('8d4fc4232a0057a26343c3a8d4f9a4', 7, dict(sub_id=0, target_call='NT7S', reason=4)),
+    ('dd3fe209640457a26525c92a63ef48', 7, dict(sub_id=1, severity=2, needs_mask=5, headcount_bucket=4,
+                                             battery_v=12, net_freq_idx=32233, net_freq_hz=146520000, net_mode=0))])
+def test_reports_use_the_received_bits_and_the_frequency_heard(info, schema, fields):
+    bits = int(info, 16)
+    h = heard(bits)
+    spot = ohfd_spot(h)
+    assert (spot.call, spot.schema, spot.telemetry, spot.hz) == (unpack(bits).call, schema, fields, 14087581)
+
+
+def test_invalid_readings_are_left_out_of_reports():
+    bits = pack('K1ABC') | 5 << 38 | 32322 << 23 | 13 << 19 | 0x7F007
+    assert ohfd_spot(heard(bits)).telemetry == {}
+    bits = pack('K1ABC position course=0') | 30 << 19 | 15
+    assert ohfd_spot(heard(bits)).telemetry == dict(lat_sub7=0, lon_sub7=0)
+    assert ohfd_spot(heard('K1ABC text=?')).telemetry == dict(text='?', category=0)
 
 
 def test_our_own_transmissions_are_never_reported(site):

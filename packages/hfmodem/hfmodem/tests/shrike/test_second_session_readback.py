@@ -24,7 +24,7 @@ def test_a_second_session_writes_beside_the_first(tmp_path):
                                                 pactor1_only=False, output_dir=tmp_path)
                      for rig in rigs)
     assert [r["status"] for r in (first, second)] == ["mode_width_verified_only"] * 2
-    assert [rig.calls for rig in rigs] == [[("set", "PKTUSB", 3000), ("read",)]] * 2
+    assert [rig.calls for rig in rigs] == [[("read",), ("set", "PKTUSB", 3000), ("read",)]] * 2
     records = {json.loads(p.read_text())["utc"]
                for p in tmp_path.glob("radio-readback*.json")}
     assert records == {first["utc"], second["utc"]}

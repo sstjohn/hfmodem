@@ -13,10 +13,6 @@ from hfmodem.core.rig import RigError
 
 from . import power
 
-#: Changing band brings back what the radio last had there, about this long after it answers.
-SETTLE_S = 1.0
-
-
 @dataclass(frozen=True)
 class Found:
     """What the radio read. None is what it did not say."""
@@ -111,13 +107,16 @@ def put_back(rig, cfg, found: Found, *, cut: Event | None = None, say=print) -> 
             with rig.operations.lease(), rig.hold(rig.cat.clock() + 48000) as held:
                 if not held:
                     raise RigError("the CAT is busy")
-                if want.dial_hz is not None:
+                if want.dial_hz is not None and now.dial_hz != want.dial_hz:
                     rig.tune(centre_hz(want.dial_hz))
-                    cut.wait(SETTLE_S)
                     go_on()
-                if want.mode is not None and rig.cat.set_mode(want.mode, want.width_hz) is False:
-                    raise RigError(f"the radio refused {want.mode}")
-                if want.power_w is not None:
+                    now = read(rig, cfg)
+                if want.mode is not None and (now.mode != want.mode or
+                        want.width_hz and now.width_hz != want.width_hz):
+                    if rig.cat.set_mode(want.mode, want.width_hz) is False:
+                        raise RigError(f"the radio refused {want.mode}")
+                    now = read(rig, cfg)
+                if want.power_w is not None and (now.power_w is None or not power.near(now.power_w, want.power_w)):
                     rig.cat.set_power(want.power_w)
         now = read(rig, cfg)
         if want.matches(now):

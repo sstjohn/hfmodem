@@ -19,6 +19,7 @@ STORED, DEFLATE = 0, 1
 COMPRESSIONS = (STORED, DEFLATE)
 ROUTINE, PRIORITY, EMERGENCY = range(3)
 TRIMMED, HELD = 1, 2
+EMAIL = 0x48464D  # RP-0 §4.1 experimental message key
 
 
 def _map(**keys):
@@ -86,6 +87,10 @@ class Message:
             fields[9] = priority
         if reply_to:
             fields[10] = reply_to
+        return cls.from_fields(fields)
+
+    @classmethod
+    def from_fields(cls, fields):
         canonical = cbor.encode(fields)
         if len(canonical) > INFLATE_LIMIT:
             raise ValueError(f'A RadioPost message holds {INFLATE_LIMIT >> 20} MiB at most, attachments and all; '
@@ -110,6 +115,21 @@ class Message:
     @property
     def recipients(self):
         return [*self.to, *(self.cc or ())]
+
+    def with_email(self, addresses):
+        targets = sorted(set(map(lowercase, addresses)))
+        if not targets:
+            return self
+        if any(not self.addressed_to(a) for a in targets):
+            raise ValueError('E-mail must be addressed to a named recipient.')
+        return Message.from_fields(self.fields | {EMAIL: targets})
+
+    @property
+    def email_targets(self):
+        values = self.fields.get(EMAIL, [])
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            raise malformed('Invalid e-mail recipients.')
+        return set(map(lowercase, values)) & set(map(lowercase, self.recipients))
 
     def addressed_to(self, address):
         return any(same_address(address, recipient) for recipient in self.recipients)

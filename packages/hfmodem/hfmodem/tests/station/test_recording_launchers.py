@@ -406,6 +406,7 @@ beacon_grid() { GRID_ARGS=(); GRID_FALLBACK=(); }
 claim_rig() { :; }
 claim_run() { "$@"; }
 claim_start() { "$@"; CLAIM_PID=0; }
+radio_serving() { [[ $# == 3 && $1 == "$CLAIM_PID" && $2 == "$ardop_port" && $3 == "$((ardop_port + 1))" ]]; }
 claim_processes() { :; }
 claim_pending() { :; }
 claim_wait() { :; }

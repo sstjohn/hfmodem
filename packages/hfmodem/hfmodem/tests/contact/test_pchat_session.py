@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The PACTOR chat Session over the PTC emulator and a simulated PACTOR chat peer."""
+"""The CHAT session over the PTC emulator and a simulated CHAT station."""
 import base64
 from collections import deque
 from dataclasses import replace
 import re
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from hfhost.ptc import PtcClient, PtcError
+from hfmodem.mailroom.chat import ChatRows
 from hfmodem.contact import vchat
 from hfmodem.contact.chat_channels import Channel, ChannelSwitch, vara_channel
 from hfmodem.contact.pchat import PtcLink, chat
@@ -30,12 +32,12 @@ OE8RGL_CQ = sc.envelope(2, 'OE8RGL')
 CHANNEL = Channel('pactor40', 'pactor', 40, DIAL, DIAL, 'pchat')
 #: An agreed working dial with no calling frequency.
 WORKING = Channel('work40', 'pactor', 40, 7_105_000, None, 'pchat')
-#: The VARA chat opening line, then its profile tags.
+#: The CHAT opening line, then its profile tags.
 OPENING = PROFILE.frame('de N0CALL') + PROFILE.frame('<LOC:EN52WX>')
 
 
 def test_pactor_byte_counter_remains_separate_from_vara_character_counter():
-    # Non-ASCII PACTOR chat is unobserved; this pins the existing parser contract.
+    # Non-ASCII CHAT over PACTOR is unobserved; this pins the existing parser contract.
     raw = PROFILE.frame('café')
     assert raw == b'7 caf\xc3\xa9~#'
     assert PROFILE.parser().feed(raw) == ['café'.encode()]
@@ -63,7 +65,7 @@ class Station:
         self.link.open(idle=True)
         self.said, self.retunes = [], []
         self.session = chat(self.link, channel, say=self.said.append,
-                            mailbox=vchat.Mailbox(tmp_path), profile=profile or ({'LOC': loc} if loc else None),
+                            mailbox=ChatRows(tmp_path), profile=profile or ({'LOC': loc} if loc else None),
                             sleep=self.advance, wait_seconds=30,
                             retune=self.retunes.append if follow else None, transmissions=transmissions)
         self.session.monitor()
@@ -335,7 +337,7 @@ def test_answering_a_heard_cq_calls_on_the_calling_dial_and_chats_both_ways(tmp_
     s.until(lambda: s.received == OPENING)
     s.peer.send(vchat.frame_message('de OE8RGL <R+03>~#') + vchat.frame_message('Hello from Austria~#'))
     s.until(lambda: s.lines('        Hello') or s.lines('OE8RGL: Hello'))
-    assert s.lines('OE8RGL: ') == ['OE8RGL: chat client', 'OE8RGL: de OE8RGL <R+03>',
+    assert s.lines('OE8RGL: ') == ['OE8RGL: CHAT station', 'OE8RGL: de OE8RGL <R+03>',
                                      'OE8RGL: Hello from Austria']
     s.do('Hello Rudi, 73')
     s.until(lambda: s.received.endswith(PROFILE.frame('Hello Rudi, 73')))
@@ -365,7 +367,7 @@ CHANNEL20 = Channel('pactor20', 'pactor', 20, 14_120_000, 14_120_000, 'pchat')
 
 
 def slot_warning(slot, khz):
-    return f'warning: slot {slot} = {khz} kHz by the VARA chat convention (unverified for PACTOR chat)'
+    return f'warning: slot {slot} = {khz} kHz by the CHAT slot plan (unverified for PACTOR)'
 
 
 def test_a_slotted_cq_is_answered_on_the_vchat_slot_convention_as_the_bare_call(tmp_path):
@@ -425,7 +427,7 @@ def test_received_records_are_read_leniently(tmp_path):
     s.peer.send(b'4 <TL>~#\r\n' + vchat.frame_message('no terminator') + b'~#'
                 + vchat.frame_message('<XYZ:new> unknown tag~#'))
     s.until(lambda: len(s.lines('OE8RGL: ')) == 4)
-    assert s.lines('OE8RGL: ') == ['OE8RGL: chat client', 'OE8RGL: <TL>', 'OE8RGL: no terminator',
+    assert s.lines('OE8RGL: ') == ['OE8RGL: CHAT station', 'OE8RGL: <TL>', 'OE8RGL: no terminator',
                                      'OE8RGL: <XYZ:new> unknown tag']
 
 
@@ -756,7 +758,7 @@ def test_the_ptc_keys_pactor_on_a_vara_default_channel(tmp_path):
 
 
 def refusing(s, reason='refused: identification due'):
-    def refuse(data, baud, copies):
+    def refuse(data, baud, copies, *, robust=True):
         raise ConnectionError(reason)
     s.peer.send_unproto = refuse
     return s
@@ -1035,7 +1037,7 @@ def test_a_link_left_on_the_calling_dial_is_warned_then_closed_at_four_minutes(t
     s.session.tick()
     assert not s.lines('4 min on the calling frequency') and s.session.client.connected
     s.now = start + 240
-    s.until(lambda: s.lines('4 min on the calling frequency; closing the link as PACTOR chat does'))
+    s.until(lambda: s.lines('4 min on the calling frequency; closing the CHAT link'))
     s.until(lambda: s.link.peer is None and s.session.steps is None)
     assert s.received.endswith(PROFILE.frame('73<DISC>'))
 
@@ -1270,6 +1272,7 @@ class EntryCall(Station):
         super().__init__(tmp_path, follow=True)
         self.calls, self.clear = [], False
         self.link.station = self
+        self.untaken_p3, self.granted_p2 = SimpleNamespace(holds=lambda call: False), None
         self.link.redial = lambda place: self.clear and place()
         self.session.host_bridge.sleep = lambda seconds: None
         self.peer = self.host.peer = Announcing()

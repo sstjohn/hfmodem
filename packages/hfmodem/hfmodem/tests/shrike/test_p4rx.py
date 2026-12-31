@@ -193,3 +193,23 @@ def test_integral_float_spreading_factor():
     result = p4rx.recover_robust(np.zeros(1000), reference_start=0, spread_factor=8.0,
                                data_symbols=2, timing_offsets=(0,))
     assert result.chips.shape == (3, 8)
+
+
+def test_sf8_grid_keeps_every_timing_candidate_until_the_tail():
+    rng = np.random.default_rng(193)
+    z = rng.standard_normal(95832) + 1j*rng.standard_normal(95832)
+    cfo = 1.98
+    starts = 8000 + np.arange(-96, 97)
+    head = z[:86400].copy()
+    join = 83520
+    head[join:] = 0
+    grid = p4rx.sf8_grid(head, cfo, starts, 580)
+    options = dict(reference_start=8000, spread_factor=8, data_symbols=680,
+                   timing_offsets=range(-96, 97), cfo_hz=(cfo,))
+    full = p4rx.recover_robust(z, **options)
+    split = p4rx.recover_robust(z, **options, sf8_prefix=(grid, join))
+    assert split.reference_start == full.reference_start
+    np.testing.assert_array_equal(split.chip_indices, full.chip_indices)
+    np.testing.assert_array_equal(split.candidates[:, :2], full.candidates[:, :2])
+    np.testing.assert_allclose(split.candidates[:, 2], full.candidates[:, 2], rtol=1e-10)
+    np.testing.assert_allclose(split.symbols, full.symbols, atol=1e-10)

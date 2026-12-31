@@ -1,0 +1,277 @@
+{
+  "radiopost_vectors": "Local delivery: who is local, the records, and the post office's side",
+  "format": 1,
+  "specs": {
+    "RP-7": "§3.2, §4.4",
+    "RP-5": "§5.6"
+  },
+  "made_by": "tools/vectors/make.py",
+  "rule": "A gateway that received copies for `copies_seen`'s addresses at those times counts as local, at `now`, those seen in the last 30 days; given a case's message it keeps the message for `expect`, its local recipients (RP-7 §4.4). Each record's PROOF is exact, its credential by hash (key 9: N1CALL-10 holds both), Shelter 3's with its pickup of #501 and Facundo's with his local pickup (key 8). The post office's exchanges read as in api-exchanges.json.",
+  "context": {
+    "gateway": "N2CALL-5",
+    "now": 1794494100,
+    "copies_seen": {
+      "facundo@radiopost.org": 1794471240,
+      "shelter3@radiopost.org": 1794492920,
+      "ana@hampost.org": 1791988500,
+      "kq4sax@radiopost.org": 1791815700
+    }
+  },
+  "cases": [
+    {
+      "what": "to Facundo, a copy here a minute before the cut",
+      "message_hex": "a6010102767368656c7465723340726164696f706f73742e6f7267038175666163756e646f40726164696f706f73742e6f7267051a6af5ce940664546573740760",
+      "expect": [
+        "facundo@radiopost.org"
+      ]
+    },
+    {
+      "what": "to Maria, never a copy here",
+      "message_hex": "a6010102767368656c7465723340726164696f706f73742e6f72670381716d61726961406578616d706c652e636f6d051a6af5ce940664546573740760",
+      "expect": []
+    },
+    {
+      "what": "to Maria, cc Facundo",
+      "message_hex": "a7010102767368656c7465723340726164696f706f73742e6f72670381716d61726961406578616d706c652e636f6d048175666163756e646f40726164696f706f73742e6f7267051a6af5ce940664546573740760",
+      "expect": [
+        "facundo@radiopost.org"
+      ]
+    },
+    {
+      "what": "to Ana, of another post office, a copy here 29 days ago",
+      "message_hex": "a6010102767368656c7465723340726164696f706f73742e6f726703816f616e614068616d706f73742e6f7267051a6af5ce940664546573740760",
+      "expect": [
+        "ana@hampost.org"
+      ]
+    },
+    {
+      "what": "to KQ4SAX, his last copy here 31 days ago",
+      "message_hex": "a6010102767368656c7465723340726164696f706f73742e6f72670381746b713473617840726164696f706f73742e6f7267051a6af5ce940664546573740760",
+      "expect": []
+    },
+    {
+      "what": "to Facundo and Shelter 3, a copy here this afternoon",
+      "message_hex": "a6010102767368656c7465723340726164696f706f73742e6f7267038275666163756e646f40726164696f706f73742e6f7267767368656c7465723340726164696f706f73742e6f7267051a6af5ce940664546573740760",
+      "expect": [
+        "facundo@radiopost.org",
+        "shelter3@radiopost.org"
+      ]
+    }
+  ],
+  "records": [
+    {
+      "messages": [
+        "shelter3-to-facundo"
+      ],
+      "local_pickups": [],
+      "record_id_hex": "1f979b9d05364f53fee2fb18",
+      "proof": {
+        "name": "PROOF",
+        "diagnostic": "{0: 11, 2: h'a601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af5ce94054863efff422270625a06814cda05dc80b6fe0f5913b99f51', 3: h'2cec50bcc35ae8e20cf96eb41a15a387d4f206e60745b21411d7a2091a61eaad2d407fce0288f4a47e37c63d7ffadde8d4c54b7917d4c50342ef1f92fbd11703', 4: 1794494131, 5: h'8ff2e5bae7b5224a', 6: [\"N2CALL-5\"], 7: [501], 9: h'cac333cf03edbc45'}",
+        "pdu_hex": "a8000b02584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af5ce94054863efff422270625a06814cda05dc80b6fe0f5913b99f510358402cec50bcc35ae8e20cf96eb41a15a387d4f206e60745b21411d7a2091a61eaad2d407fce0288f4a47e37c63d7ffadde8d4c54b7917d4c50342ef1f92fbd11703041a6af5ceb305488ff2e5bae7b5224a0681684e3243414c4c2d3507811901f50948cac333cf03edbc45",
+        "frame_hex": "00bda8000b02584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af5ce94054863efff422270625a06814cda05dc80b6fe0f5913b99f510358402cec50bcc35ae8e20cf96eb41a15a387d4f206e60745b21411d7a2091a61eaad2d407fce0288f4a47e37c63d7ffadde8d4c54b7917d4c50342ef1f92fbd11703041a6af5ceb305488ff2e5bae7b5224a0681684e3243414c4c2d3507811901f50948cac333cf03edbc45"
+      }
+    },
+    {
+      "messages": [],
+      "local_pickups": [
+        "da05dc80b6fe0f5913b99f51"
+      ],
+      "record_id_hex": "3390ce88225130386eeb838c",
+      "proof": {
+        "name": "PROOF",
+        "diagnostic": "{0: 11, 2: h'a60175666163756e646f40726164696f706f73742e6f726702664b4b344f444103684e3243414c4c2d35041a6af5d34405487837ec7a791548f20680', 3: h'84549e69838051db026391d463d535a393828d1c0fc32522f16fb57948c172646b9841ffcfb544701b47b73781d9a5672465da9876209f0712a3a2da52d42205', 4: 1794495326, 5: h'bf46b92deca5c63b', 6: [\"N2CALL-5\"], 8: [h'da05dc80b6fe0f5913b99f51'], 9: h'd21cff6d59fbe651'}",
+        "pdu_hex": "a8000b02583ca60175666163756e646f40726164696f706f73742e6f726702664b4b344f444103684e3243414c4c2d35041a6af5d34405487837ec7a791548f2068003584084549e69838051db026391d463d535a393828d1c0fc32522f16fb57948c172646b9841ffcfb544701b47b73781d9a5672465da9876209f0712a3a2da52d42205041a6af5d35e0548bf46b92deca5c63b0681684e3243414c4c2d3508814cda05dc80b6fe0f5913b99f510948d21cff6d59fbe651",
+        "frame_hex": "00b9a8000b02583ca60175666163756e646f40726164696f706f73742e6f726702664b4b344f444103684e3243414c4c2d35041a6af5d34405487837ec7a791548f2068003584084549e69838051db026391d463d535a393828d1c0fc32522f16fb57948c172646b9841ffcfb544701b47b73781d9a5672465da9876209f0712a3a2da52d42205041a6af5d35e0548bf46b92deca5c63b0681684e3243414c4c2d3508814cda05dc80b6fe0f5913b99f510948d21cff6d59fbe651"
+      }
+    }
+  ],
+  "post_office": [
+    {
+      "note": "As in forwarding.json until N1CALL-10 has reported session-04's records: Facundo has picked up #421, and Ana's #501 waits at N2CALL-5 for Shelter 3. N2CALL-5 is still cut off. Shelter 3 and Facundo exchange a message through it (session-05.json). In N1CALL-10's next window N2CALL-5 forwards both records, each credential by its hash, since N1CALL-10 took both in session-04 (RP-7 §3.2); N1CALL-10 reports them."
+    },
+    {
+      "at": 1794496700,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "YnIMfdL74LxF8F0CuKW2UTsDNl77F_AW6aiohypUgGs",
+          "expires": 1794497000
+        }
+      }
+    },
+    {
+      "at": 1794496700,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERIQhnQCgWFeoAQECGQfhA3JuMWNhbGxAaGFtcG9zdC5vcmcEaU4xQ0FMTC0xMAVYIBRL5fuWnZWvm2CNCTBkWLslNWXIsOOnGG6zE4nXJExTBhpq5oEABxprXSgACQlYQGrx-DXa2glN9XZcZPcfcGAGmzrpntz_mCnk6mLq9Mtp1zAER7pCVgi5hOnUV541NO4zuOog4AjMAp7qbJIfOAc",
+          "nonce": "YnIMfdL74LxF8F0CuKW2UTsDNl77F_AW6aiohypUgGs",
+          "signature": "nAXw_HHLlqtjyXUTRmm2TE5YLRXpRr294DSuT624ic5fioIsw4l4MHxWsiUIhJEeJnvTTWN48QpBHPFSfu76Dw"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_7FDsReE3n0Nfd47g83S1DcTo",
+          "expires": 1794500300,
+          "address": "n1call@hampost.org",
+          "operator": "N1CALL-10",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "at": 1794496720,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/reports",
+        "authorization": "Bearer tok_7FDsReE3n0Nfd47g83S1DcTo",
+        "body": {
+          "sessions": [
+            {
+              "statement": "pgF2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwJmTjNDQUxMA2hOMkNBTEwtNQQaavXOlAVIY-__QiJwYloGgUzaBdyAtv4PWRO5n1E",
+              "signature": "LOxQvMNa6OIM-W60GhWjh9TyBuYHRbIUEdeiCRph6q0tQH_OAoj0pH43xj1_-t3o1MVLeRfUxQNC7x-S-9EXAw",
+              "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+              "started": 1794494131,
+              "gateway_session": "8ff2e5bae7b5224a",
+              "messages": [
+                {
+                  "id": "3ic5zafw7yhvse5zt5iq",
+                  "air": "AKYBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOBdWZhY3VuZG9AcmFkaW9wb3N0Lm9yZwUaavXNaAZqU3BhcmsgcGx1Zwd4ZkZhY3VuZG8sIHRoZSBzaGVsdGVyJ3MgZ2VuZXJhdG9yIG5lZWRzIGEgc3BhcmsgcGx1Zy4gQ2FuIHlvdSBicmluZyBvbmUgdG9tb3Jyb3c_IE4zQ0FMTCBmb3IgU2hlbHRlciAzCg"
+                }
+              ],
+              "pickups": [
+                501
+              ],
+              "local_pickups": [],
+              "path": [
+                "N2CALL-5",
+                "N1CALL-10"
+              ]
+            },
+            {
+              "statement": "pgF1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnAmZLSzRPREEDaE4yQ0FMTC01BBpq9dNEBUh4N-x6eRVI8gaA",
+              "signature": "hFSeaYOAUdsCY5HUY9U1o5OCjRwPwyUi8W-1eUjBcmRrmEH_z7VEcBtHtzeB2aVnJGXamHYgnwcSo6LaUtQiBQ",
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "started": 1794495326,
+              "gateway_session": "bf46b92deca5c63b",
+              "messages": [],
+              "pickups": [],
+              "local_pickups": [
+                "3ic5zafw7yhvse5zt5iq"
+              ],
+              "path": [
+                "N2CALL-5",
+                "N1CALL-10"
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "sessions": [
+            {
+              "results": [
+                {
+                  "id": "3ic5zafw7yhvse5zt5iq",
+                  "status": "accepted"
+                }
+              ]
+            },
+            {
+              "results": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "Shelter 3's message reaches Facundo's mailbox as #422, and is marked picked up at once: he took it at N2CALL-5. The forward item placed for it at N1CALL-10 is dropped, so N1CALL-10's next poll carries both, and drops it; #501, which Shelter 3 picked up, is dropped too."
+    },
+    {
+      "at": 1794496730,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "GET",
+        "path": "/copies?after=c_1&wait=60",
+        "authorization": "Bearer tok_7FDsReE3n0Nfd47g83S1DcTo"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "cursor": "c_4",
+          "placing": true,
+          "items": [
+            {
+              "kind": "forward",
+              "address": "facundo@radiopost.org",
+              "serial": 422,
+              "id": "3ic5zafw7yhvse5zt5iq",
+              "from": "shelter3@radiopost.org",
+              "subject": "Spark plug",
+              "size": 175,
+              "priority": 0,
+              "third_party": false,
+              "air": "AKYBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOBdWZhY3VuZG9AcmFkaW9wb3N0Lm9yZwUaavXNaAZqU3BhcmsgcGx1Zwd4ZkZhY3VuZG8sIHRoZSBzaGVsdGVyJ3MgZ2VuZXJhdG9yIG5lZWRzIGEgc3BhcmsgcGx1Zy4gQ2FuIHlvdSBicmluZyBvbmUgdG9tb3Jyb3c_IE4zQ0FMTCBmb3IgU2hlbHRlciAzCg",
+              "expires": 1795101520,
+              "gateway": "N2CALL-5",
+              "placement": "hEmiATIERPu9X1ygWDymAQECdWZhY3VuZG9AcmFkaW9wb3N0Lm9yZwMZAaYETNoF3IC2_g9ZE7mfUQVoTjJDQUxMLTUGGmr_E1BYQPRn0OJKXUNLkP0aqfHd3G7c-1Yn5TR92J5wS-vHD1OjlgcsIDhEZ773SgNWZjTXaquPuS-JFr1SMiizmkwViQI"
+            },
+            {
+              "kind": "drop",
+              "address": "shelter3@radiopost.org",
+              "serial": 501
+            },
+            {
+              "kind": "drop",
+              "address": "facundo@radiopost.org",
+              "serial": 422
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "Facundo calls N1CALL-10 later: neither #421 nor #422 is offered; he has both."
+    },
+    {
+      "at": 1794497460,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/sessions",
+        "authorization": "Bearer tok_7FDsReE3n0Nfd47g83S1DcTo",
+        "body": {
+          "statement": "pgF1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnAmZLSzRPREEDaU4xQ0FMTC0xMAQaavXbeAVIBdAinTWUdNoGgA",
+          "signature": "XT2UUPrX7yfBMN_FkRAUfScHO0vuC8AEkdy9YIOLrAgh1_UjIElkK6vzq9yTpwI0BHOmekNZsa-erohxvZiGBQ",
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+          "started": 1794497430,
+          "gateway_session": "dcd79a984ee1ae24",
+          "cursor": 0
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "session": "s_AOGdXgju0qfnnOsL",
+          "expires": 1794501060,
+          "waiting": [],
+          "more": 0,
+          "accept": [],
+          "decline": []
+        }
+      }
+    }
+  ]
+}

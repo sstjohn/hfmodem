@@ -28,7 +28,7 @@ PTC_MODULE = 'github.com/harenber/ptc-go/v2'
 PATCHED_BUILD_TAG = 'hfmodem_pat_patched'
 #: The modes Pat reaches as VARA HF, and the widths each calls at.
 WIDTHS = {'vara': ('500', '2300', '2750'), 'mercury': ('500', '2300', '2750'),
-          'data2g': ('500', '1200', '2300'), 'aether': ('500', '2300'), 'ion': ('2450',)}
+          'data2g': ('500', '1200', '2300'), 'aether': ('500', '2300'), 'ion': ('2450',), 'ohf2800': ('500', '2800'), 'modem73': ('2400',)}
 # What signalling a group says once all in it have ended; the second on macOS, until they are reaped.
 _ENDED = ProcessLookupError, PermissionError
 
@@ -113,7 +113,7 @@ def scoped_config(station_file, protocol, *, environ=None):
     p = cfg.protocols.get(protocol)
     if p is None or not p.enabled:
         raise PatError(f'{protocol} must already be enabled in the station file')
-    expected = {'pactor': 'ptc', 'data2g': 'vara', 'aether': 'vara', 'ion': 'vara'}.get(protocol, protocol)
+    expected = {'pactor': 'ptc', 'data2g': 'vara', 'aether': 'vara', 'ion': 'vara', 'ohf2800': 'vara', 'modem73': 'vara'}.get(protocol, protocol)
     if p.host != expected:
         raise PatError(f'{protocol} needs host = "{expected}"')
     if not cfg.station.mycall:
@@ -144,7 +144,7 @@ def _bandwidth(cfg, protocol):
     if widths := WIDTHS.get(protocol):
         if value not in ('', *widths):
             raise PatError(f'{protocol}: bandwidth must be {", ".join(widths[:-1])} or {widths[-1]}')
-        return int(value or '2300')
+        return int(value or ('2400' if protocol == 'modem73' else '2300'))
     if value.upper() in ('2400', '2400MAX'):
         return dict(Forced=False, Max=2400)
     match = re.fullmatch(r'(200|500|1000|2000)(MAX|FORCED)?', (value or '500').upper())

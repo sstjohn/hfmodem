@@ -15,7 +15,7 @@ import queue
 
 from hfmodem.core.audio import BurstInvalidated
 from hfmodem.core.rig import RigError
-from hfmodem.harrier.contact import ROGERS, Contact, said
+from hfmodem.harrier.contact import ROGERS, Contact, addressed, report, said
 from hfmodem.harrier.message import is_cq, pack
 from hfmodem.harrier.slot import Heard
 
@@ -65,7 +65,9 @@ class Terminal:
         self.once = ""
         self.all = False
         self.done = False
-        self.last = self.ended = -1
+        self.last = self.keyed = self.ended = -1
+        self.manual = self.next_check = None
+        self._prepared = None
 
     # -- the loop
 
@@ -73,7 +75,7 @@ class Terminal:
         self.say(f"sending on {self.hz:.0f} Hz; type help for the commands")
         while not self.done and not self.air.stopped:
             self.step()
-            self.air.wait(0.1)
+            self.air.wait(0.02)
 
     def step(self) -> None:
         self.take(self.air.listen())
@@ -83,13 +85,46 @@ class Terminal:
             except queue.Empty:
                 break
             try:
-                self.command(line)
+                typed, line = line if isinstance(line, tuple) else (self.air.clock(), line)
+                self.command(line, typed)
             except (ValueError, RigError, OSError) as exc:
                 self.say(str(exc))
+        if self.air.halted.is_set():
+            self.clear()
+            return
+        self.take(self.air.received())
         slot = self.air.open_slot()
+        if self.next_check is not None:
+            if slot is None and self.air.clock() > self.air.begins(self.next_check) + self.air.mode.start_s:
+                slot = self.next_check
+            if slot is not None:
+                self.next_check = slot + 1
         if slot is not None and slot != self.last and not self.done and (text := self.due(slot)):
             self.last = slot
             self.transmit(text, slot)
+        if not self.done:
+            self.prepare()
+
+    def prepare(self):
+        if self.once:
+            self.air.prepare(self.once, self.hz)
+        if self.cqs:
+            self.air.prepare(self.cq_text, self.hz)
+        c = self.contact
+        if not c or not c.text:
+            return
+        self.air.prepare(c.text, self.hz)
+        plan = c.text, self.hz, c.sent, c.received, self.stations[c.them].snr_db
+        if self._prepared == plan:
+            return
+        self._prepared = plan
+        if not c.sent:
+            word = "R" + report(self.stations[c.them].snr_db)
+        elif c.received:
+            word = "73"
+        else:
+            word = "RR73"
+        self.air.prepare(addressed(c.us, c.them, word), self.hz)
 
     def due(self, slot: int) -> str:
         """What goes out in this slot, if anything."""
@@ -122,13 +157,14 @@ class Terminal:
         self.once = ""
         self.say(f"sending {text}" + (f" ({self.cqs - 1} more)" if cq else ""))
         try:
-            went = self.air.send(text, slot, self.hz)
+            went = self.air.send(text, slot, self.hz, manual=slot == self.manual)
         except (BurstInvalidated, RigError) as exc:
             self.say("stopped" if self.air.halted.is_set() else f"not sent: {exc}")
             self.clear()
             return
         if not went:
             return
+        self.keyed = slot
         if cq:
             self.cqs -= 1
         elif self.contact and (not once or text == self.contact.text):
@@ -137,6 +173,8 @@ class Terminal:
 
     def clear(self) -> None:
         self.cqs, self.once, self.waiting = 0, "", False
+        self.manual = self.next_check = None
+        self.air.partner = None
         if self.contact:
             self.contact.text = ""
 
@@ -145,19 +183,26 @@ class Terminal:
     def take(self, heard: list[Heard]) -> None:
         if not heard:
             return
-        slot = round(heard[0].slot / self.air.mode.slot_s)
-        self.taken = {s: hz for s, hz in self.taken.items() if s > slot - 4}
-        self.taken[slot] = [h.offset_hz + 25 for h in heard]
         for h in heard:
+            slot = round(h.slot / self.air.mode.slot_s)
             self.report(h)
+            if h.dial_hz is not None and h.dial_hz != self.air.dial_hz:
+                continue
+            self.taken = {s: hz for s, hz in self.taken.items() if s > slot - 4}
+            self.taken.setdefault(slot, []).append(h.offset_hz + 25)
             ours = h.to == self.air.call
             if h.call:
+                if h.call in self.stations and self.stations[h.call].slot > h.slot:
+                    continue
                 self.stations[h.call] = h
             open_ = bool(h.call) and (ours or is_cq(h.to) or said(h) in (*ROGERS, "73"))
             partner = self.contact is not None and h.call == self.contact.them
             if self.all or open_ or partner:
                 self.say(self.spell(h) + (f"   [{self.number(h.call)}]" if open_ else ""))
-            if partner:
+            if partner and self.air.partner is not None:
+                self.air.partner = h
+                if slot < self.keyed:
+                    self.say(f"{h.call} decoded after keying, leaving that transmission unchanged")
                 self.answered(h, slot)
             elif ours and self.cqs:
                 self.cqs = 0
@@ -183,7 +228,7 @@ class Terminal:
 
     # -- what is typed
 
-    def command(self, line: str) -> None:
+    def command(self, line: str, typed=None) -> None:
         word, _, rest = line.strip().partition(" ")
         word, rest = word.lower(), rest.strip()
         if not word:
@@ -196,9 +241,11 @@ class Terminal:
             self.say("nothing more goes out until you say")
         elif word == "cq":
             self.call_cq(int(rest) if rest else CQS)
+            self.schedule(typed)
         elif word == "send":
             pack(rest)
             self.once = " ".join(rest.upper().split())
+            self.schedule(typed)
         elif word == "log":
             if self.contact is None:
                 raise ValueError("no contact to log")
@@ -223,6 +270,11 @@ class Terminal:
             self.say(HELP)
         else:
             self.work(word)
+            self.schedule(typed)
+
+    def schedule(self, typed):
+        self.manual = self.air.open_slot(typed)
+        self.next_check = self.manual if self.manual is not None else self.air.next_slot(typed)
 
     def call_cq(self, times: int) -> None:
         if times < 1:
@@ -243,6 +295,7 @@ class Terminal:
         h = self.stations[call]
         self.clear()
         self.contact = Contact.with_(h, self.air.call, self.grid, self.air.mode.slot_s)
+        self.air.partner = h
         self.logged, self.waiting, self.gave_up = False, self.contact.busy(h), ""
         self.choose_hz()
         self.say(f"working {call} on {h.offset_hz:.0f} Hz; first: {self.contact.text or 'nothing more to say'}")
@@ -265,13 +318,13 @@ class Terminal:
             self.say(f"NOT LOGGED: {exc}; " + (f"set aside in {self.log.held}" if kept else f"write it down: {record}"))
 
 
-def read(stream, lines: queue.Queue, halt) -> None:
+def read(stream, lines: queue.Queue, halt, clock) -> None:
     """Hand typed lines to the terminal. `stop` and `quit` also take us off the air here,
     since the terminal is busy for as long as it is sending."""
     for line in stream:
         if line.strip().lower() in ("stop", "quit", "q"):
             halt()
-        lines.put(line)
+        lines.put((clock(), line))
     halt()
     lines.put("quit")
 

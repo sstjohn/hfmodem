@@ -15,6 +15,15 @@ _EARLY_SAMPLES = 24
 _DELAY_SPREAD_S = .0022
 _DOPPLERS_HZ = (.12, .5, 1.6)
 _BLOCK, _REACH = 12, 8
+# A path that holds still for seconds: the known cells of each carrier are averaged over a
+# block, and the blocks this far to either side count. The delay spreads are tried in turn.
+# Cells well above the noise are read as well without, and sooner, and so are the few
+# rows of the shortest control word.
+_STEADY_HZ, _STEADY_BLOCKS, _STEADY_SPREADS_S, _STEADY_FROM = .03, 3, (.0003, _DELAY_SPREAD_S), .25
+
+
+def _steady_spreads(rows: int, ratio: float) -> tuple:
+    return _STEADY_SPREADS_S if ratio >= _STEADY_FROM and rows > 6 else ()
 
 
 def analytic(x: np.ndarray) -> np.ndarray:
@@ -63,18 +72,109 @@ def _weights(key: bytes, shape: tuple, spacing: float, lo: int, hi: int,
             1 / np.diag(inverse), inverse)
 
 
+@lru_cache(maxsize=96)
+def _steady_weights(key: bytes, shape: tuple, spacing: float, lo: int, hi: int,
+                    spread: float, noise: float):
+    known = np.frombuffer(key, dtype=bool).reshape(shape)
+    rows, count = shape
+    block = np.arange(rows) // _BLOCK
+    row, carrier = np.nonzero(known)
+    group, of = np.unique(block[row] * count + carrier, return_inverse=True)
+    size = np.bincount(of)
+    at = np.bincount(of, weights=row) / size
+    carrier_of = group % count
+    turn = np.pi * _STEADY_HZ * SYMBOL / SAMPLE_RATE
+
+    def like(time, band):
+        return np.exp(-2 * (turn * time) ** 2) * np.sinc(2 * spread * spacing * band)
+    own = like(at[:, None] - at, carrier_of[:, None] - carrier_of)
+    inverse = np.linalg.inv(own + np.diag(noise / size))
+    cross = like(np.repeat(np.arange(lo, hi), count)[:, None] - at,
+                 np.tile(np.arange(count), hi - lo)[:, None] - carrier_of)
+    weights = cross @ inverse
+    error = np.clip(1 - np.einsum('ij,ij->i', weights, cross), 0, 1)
+    # What each known cell leaves of itself in the estimate at its own place.
+    left = (1 - noise / size * np.diag(inverse)) / size
+    return (row, carrier, of, size, weights.astype(np.float32), error.reshape(hi - lo, -1),
+            inverse, (noise / size)[of], 1 - left[of])
+
+
+def _spans(rows: int, reach: int):
+    """Each block of rows, and the rows whose known cells count for it."""
+    for lo in range(0, rows, _BLOCK):
+        hi = min(rows, lo + _BLOCK)
+        yield lo, hi, max(0, lo - reach), min(rows, hi + reach)
+
+
+def _steady(observed: np.ndarray, known: np.ndarray, ratio: float, spacing: float,
+            spread: float):
+    rows, count = observed.shape
+    channel = np.empty_like(observed)
+    error = np.empty(observed.shape)
+    residuals = []
+    for lo, hi, a, b in _spans(rows, _STEADY_BLOCKS * _BLOCK):
+        r, c, of, size, w, e, inverse, noise, kept = _steady_weights(
+            known[a:b].tobytes(), (b - a, count), spacing, lo - a, hi - a, spread, ratio)
+        h = observed[a + r, c]
+        mean = (np.bincount(of, weights=h.real) + 1j * np.bincount(of, weights=h.imag)) / size
+        solved = inverse @ mean
+        channel[lo:hi] = (w @ mean).reshape(hi - lo, count)
+        error[lo:hi] = e
+        left_out = (h - mean[of] + noise * solved[of]) / kept
+        inside = (a + r >= lo) & (a + r < hi)
+        residuals.append((c[inside], left_out[inside], kept[inside]))
+    c, left_out, kept = (np.concatenate(x) for x in zip(*residuals))
+    return float(np.mean(np.abs(left_out) ** 2)), channel, error, c, np.abs(left_out) ** 2 * kept
+
+
+def _local(error: np.ndarray, power: float, carrier: np.ndarray, own: np.ndarray,
+           spacing: float) -> np.ndarray:
+    count = error.shape[1]
+    spread = np.exp(-.5 * ((np.arange(count)[:, None] - carrier[None, :]) * spacing / 60) ** 2)
+    floor = float(np.mean(own))
+    local = (spread @ own + 4 * floor) / (spread.sum(axis=1) + 4)
+    return error * power + local[None, :]
+
+
+def level(cells: np.ndarray, known: np.ndarray, noise: float) -> tuple[float, float]:
+    """The power of the known cells without their noise, and the noise over it to the
+    nearest 3 dB."""
+    power = max(float(np.mean(np.abs(cells[known]) ** 2)) - noise, noise * 1e-3)
+    return power, 2. ** np.clip(round(np.log2(noise / power)), -16, 6)
+
+
+def prepare(known: np.ndarray, ratios, spacing: float = SAMPLE_RATE / BODY):
+    """Makes what `interpolate` looks up for a group at each ratio of noise to signal, a
+    block of rows at a time: making it takes longer than reading the group."""
+    rows, count = known.shape
+    for ratio in ratios:
+        for (lo, hi, a, b), (_, _, c, d) in zip(_spans(rows, _REACH),
+                                                _spans(rows, _STEADY_BLOCKS * _BLOCK)):
+            for doppler in _DOPPLERS_HZ:
+                _weights(known[a:b].tobytes(), (b - a, count), spacing, lo - a, hi - a,
+                         doppler, ratio)
+            for spread in _steady_spreads(rows, ratio):
+                _steady_weights(known[c:d].tobytes(), (d - c, count), spacing, lo - c, hi - c,
+                                spread, ratio)
+            yield
+
+
 def interpolate(cells: np.ndarray, known: np.ndarray, value: np.ndarray, noise: float,
-                spacing: float = SAMPLE_RATE / BODY):
+                spacing: float = SAMPLE_RATE / BODY, steady: bool = False):
+    """The channel in every cell and the error of that estimate, from the known cells.
+
+    With ``steady`` a second pair follows, to read the cells with: the same again, or the
+    estimate for a path that holds still where the known cells fit that better. Signal
+    reports are made from the first, whose error other stations' choices are used to.
+    """
     rows, count = cells.shape
     channel = np.empty_like(cells)
     error = np.empty(cells.shape)
-    power = max(float(np.mean(np.abs(cells[known]) ** 2)) - noise, noise * 1e-3)
+    power, ratio = level(cells, known, noise)
     residuals: list[tuple] = []
-    ratio = 2. ** np.clip(round(np.log2(noise / power)), -16, 6)
     observed = np.where(known, cells / np.where(known, value, 1), 0)
-    for lo in range(0, rows, _BLOCK):
-        hi = min(rows, lo + _BLOCK)
-        a, b = max(0, lo - _REACH), min(rows, hi + _REACH)
+    misses = []
+    for lo, hi, a, b in _spans(rows, _REACH):
         best = None
         for doppler in _DOPPLERS_HZ:
             r, c, w, e, scale, inverse = _weights(
@@ -86,16 +186,21 @@ def interpolate(cells: np.ndarray, known: np.ndarray, value: np.ndarray, noise: 
                 best = fit, w, h, e, left_out, a + r, c, scale
         _, w, h, e, left_out, r, c, scale = best
         channel[lo:hi] = (w @ h).reshape(hi - lo, count)
-        error[lo:hi] = e * power
+        error[lo:hi] = e
         own = np.abs(left_out) ** 2 * np.clip(ratio / scale, .05, 1)
         inside = (r >= lo) & (r < hi)
-        residuals.append((r[inside], c[inside], own[inside]))
-    c = np.concatenate([x[1] for x in residuals])
-    e = np.concatenate([x[2] for x in residuals])
-    spread = np.exp(-.5 * ((np.arange(count)[:, None] - c[None, :]) * spacing / 60) ** 2)
-    floor = float(np.mean(e))
-    local = (spread @ e + 4 * floor) / (spread.sum(axis=1) + 4)
-    return channel, error + local[None, :]
+        residuals.append((c[inside], own[inside]))
+        misses.append(np.abs(left_out[inside]) ** 2)
+    c, own = (np.concatenate(x) for x in zip(*residuals))
+    plain = channel, _local(error, power, c, own, spacing)
+    if not steady:
+        return plain
+    least, best = float(np.mean(np.concatenate(misses))), plain
+    for spread in _steady_spreads(rows, ratio):
+        fit, channel, error, c, own = _steady(observed, known, ratio, spacing, spread)
+        if fit < least:
+            least, best = fit, (channel, _local(error, power, c, own, spacing))
+    return *plain, *best
 
 
 def axis_llr(values: np.ndarray, variance: np.ndarray, bits: int) -> np.ndarray:

@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""PACTOR chat over the station PTC: VARA chat records on PACTOR links, P1 unproto calling.
-
-A call on the calling dial is a Robust Connect, as PACTOR chat stations place them
-there, unless capped at P1; anywhere else it is the ordinary P1 call that
-upgrades to P3. The operator may name the variant and cap the level of one
-call (`/call CALL p1 normal`). The PTC answers both kinds wherever it listens, at its default
-CONType 3 [6.23].
-
-The PTC host owns the link: the call, the P3 upgrade, ISS/IRS changeover
-(`PDUPLEX 1`) and the caller announcement that identifies us at setup.
-`PtcVaraHost` gives the VARA chat Session this link, and `chat` builds that
-session on a saved PACTOR channel. Its counted records carry chat, service
-announcements and linked QSY exchanges.
-"""
+"""CHAT over PTC hostmode with P1 unproto calling."""
 from __future__ import annotations
 
 import base64
@@ -30,12 +17,11 @@ from ..core.identification import parse_id_label
 from ..shrike.pchat_unproto import Envelope, Parser, envelope
 from ..shrike.spec import STATUS_QRT
 from .vchat import BEACON_MIN, BEACON_TEXT, VARIANTS, Client, HostError, Unsupported, status_letter
+from .chat_channels import PCHAT_HZ
 from .wire_profile import PchatWireProfile
 
+CALLING_HZ = PCHAT_HZ
 CHANNEL = 31
-#: The PACTOR chat calling dials (USB).
-CALLING_HZ = {160: 1_980_000, 80: 3_610_000, 60: 5_360_000, 40: 7_120_000, 20: 14_120_000,
-              17: 18_115_000, 15: 21_115_000, 12: 24_935_000, 10: 28_305_000, 6: 50_350_000}
 #: How long the opening line waits for P3. A callee that grants P3 does so at once;
 #: one that does not leaves the link in P1 until payload invites the upgrade, and
 #: the opening line is that payload.
@@ -45,9 +31,9 @@ OPENING_HOLD_S = 10
 def beacon_payload(text):
     match = BEACON_TEXT.fullmatch(text.strip())
     if match is None:
-        raise ValueError('not a VARA chat beacon')
+        raise ValueError('not a CHAT beacon')
     status, grid, call = match.groups()
-    # PACTOR chat beacons carry the locator in capitals; RUP frames no other.
+    # CHAT beacons carry the locator in capitals; RUP frames no other.
     return envelope(1, call, status[1:], grid.upper())
 
 
@@ -100,7 +86,7 @@ class PtcLink:
     queue_limit = 65536
     #: PTC hostmode reports PACTOR and speed levels, never a signal-to-noise ratio.
     snr = None
-    #: Unproto mode 1: PACTOR-1, 100 Bd FSK, as every heard PACTOR chat envelope.
+    #: Unproto mode 1: PACTOR-1, 100 Bd FSK, as every heard CHAT envelope.
     unproto_mode = '1'
     #: The MYLevel `setup` leaves; a call capped below it restores it once its link ends.
     mylevel = 3
@@ -170,10 +156,19 @@ class PtcLink:
     def open(self, *, idle=False):
         setup(self.client, self.mycall, idle=idle)
 
-    def placed_level(self, asked=None):
+    def answer_level(self, level, runtime):
+        self._ask(f'#MYLEVEL {level}')
+        self.mylevel = level
+        runtime.host.grant_pactor2 = level == 2
+
+    def placed_level(self, asked=None, peer=None, variant='normal'):
         """What a call may reach. PACTOR-4 only on request: some stations never
         acknowledge a caller that asks for it."""
-        return asked or min(self.mylevel, 3)
+        return asked or min(self.mylevel, 2 if variant != 'robust' and self.takes_no_p3(peer) else 3)
+
+    def takes_no_p3(self, peer):
+        """Whether `peer` took none of our PACTOR-3 packets when it called us within the last day."""
+        return peer is not None and self.station is not None and self.station.untaken_p3.holds(peer)
 
     def call(self, peer, *, variant='normal', level=None, type4=False):
         """`C %PEER` is a Robust Connect and `C !PEER` a Longpath one, in hostmode as at the
@@ -181,7 +176,7 @@ class PtcLink:
         if not self.idle:
             raise PtcError('the PTC channel is busy')
         automatic = level is None and not type4 and variant != 'robust'
-        level = self.placed_level(level)
+        level = self.placed_level(level, peer, variant)
         if level != self.mylevel:
             self._for_this_call(f'#MYL {level}', f'#MYL {self.mylevel}')
         if type4:
@@ -211,12 +206,14 @@ class PtcLink:
         while self._restore:
             self._ask(self._restore.pop())
 
-    def unproto(self, payload, copies=2):
+    def unproto(self, payload, copies=2, *, robust=True):
         """Send `payload` as one P1 unproto job, `copies` of each field (the PTC default is 2 [6.100]);
         `poll` reports ('sent', None) once the PTC keyed it and is idle again, or ('not sent', reason)
         when the job ended without keying."""
         if not self.idle:
             raise PtcError('unproto requires an idle PTC channel')
+        if not robust:
+            self.narrow_unproto()
         self._ask(f'U {self.unproto_mode}*{copies}')
         self.sending, self.not_sent = True, None
         try:
@@ -335,6 +332,9 @@ class PtcLink:
         ended here has its refusal in this same poll."""
         events = []
         ended = self.sending and not self._unproto_on()
+        if self.station is not None and self.station.granted_p2:
+            call, self.station.granted_p2 = self.station.granted_p2, None
+            events.append(('notice', f'answering {call} in PACTOR-2: it took none of our PACTOR-3 packets last time'))
         pending = self._ask('G', 255)
         if pending.code != MSG:
             raise PtcError('invalid general poll')
@@ -603,7 +603,7 @@ class Transmissions:
             except IndexError:
                 break
             self.each(record)
-            if ('word' in record or 'grant' in record or 'delivered' in record
+            if ('confirmed' in record or 'word' in record or 'grant' in record or 'delivered' in record
                     or record.get('direction') == 'rx' and 'p4' in record):
                 continue
             if record.get('direction') == 'rx':
@@ -632,55 +632,23 @@ class Transmissions:
         return lines
 
 
-class _Port:
-    """One side of the VARA host interface: what Client writes goes to `written`, `incoming` is what it reads."""
-
-    def __init__(self, written):
-        self.written, self.incoming = written, bytearray()
-
-    def sendall(self, data):
-        self.written(bytes(data))
-
-    def recv(self, size):
-        chunk = bytes(self.incoming[:size])
-        del self.incoming[:size]
-        return chunk
-
-    def close(self):
-        pass
-
-
-class PtcVaraHost:
-    """The VARA host interface over a PTC, so the VARA chat Client, Flow and Session run PACTOR chat.
-
-    CONNECT, DISCONNECT and ABORT become C, D and DD; CQFRAME (a `-9` call is a
-    beacon), the advanced beacon and KISS UI broadcasts become P1 unproto
-    envelopes; the station PTC keys a beacon envelope behind its RUP beacon,
-    and a broadcast or message behind its robust lead with each field once,
-    as one transmission. PTC hostmode reports neither SNR nor PTT: PENDING and PTT lines
-    bracket only an unproto job, from its admission until the PTC is idle;
-    BUSY brackets a call the PTC is answering, so a scheduled beacon waits it out.
-    An outgoing link is reported CONNECTED once it reaches P3, or the level its
-    call was capped at, or after OPENING_HOLD_S when the callee grants nothing
-    and our opening line must invite the upgrade. Unproto heard with no link up
-    goes to `heard`.
+class PtcCarrier:
+    """Hold an outgoing opening until the upgrade, level cap or opening deadline.
+    Keep data behind that opening and report a keyed job only on PTC completion.
     """
-    #: A `-9` beacon's rank and service letter: rank 0, no services, as the VARA chat beacon text.
+    #: A `-9` beacon's rank and service letter: rank 0, no services, as the CHAT beacon text.
     aux = '0A'
 
     #: How often a held PTC is told again to take no calls; SCS lets a hold lapse after 10 s.
     HOLD_S = 5
 
     def __init__(self, link, *, heard=lambda record: None, sleep=time.sleep, hold_calls=lambda: False):
-        from ..ax25 import kiss
         self.link, self.heard, self.sleep = link, heard, sleep
         self.hold_calls, self._held_at = hold_calls, None
         #: Whether the PTC should answer calls, read on every pump; it answers from the start.
         self.answers, self._taking = lambda: True, True
-        self.command = _Port(self._commands)
-        self.data = _Port(self._data)
-        self.kiss = _Port(self._kiss)
-        self._kiss_parser = kiss.Parser()
+        self.events = []
+        self.received = bytearray()
         self._envelopes = Parser()
         self._outgoing = False
         self._packets = None
@@ -694,6 +662,9 @@ class PtcVaraHost:
         #: The call being placed, until it is reported, ends or is stopped: (level asked, suggest longpath).
         self._placing = None
         self.beacon_aux = lambda: self.aux
+        #: Whether the channel has room for the 2.4 kHz robust lead of a beacon, message or broadcast.
+        self.lead_fits = lambda: True
+        self.p1_fits = lambda: True
         #: Whether the rig is on the calling dial, where calls go out as Robust Connects.
         #: The level cap, variant and entry-coding knob the operator gave the call being placed.
         self.call_options = lambda: (None, None, False)
@@ -706,80 +677,71 @@ class PtcVaraHost:
         #: Called once a pump, on the chat's thread: a passive monitor shows what it read here.
         self.watch = lambda: None
 
-    def _lines(self, *lines):
-        self.command.incoming += ''.join(line + '\r' for line in lines).encode('ascii')
+    def call(self, peer):
+        level, variant, type4 = self.call_options()
+        variant = variant or 'normal'
+        try:
+            self.link.call(peer, variant=variant, level=level, type4=type4)
+        except PtcError as error:
+            raise Unsupported(str(error)) from error
+        asked = self.link.placed_level(level, peer, variant)
+        if level is None and asked == 2 and self.link.takes_no_p3(peer):
+            self.notice(f'calling {peer} in PACTOR-2: it took none of our PACTOR-3 packets last time')
+        self._outgoing, self._cap = True, min(asked, 3)
+        self._placing = asked, variant != 'longpath' and not self.distance_known()
 
-    def ready(self, streams, timeout):
-        self.pump()
-        waiting = [stream for stream in streams if stream.incoming]
-        if not waiting and timeout:
-            self.sleep(min(timeout, .05))
-        return waiting
+    def close(self, *, abort=False):
+        self._placing = None
+        try:
+            if abort:
+                self.link.abort()
+            else:
+                self.link.disconnect()
+        except PtcError as error:
+            raise HostError(str(error)) from error
 
-    def _commands(self, data):
-        for command in data.decode('ascii').split('\r')[:-1]:
-            try:
-                self._lines(*self._command(command.split()))
-            except PtcError as error:
-                self._lines(f'WRONG {error}')
+    def cancel(self):
+        return not self.link.sending
 
-    def _command(self, words):
-        mycall = self.link.mycall
-        verb = words[0]
-        if verb == 'VERSION':
-            return ['VERSION PTC']
-        if verb == 'MYCALL':
-            return ['OK' if words[1:] == [mycall] else 'WRONG']
-        if verb in ('LISTEN', 'PUBLIC', 'CWID', 'COMPRESSION', 'CHAT') or verb.startswith('BW'):
-            return ['OK']
-        if verb == 'CONNECT':
-            level, variant, type4 = self.call_options()
-            if variant is None:
-                # Placed calls go normal: NA PACTOR chat callees answer a robust call with entry 3, which the normal call avoids
-                variant = 'normal'
-            self.link.call(words[2], variant=variant, level=level, type4=type4)
-            asked = self.link.placed_level(level)
-            # A callee without PACTOR-4 grants PACTOR-3, and that link is up.
-            self._outgoing, self._cap = True, min(asked, 3)
-            self._placing = asked, variant != 'longpath' and not self.distance_known()
-            return ['OK']
-        if verb == 'DISCONNECT':
-            self._placing = None
-            self.link.disconnect()
-            return ['OK']
-        if verb == 'ABORT':
-            self._placing = None
-            self.link.abort()
-            return ['OK']
-        if verb == 'CANCELFRAME':
-            return ['FRAME ACTIVE' if self.link.sending else 'FRAME CANCELLED']
-        if verb == 'CLEANTXBUFFER':
-            self.link.outbox.clear()
-            return ['CLEANTXBUFFER OK']
-        if verb in ('CQFRAME', 'CQFRAMEFORCE'):
-            return self._unproto(cq_payload(words[1], self.beacon_aux()))
-        if verb == 'BEACONFORCE':
-            return self._unproto(self.beacon(words[1], submit=False))
-        return ['WRONG']
+    def clear(self):
+        self.link.outbox.clear()
+
+    def cq(self, call):
+        try:
+            self._unproto(cq_payload(call, self.beacon_aux()))
+        except PtcError as error:
+            raise Unsupported(str(error)) from error
 
     def beacon(self, text, *, submit=True):
-        """The VARA chat advanced beacon text `2` rank letter locator call, as a P1 beacon."""
+        """The advanced CHAT beacon text `2` rank letter locator call, as a P1 beacon."""
         payload = beacon_payload(text)
         if submit:
             try:
-                self._lines(*self._unproto(payload)[1:])
+                self._unproto(payload)
             except PtcError as error:
                 raise Unsupported(str(error)) from error
         return payload
 
+    def limit_unproto(self, flow, identity):
+        from .chat_geometry import FORMS, fits
+        from .mail_carriers import identified_form
+
+        def allowed(name):
+            form = identified_form(FORMS[name], identity, self.link.mycall)
+            return fits(flow.channel_plan, form, dial_hz=flow.dial)
+
+        self.lead_fits = lambda: allowed('robust-unproto')
+        self.p1_fits = lambda: allowed('p1-unproto-100' if self.link.unproto_mode == '1' else 'p1-unproto-200')
+
     def _job(self, payload):
         """The copies `payload` goes out in, its form as the operator reads it, and its keyed seconds."""
         from ..shrike import unproto
-        ahead = unproto.lead(payload)
+        robust = self.lead_fits()
+        ahead = unproto.lead(payload) if robust else None
         copies = ahead.copies if ahead else unproto.COPIES
         baud = 100 if self.link.unproto_mode == '1' else 200
         return copies, (f'{ahead.name + " + " if ahead else ""}P1 unproto {baud} Bd',
-                        unproto.keyed_seconds(payload, baud, copies))
+                        unproto.keyed_seconds(payload, baud, copies, robust=robust))
 
     def check_broadcast(self, text):
         longest = self.link.unproto_max_s()
@@ -795,13 +757,15 @@ class PtcVaraHost:
 
     def _unproto(self, payload, packets=1):
         """PENDING now; the key-up lines only once the PTC reports the job keyed."""
+        if not self.p1_fits():
+            raise Unsupported('PACTOR unproto and identification do not fit this channel')
         copies, keyed = self._job(payload)
-        self.link.unproto(payload, copies)
+        self.link.unproto(payload, copies, robust=self.lead_fits())
         self.keyed = keyed
         if self.transmissions is not None:
             self.transmissions.unproto = _UNPROTO.get(payload[1:2], 'unproto')
         self._packets = packets
-        return ['OK', 'PENDING']
+        self.events.append(('pending', True))
 
     def hang_up(self, *, abort=False):
         """End any link and unproto job now, and tell the client what ended."""
@@ -813,10 +777,10 @@ class PtcVaraHost:
         self._held.clear()
         if job:
             self.notice('unproto job ended unsent')
-            self._ended_job('CANCELPENDING')
+            self._ended_job()
         if linked:
             self._linked, self._reported, self._outgoing = None, False, False
-            self._lines('DISCONNECTED')
+            self.events.append(('down', None))
 
     def hang_up_unreported(self):
         """End a link the PTC holds that the client was never told of; True if there was one."""
@@ -825,21 +789,18 @@ class PtcVaraHost:
         self.hang_up(abort=True)
         return True
 
-    def _ended_job(self, *lines):
+    def _ended_job(self, sent=False):
         if self._packets is not None:
+            if sent:
+                self.events.append(('keyed', self._packets))
+            self.events.append(('pending', False))
             self._packets = None
-            self._lines(*lines)
-
-    def _kiss(self, data):
-        from ..kestrel.ui import UIFrame
-        for port, command, payload in self._kiss_parser.feed(data):
-            self.broadcast(UIFrame.from_ax25(payload, command=command))
 
     def broadcast(self, frame):
         """A UI frame as one unproto job: its type-3 envelope, behind its robust lead where it fits."""
         from ..kestrel.tx.ui import packetize
         try:
-            self._lines(*self._unproto(broadcast_payload(frame), len(packetize(frame)[1]))[1:])
+            self._unproto(broadcast_payload(frame), len(packetize(frame)[1]))
         except PtcError as error:
             raise OSError(str(error)) from error
 
@@ -852,7 +813,7 @@ class PtcVaraHost:
                                              source='ptc', epoch=0,
                                              form=f'P1 unproto {baud} Bd' if baud else 'P1 unproto')))
 
-    def _data(self, payload):
+    def write(self, payload):
         try:
             self.link.write(payload)
         except PtcError as error:
@@ -868,8 +829,8 @@ class PtcVaraHost:
             self.notice(f'{peer} answered without PACTOR-4; the link is PACTOR-{self.link.level}')
         if self.link.level > 1:
             self._placing = None
-        self._lines(f'CONNECTED {mycall} {peer} 500' if self._outgoing else f'CONNECTED {peer} {mycall} 500')
-        self.data.incoming += self._held
+        self.events.append(('peer', (mycall, peer) if self._outgoing else (peer, mycall)))
+        self.received += self._held
         self._held.clear()
 
     def _call_failed(self, level, suggest_longpath):
@@ -880,6 +841,21 @@ class PtcVaraHost:
         elif not linked and suggest_longpath:
             self.notice('no answer. For a station more than about 2,300 miles away, '
                         'add "longpath" to the call')
+
+    def ready(self, timeout):
+        self.pump()
+        if self.events or self.received:
+            return True
+        if timeout:
+            self.sleep(min(timeout, .05))
+        return False
+
+    def read(self):
+        events, self.events = self.events, []
+        if self.received:
+            events.append(('data', bytes(self.received)))
+            self.received.clear()
+        return events
 
     def pump(self):
         if self.transmissions is not None:
@@ -899,17 +875,16 @@ class PtcVaraHost:
                 else:
                     self._connected()
             elif kind == 'data':
-                (self.data.incoming if self._reported else self._held).extend(value)
+                (self.received if self._reported else self._held).extend(value)
             elif kind == 'unproto':
                 self._listen(value)
             elif kind == 'sent':
-                self._ended_job(*['BITRATE (1) 100 bps TX'] * (self._packets or 0), 'PTT ON', 'PTT OFF',
-                                'CANCELPENDING')
+                self._ended_job(sent=True)
             elif kind == 'notice':
                 self.notice(value)
             elif kind == 'not sent':
                 self.notice(f'unproto not sent: {value}')
-                self._ended_job('CANCELPENDING')
+                self._ended_job()
             elif kind == 'down':
                 if self.transmissions is not None:
                     for line in self.transmissions.flush():
@@ -918,10 +893,10 @@ class PtcVaraHost:
                 if self._placing is not None:
                     self._call_failed(*self._placing)
                 self._linked, self._reported, self._outgoing = None, False, False
-                self._lines('DISCONNECTED')
+                self.events.append(('down', None))
         if self.link.answering != self._answering:
             self._answering = self.link.answering
-            self._lines('BUSY ON' if self._answering else 'BUSY OFF')
+            self.events.append(('busy', self._answering))
             if self._answering:
                 # SCS reports an incoming link once the caller's first line names it.
                 self.notice(f'answering a call to {self.link.mycall}; '
@@ -937,7 +912,7 @@ class PtcVaraHost:
             queued = self.link.queued
             if queued != self._buffer:
                 self._buffer = queued
-                self._lines(f'BUFFER {queued}')
+                self.events.append(('progress', queued))
         self.watch()
 
 
@@ -946,7 +921,7 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
          retune=None, beacon_min=BEACON_MIN, transmissions=None, monitor=None, client_factory=Client,
          id_interval_s=540., id_reminder=False,
          bbs_core=None, bbs_catalog=None, bbs_reload=None):
-    """The VARA chat Session on the PTC, on the saved PACTOR channel's calling dial, which the station tunes.
+    """The CHAT session on the PTC, on the saved calling dial.
 
     Keying and identification belong to the PTC: every unproto envelope names
     us, and so does the caller announcement of every link we place. With a
@@ -976,9 +951,9 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
             raise HostError('Link changed before PACTOR retune')
         retune(target)
 
-    ptc = PtcVaraHost(link, sleep=sleep, hold_calls=lambda: transmit_refusal is not None)
-    client = client_factory(ptc.command, ptc.data, ptc.kiss, clock=link.clock, ready=ptc.ready,
-                    beacon_submit=ptc.beacon, kiss_connect=lambda: ptc.kiss)
+    ptc = PtcCarrier(link, sleep=sleep, hold_calls=lambda: transmit_refusal is not None)
+    client = client_factory(None, None, clock=link.clock, direct=ptc, beacon_submit=ptc.beacon,
+                            broadcast_submit=ptc.broadcast)
     client.check_broadcast = ptc.check_broadcast
     client.reports_snr = False
     client.disconnect_reason = lambda: link.disconnect_reason
@@ -998,7 +973,18 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
     session.transmit_refusal = transmit_refusal
     session.band_channel, session.band_hang_up = band_channel, ptc.hang_up
     session.unreported_hang_up = ptc.hang_up_unreported
-    ptc.call_options = lambda: session.call_options
+
+    def call_options():
+        from .chat_geometry import FORMS, fits
+        level, variant, type4 = session.call_options
+        plan = flow.channel_plan
+        forms = {1: 'p1-unproto-100', 2: 'p2', 3: 'p3-wide', 4: 'p4-wide'}
+        if ((variant == 'robust' and not fits(plan, FORMS['robust-unproto']))
+                or level and not fits(plan, FORMS[forms[level]])):
+            raise Unsupported(f'PACTOR call does not fit {plan.id}')
+        return level, variant, type4
+
+    ptc.call_options = call_options
     ptc.distance_known = lambda: session.distance_known
     session.call_variants = VARIANTS if link.robust_calls else ('normal',)
     ptc.hold_calls = lambda: session.transmit_refusal is not None or session._band_fault
@@ -1034,7 +1020,9 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
     ptc.beacon_aux = lambda: '0' + status_letter(flow.services)
     session.host_bridge = ptc
     if monitor is not None:
-        monitor.context = lambda: None if session.parked or not link.idle else flow.dial
+        monitor.context = lambda: (None if session.parked or not (link.idle or session.peer_unread)
+                                   else flow.dial)
+        monitor.linked = lambda: not link.idle
         ptc.watch = lambda: monitor.deliver(session, heard)
         session.calling_monitor = monitor
     return session

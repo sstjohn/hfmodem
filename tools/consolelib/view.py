@@ -49,9 +49,9 @@ import time
 import unicodedata
 
 from hfmodem.contact.air import P4_WORDS
-from hfmodem.contact.overs import LADDER, Overs, PROGRESS, STATION, STREAM, is_text, readable, word
+from hfmodem.contact.overs import ACK, ARRIVING, LADDER, Overs, PROGRESS, STATION, STREAM, is_text, readable, word
 from hfmodem.core.progress import burst_seconds, transmitting
-from hfmodem.core import console
+from hfmodem.core import console, goodbye
 from hfmodem.shrike.p4turn import LADDER_MEANING, sender_reaction
 
 STAMP = r"^\s*(?:!! )?(?:\d{4}-\d\d-\d\d[ T][\d:,.]+Z? (?:INFO )?)?"
@@ -68,7 +68,7 @@ LOG_ONLY = re.compile(STAMP + r"(?:" + r"|".join((
     r"caller ready;", r"PTT is the keying line", r"PTT not keyed at arm", r"PTT line ownership verified",
     r"keying line (?:reads LOW|reads low|handed back . reads LOW)", r"PTT (?:ON|OFF)(?: -> |$)", r"PTT off\.$", r"PTT LINE (?:low|none|vox)$",
     r"force unkey \(", r"CLEANUP COMPLETE", r"confirmed down", r"receiver rms .* -> LIVE", r"receiver readback:",
-    r"Winlink password: from", r"\S+ ended \d+s ago", r"NO TAP:", r"channel is free -- one more", r"\d+s +[-+][\d.]+ dB ",
+    r"Winlink password: from", r"\S+ ended \d+ ?\w+.* ago", r"NO TAP:", r"channel is free -- one more", r"\d+s +[-+][\d.]+ dB ",
     r"burst [\d.]+/[\d.]+, shape ", r"the window this rests on", r"native: ", r"cycle budget:", r"P1 control signals sent",
     r"P3 (?:reply clock:|control profile:|adaptation:|changeover:|ENTRY DELAY|readers warmed)", r"P1 DRIVE ", r"MAIL ARM:", r"P3 (?:MAIL|close|bounded)[: ]", r"P3 MAIL ",
     r"SHORT CYCLE PREFERRED", r"NO ENTRY PACKET WILL", r"PACTOR-2 maximum:", r"capture ring:", r"master grid:", r"\*\* P3 ENTRY",
@@ -241,6 +241,8 @@ class P4Link:
         self.words = {}             # each way's last word, for what the next one means
         self.packets = [(0., None)] # our last packets, and the one the peer's last word answered
         self.answered_packet = None
+        self.mail = None
+        self.data_in = False
         self.carried = lambda data, way: f'"{readable(data)}"'
 
     @staticmethod
@@ -256,6 +258,13 @@ class P4Link:
             return self._after(line)
         if P4_RECEIVED.search(line):
             return self._echo_received(), False
+        refused = P4_REFUSED.search(line)
+        if refused:
+            if self.ours is not None and 'refused' not in self.ours:
+                self.keys -= 1
+            self.ours = dict(refused=refused.group(1), label=refused.group(2),
+                             at=float(refused.group(3)))
+            return [], False
         if P4_CYCLE.search(line):
             shown = self._render() if self._next_cycle(line) else []
             self._collect(line)
@@ -295,11 +304,6 @@ class P4Link:
             self.ours.setdefault('at', float(keyed.group(5)))
             self.keyed_text += payload.decode('latin-1')
             self.packets = [*self.packets[-2:], (self.ours['at'], (self.ours['status'], payload))]
-            return shown, False
-        refused = P4_REFUSED.search(line)
-        if refused:
-            self.ours = dict(refused=refused.group(1), label=refused.group(2),
-                             at=float(refused.group(3)))
             return shown, False
         if MAIL.search(line):
             failure = re.search(r'\[mail\] failed: (.+)', line)
@@ -379,6 +383,8 @@ class P4Link:
                 heard['cfo'] = float(cfo)
                 if kind == 'word':
                     heard['word'] = name
+                    if self.mail and ACK.search(line) and '_receipt' not in heard:
+                        heard['_receipt'] = self.mail.receipt('rx', line)
                 elif kind == 'short':
                     heard['short'] = name
             if status:
@@ -389,6 +395,7 @@ class P4Link:
         if frame:
             heard = self._heard_at(float(frame.group(2)))
             heard['data'] = bytes.fromhex(frame.group(4))
+            self.data_in = bool(heard['data'])
             return
         decision = P4_DECISION.search(line)
         if decision:
@@ -414,9 +421,13 @@ class P4Link:
                 self._heard_at(row['at'])['hdr'] = row['header']
             elif event in ('normal-decode', 'long-decode', 'long decode', 'sf8-long'):
                 heard = self._heard_at(row['at'])
-                heard['kinds'].add('normal' if event == 'normal-decode' else 'long')
+                kind = 'normal' if event == 'normal-decode' else 'long'
                 if row.get('crc_valid') == 'False':
-                    heard['crc_bad'] = True
+                    # An unsuccessful search alone does not place a packet.
+                    if kind in heard['kinds']:
+                        heard['crc_bad'] = True
+                else:
+                    heard['kinds'].add(kind)
                 if row.get('crc_valid') == 'True' and row.get('timely') == 'False':
                     heard['late_crc'] = True
             elif event == 'answer-deferred':
@@ -489,7 +500,7 @@ class P4Link:
             return []
         waiting = [] if force or cycle['over'] or cycle['decision'] else list(filter(self._early, cycle['heard']))
         silent = cycle['silent']
-        beside = next((h for h in cycle['heard'] if silent and abs(h['at'] - silent[0]) < .1
+        beside = next((h for h in cycle['heard'] if silent and h['kinds'] and abs(h['at'] - silent[0]) < .1
                        and h.get('status') is None), None)
         if beside:
             beside['silent'], silent = silent[1], None
@@ -568,7 +579,7 @@ class P4Link:
             if heard.get('word'):
                 if '_word' not in heard:
                     heard['_word'] = self._answer(name, heard['at'])
-                name += heard['_word']
+                name += heard['_word'] + heard.get('_receipt', '')
             line = at + name + (f" ({', '.join(extra)})" if extra else '')
         elif heard['kinds'] - {'word', 'short'}:
             kind = sorted(heard['kinds'] - {'word', 'short'})[0]
@@ -695,6 +706,8 @@ class P4Link:
                            if earlier is not None and abs(t - earlier) < .1), None)
             if status is not None:
                 target = f"c{status & 3} of {earlier:.2f}"
+        if self.mail and self.data_in and does and over and 'ack' in over:
+            does += self.mail.count('tx', int(over['ack']))
         return at + label + (f' {does}' if does else '') + (f' ({target})' if target else '')
 
     @staticmethod
@@ -748,6 +761,8 @@ _OPEN = re.compile(r"stream open failed|error opening .*stream|cannot bind '|no 
 _TIMING = re.compile(r"(?:WASAPI transmit timing is nominal: offset|transmit timing is nominal: ADC->DAC)")
 _KEYED = re.compile(STAMP + r'(?:PTT ON(?: -> |$)|mail: (?:remote SID |peer sent: FS ))')
 _EXCEPTION = re.compile(r'[\w.]+(?:Error|Exception):')
+_DAEMON_FAILURE = ('rigctld refused get_conf', 'rigctld did not confirm ptt_type=',
+                   'rigctld did not recognize a startup command')
 
 
 class Operation:
@@ -758,6 +773,7 @@ class Operation:
         self.notice = WARNING
         self.detail = self.quiet = self.failure = ''
         self.keyed = self.admitted = self.unsafe = self.refused = False
+        self.unknown_command = False
         self.trace = self.unkeyed = self.launched = False
         self.full = os.environ.get('ONAIR_VIEW') == 'full'
 
@@ -769,11 +785,16 @@ class Operation:
             self.admitted = True
         if text in ('CLEANUP COMPLETE', 'keying line handed back — reads LOW (PTT down)'):
             self.unkeyed = True
+        if not self.admitted and text == "Command '' not found!":
+            self.unknown_command = True
+            return self.full
         if _KEYED.match(line):
             self.keyed = True
             self.unkeyed = False
         if _UNSAFE.search(text) and not _CAT_RECEIPT.match(line):
             self.unsafe = True
+            if text.startswith('CAT helper lost:'):
+                self.detail = self.detail or text
             return True
         if text.startswith(('result: ', 'mail: ', 'transfer: ')):
             return True
@@ -790,6 +811,11 @@ class Operation:
                 return self.full
             self.trace = False
         reason = text.removeprefix('!! ').strip()
+        if reason.startswith(_DAEMON_FAILURE):
+            self.detail = reason
+            return self.full
+        if self.unknown_command and reason.startswith('CCLAIM NOT ADMITTED'):
+            reason = reason[1:]
         if reason.startswith('CLAIM NOT ADMITTED'):
             self.refused = True
             if reason.startswith('CLAIM NOT ADMITTED: ') and not reason.startswith('CLAIM NOT ADMITTED: launcher exited'):
@@ -821,11 +847,16 @@ class Operation:
             why, step = 'found the channel busy', 'Wait for a clear channel and try again.'
         elif self.keyed and ('time limit' in detail or 'cut short' in detail):
             why, step = 'stopped during transmission', 'Check the keying connection before trying again.'
+        elif detail.startswith(_DAEMON_FAILURE) or (
+                self.unknown_command and not self.admitted and not self.detail):
+            why, step = 'could not verify radio control', 'Check rigctld --version. Use Hamlib 4.6 or later.'
+            detail = self.detail.partition('. Check rigctld')[0] or 'Hamlib did not recognize a startup command.'
         elif self.refused and not self.admitted and not self.detail:
             why, step = 'could not start', 'Check the session log and the radio connection.'
             detail = f'The launcher exited without confirming startup (exit code {code}).'
         elif self.quiet and not self.detail:
-            why, step = 'could not hear the receiver', 'Open the squelch and check the receive volume.'
+            from hfmodem.core.levels import QUIET_RECEIVER
+            why, step = 'could not verify receive audio', QUIET_RECEIVER
         else:
             why, step = 'stopped', 'Check the session log before trying again.'
         if self.unsafe or not self.unkeyed and (self.admitted or self.keyed):
@@ -854,6 +885,7 @@ class View:
         self.overs = Overs(clock)
         self.seconds = None
         self.keyed = False
+        self.p4.mail = self.overs.mail
         self.p4.carried = self.overs.mail.carried
         self.p4_said = None
         self.late = False           # a key was missed, and its reason has been said
@@ -875,6 +907,8 @@ class View:
         if self.operation and not self.operation.keep(line):
             return ()
         if os.environ.get("ONAIR_VIEW") == "full":
+            return (line,)
+        if line.startswith((goodbye.CLOSING, goodbye.STOPPING, goodbye.STILL, 'Ctrl-G', 'Ctrl-C')):
             return (line,)
         if self.operation and self.operation.unsafe and _UNSAFE.search(line):
             return (line,)
@@ -899,7 +933,7 @@ class View:
                 return (*clear, line)
             self.results.append(line)
             return clear
-        if STREAM.match(line):
+        if STREAM.match(line) or ARRIVING.match(line):
             return tuple(map(OnScreen, self.overs.feed(line)))
         was = self.p4.active
         shown, leave = self.p4.feed(line)
@@ -927,6 +961,12 @@ class View:
     def _line(self, line: str):
         if not line.strip():
             return ()
+        if line.lstrip().startswith('!! uncertain timestamp loss estimate:') and not problem(line):
+            notice = '  Audio timestamps suggest a gap. Capture loss is unconfirmed. Estimates are in the session log.\n'
+            if notice in self.told:
+                return ()
+            self.told.add(notice)
+            return (OnScreen(notice),)
         if ours := OUR_MAIL.match(line):
             return (OnScreen(f"         == {ours[1]}\n"),)
         wrong = problem(line)

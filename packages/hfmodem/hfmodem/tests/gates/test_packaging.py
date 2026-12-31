@@ -63,13 +63,14 @@ DISTS = {
 
 # Every subpackage of hfmodem, by equality. Adding one is a deliberate act and has
 # to be recorded here; `host` joins this set when the dialects are extracted.
-TOP = {"kahu", "kite", "ax25", "bbs", "postoffice", "brubru", "caracara", "core", "station", "besra", "kestrel", "lanner", "monitor", "sabir", "shrike",
-       "bateleur", "winlink", "operator", "_operator", "contact", "harrier", "goshawk", "macagua", "melierax", "merlin", "osprey", "peregrine", "radiopost",
+TOP = {"aplomado", "modem73", "kahu", "kite", "ax25", "bbs", "rpoffice", "brubru", "caracara", "core", "station", "besra", "kestrel", "lanner", "monitor", "sabir", "shrike",
+       "bateleur", "mailroom", "winlink", "operator", "_operator", "contact", "harrier", "goshawk", "macagua", "melierax", "merlin", "osprey", "peregrine", "radiopost", "lxmf",
        "ui"}
 
 # Per protocol, so an explicit-list regression cannot ship a modem's top-level
 # modules with nothing under them.
 SUB = {
+    "modem73": set(),
     "ax25": set(),
     "brubru": {"host"},
     # Compact permutation recipes and their reproducible generator sources.
@@ -79,18 +80,22 @@ SUB = {
     "kestrel": {"arq", "banks", "coding", "host", "rx", "tx", "vara"},
     "besra": {"arq", "burst", "dsp", "fec", "frame", "host", "phy", "sim"},
     "sabir": {"arq", "compress", "dsp", "fec", "floor", "frame", "host", "phy", "sim"},
-    # Physical layers are flat; ALE, STANAG 5066, selcall and DSC have subpackages.
-    "bateleur": {"ale", "dsc", "s5066", "selcall"},
+    # Physical layers are flat; ALE, STANAG 5066, selcall, DSC and
+    # fast link setup have subpackages.
+    "bateleur": {"ale", "dsc", "flsu", "s5066", "selcall"},
 }
 
 # Every reviewed non-Python wheel resource, by equality. The compact C2 swap
 # recipes travel with the generator. Private recordings
 # do not ship in wheels.
 WHEEL_DATA = {
+    "hfmodem/compat.toml",
     "hfmodem/kahu/pexit.c",
     "hfmodem/kahu/assets/tables.json",
     "hfmodem/shrike/c2proof/s_random.c",
+    "hfmodem/rpoffice/templates.json",
     "hfmodem/goshawk/format.json",
+    "hfmodem/aplomado/ldpc-shifts.json",
     "hfmodem/osprey/T1.json",
     "hfmodem/osprey/graphs.dat",
     *(f"hfmodem/caracara/assets/{name}.flac" for name in
@@ -110,7 +115,7 @@ KITE_PATTERNS = "hfmodem/kite/patterns.bin"
 WHEEL_DATA.add(KITE_PATTERNS)
 
 CARACARA_NETS = "hfcaracara/caracara.npz"
-CARACARA_DATA = {CARACARA_NETS, "hfcaracara/train/librivox.tsv"}
+CARACARA_DATA = {CARACARA_NETS, "hfcaracara/nora.npz", "hfcaracara/pace.npz", "hfcaracara/train/librivox.tsv"}
 #: Only the nets are under it, and only their package carries it.
 NETS_LICENCE = "LICENSES/CC-BY-SA-4.0.txt"
 
@@ -222,6 +227,16 @@ def test_wheel_has_no_stowaways(dist, wheels):
     assert pkg in top, f"the package itself is missing from {dist}: {sorted(top)}"
 
 
+def test_creance_wheel_contains_only_the_monitor_and_cli(wheels):
+    names = {name for name in wheels("creance").namelist() if name.startswith("creance/")}
+    source = REPO / "packages/creance"
+    expected = {"creance/__init__.py", "creance/cli.py"}
+    expected.update(p.relative_to(source).as_posix()
+                    for p in (source / "creance/monitor").rglob("*.py"))
+    assert names == expected
+    assert "creance/monitor/driver.py" in names
+
+
 def test_hfmodem_carries_every_subpackage(wheels):
     wheel = wheels("hfmodem")
     got = {n.split("/")[1] for n in wheel.namelist()
@@ -251,8 +266,9 @@ def test_the_hfmodem_wheel_carries_only_reviewed_data(wheels):
 
 
 def test_the_nets_are_in_their_own_wheel(wheels):
-    source = REPO / "packages/hfcaracara" / CARACARA_NETS
-    assert wheels("hfcaracara").read(CARACARA_NETS) == source.read_bytes()
+    for name in CARACARA_DATA:
+        source = REPO / "packages/hfcaracara" / name
+        assert wheels("hfcaracara").read(name) == source.read_bytes()
     assert not any(name.endswith(".npz") for name in wheels("hfmodem").namelist())
 
 
@@ -327,9 +343,7 @@ def test_the_hfmodem_wheel_carries_the_notices_of_its_rust_libraries(wheels):
 
 
 def test_hfhost_wheel_is_stdlib_only(wheels):
-    """hfhost has to run on a machine with a commercial modem and no numpy, and
-    its independence from the modem implementations is what makes creance's
-    grading mean anything. Enforced against the built artifact, not the tree."""
+    """The host clients run independently of the modem implementations."""
     wheel = wheels("hfhost")
     import ast
 

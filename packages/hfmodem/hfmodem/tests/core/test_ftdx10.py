@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-from hfmodem.core.ftdx10 import filter_commands, normal, read_filters, session_frequency
+from hfmodem.core.ftdx10 import normal, read_filters
 from hfmodem.core.rigs import RIGS
 
 
@@ -8,9 +8,12 @@ def test_profile_defaults_and_configurable_cat_fields():
     assert RIGS['ftdx10']['rx_width_hz'] == 4000
     assert RIGS['ftdx10']['roofing_hz'] == 12000
     assert RIGS['ftdx10']['if_shift_hz'] == 500
-    assert filter_commands() == ('RF01;', 'SH0021;', 'IS00+0500;')
-    assert filter_commands(dict(rx_width_hz=3000, roofing_hz=3000)) == ('RF02;', 'SH0018;')
-    assert filter_commands(dict(rx_width_hz=3000, roofing_hz=3000, if_shift_hz=-250))[2] == 'IS00-0250;'
+    from hfmodem.core.rxwidth import Filter, listening
+    profile = RIGS['ftdx10']
+    assert list(listening(profile).registers(profile)) == [
+        ('RF0', '1', '6'), ('NA0', '0', '0'), ('SH0', '021', '021'), ('IS0', '0+0500', '0+0500')]
+    assert list(Filter(3000, -250, 3000).registers(profile)) == [
+        ('RF0', '2', '7'), ('NA0', '0', '0'), ('SH0', '018', '018'), ('IS0', '0-0250', '0-0250')]
 
 
 def test_the_if_shift_reads_from_the_rigs_own_answer():
@@ -38,20 +41,26 @@ def test_ssb_only_index_is_unverified_in_data():
     assert read_filters('SH0023; RF06;') == (None, 12000)
 
 
-def test_frequency_echo_and_vfo_b_reply_are_not_dial_evidence():
-    from hfmodem.core.ftdx10 import session_frequency
+def frequency(reply):
+    from hfmodem.core.ftdx10 import daemon_exchange
+    value = daemon_exchange(lambda _: reply)([], ['FA'])['FA']
+    return str(int(value)) if value else ''
 
+
+def test_frequency_echo_and_vfo_b_reply_are_not_dial_evidence():
     reply = ('send_cmd: FA007101500;\nRPRT 0\n'
              'send_cmd: FA;\nReply: FB007101500;\nRPRT 0')
-    assert session_frequency(reply, daemon=True) == ''
-    assert session_frequency(reply.replace('FB007101500;', 'FA007101500;'), daemon=True) == '7101500'
-    assert session_frequency(reply.replace('RPRT 0', 'RPRT -6', 1), daemon=True) == ''
+    assert frequency(reply) == ''
+    assert frequency(reply.replace('FB007101500;', 'FA007101500;')) == '7101500'
+    assert frequency(reply.replace('RPRT 0', 'RPRT -6', 1)) == ''
 
 
 def test_frequency_is_required_before_serial_level_readings():
-    from hfmodem.core.ftdx10 import session_frequency
+    from types import SimpleNamespace
+    from hfmodem.core.ftdx10 import native_exchange
 
-    assert session_frequency('error = dial failed\n0\n0\nSH0021;\nRF06;\nVFOA\nMD0C;') == ''
+    failed = SimpleNamespace(stdout='error = dial failed\n0\n0\nSH0021;\nRF06;\nVFOA\nMD0C;', stderr='', returncode=1)
+    assert native_exchange(lambda *args: failed)([], ['FA']) == {'FA': None}
 
 
 # Hamlib rigctld's own answer to `+\\send_cmd MD0; SH0; RF0; IS0;` then `q`, byte for byte
@@ -61,13 +70,10 @@ READBACK = ('send_cmd: MD0;\nReply: MD0C;\0RPRT 0\nsend_cmd: SH0;\nReply: SH0021
             'RPRT 0\n')
 
 
-def test_rigctlds_readback_verifies_mode_and_filters(capsys):
-    from hfmodem.core.ftdx10 import readback_report
-
-    readback_report(normal(READBACK), daemon=True)
-    assert capsys.readouterr().out == (
-        '  DATA-U verified\n  width 4000 verified\n  roofing filter 12000 verified\n'
-        '  IF shift +500 Hz verified\n')
+def test_rigctlds_readback_verifies_mode_and_filters():
+    from hfmodem.core.ftdx10 import daemon_exchange
+    assert daemon_exchange(lambda _: READBACK)([], ['MD0', 'RF0', 'SH0', 'IS0']) == dict(
+        MD0='C', RF0='6', SH0='021', IS0='0+0500')
 
 
 def test_the_quits_status_is_not_part_of_the_last_answer():
@@ -79,32 +85,98 @@ def test_the_quits_status_is_not_part_of_the_last_answer():
         'get_vfo:\nVFO: VFOA\nRPRT 0')
 
 
-def test_mode_set_status_and_other_receiver_are_never_mode_evidence(capsys):
-    from hfmodem.core.ftdx10 import readback_report
+def test_mode_set_status_and_other_receiver_are_never_mode_evidence():
+    from hfmodem.core.ftdx10 import daemon_exchange
 
-    readback_report(normal(READBACK.replace('Reply: MD0C;\0', 'Reply: ')), daemon=True)
-    readback_report(normal(READBACK.replace('MD0C;', 'MD1C;')), daemon=True)
-    readback_report(normal(READBACK.replace('MD0C;', 'MD02;')), daemon=True)
-    lines = [line for line in capsys.readouterr().out.splitlines() if 'mode' in line]
-    assert lines == ['  !! mode unverified (missing or unknown CAT reply)'] * 2 + [
-        '  !! mode reads 2 (not DATA-U)']
+    for value, expected in [('MD1C;', None), ('', None), ('MD02;', '2')]:
+        exchange = daemon_exchange(lambda _: READBACK.replace('MD0C;', value))
+        assert exchange([], ['MD0']) == {'MD0': expected}
 
 
-def test_serial_readback_reads_the_one_shot_answers(capsys):
-    from hfmodem.core.ftdx10 import readback_report
+def test_serial_readback_reads_the_one_shot_answers():
+    from types import SimpleNamespace
+    from hfmodem.core.ftdx10 import native_exchange
 
-    readback_report('MD0C;\nSH0018;\nRF07;\nIS00+0000;\n')
-    readback_report('SH0021;\nRF06;\nIS00+0500;\n')
-    assert capsys.readouterr().out.splitlines() == [
-        '  DATA-U verified', '  !! width reads 3000', '  !! roofing filter reads 3000',
-        '  !! IF shift reads +0 Hz',
-        '  !! mode unverified (missing or unknown CAT reply)', '  width 4000 verified',
-        '  roofing filter 12000 verified', '  IF shift +500 Hz verified']
+    result = SimpleNamespace(stdout='MD0C;\nSH0018;\nRF07;\nIS00+0000;\n', stderr='', returncode=0)
+    read = native_exchange(lambda *args: result)
+    assert read([], ['MD0', 'RF0', 'SH0', 'IS0']) == dict(MD0='C', RF0='7', SH0='018', IS0='0+0000')
+    result.stdout = 'SH0021;\nRF06;\nIS00+0500;\n'
+    assert read([], ['MD0', 'RF0', 'SH0', 'IS0']) == dict(MD0=None, RF0='6', SH0='021', IS0='0+0500')
 
 
 def test_nul_terminated_daemon_replies_read_as_the_plain_form():
     # Debian's Hamlib on shackbook, 2026-10-10: the dial read back as nothing.
     reply = ('send_cmd: FA003589500;\nReply: RPRT 0\n'
              'send_cmd: FA;\nReply: FA003589500;\0RPRT 0\n')
-    assert session_frequency(reply.replace('\0', ''), daemon=True) == ''
-    assert session_frequency(normal(reply), daemon=True) == '3589500'
+    assert frequency(reply.replace('\0', '')) == ''
+    assert frequency(normal(reply)) == '3589500'
+
+
+def test_only_the_final_dial_query_can_verify_frequency():
+    reply = ('send_raw: 0 FA007101500;\nReply: FA007101500;\nRPRT 0\n'
+             'send_cmd: FA;\nReply: FA007102000;\nRPRT 0')
+    assert frequency(reply) == '7102000'
+    assert not frequency(reply.replace('FA007102000;', ''))
+    assert not frequency(reply.replace('RPRT 0', 'RPRT -6', 1))
+
+
+def test_hamlib_tunes_without_waiting_for_silent_setters():
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import time
+    from contextlib import closing
+
+    import pytest
+
+    from hfmodem.core import ftdx10, native
+    from hfmodem.tests import hermetic
+    from hfmodem.tests.core.fakeyaesu import FakeYaesu
+
+    ctl, daemon = shutil.which('rigctl'), shutil.which('rigctld')
+    if os.name != 'posix' or not ctl or not daemon:
+        pytest.skip('needs Hamlib and pseudo-terminals')
+    with socket.socket() as reservation:
+        reservation.bind(('127.0.0.1', 0))
+        port = reservation.getsockname()[1]
+    hermetic.guard.own_port(port)
+
+    def exchange(batch):
+        with socket.create_connection(('127.0.0.1', port), timeout=8) as conn:
+            conn.sendall(batch.encode())
+            with conn.makefile('rb') as stream:
+                return normal(stream.read().decode())
+
+    for tcp in (False, True):
+        with closing(FakeYaesu('ftdx10', replies={
+                'AI;': 'AI0;', 'PS;': 'PS1;', 'EX030109;': 'EX0301091;', 'KS;': 'KS020;',
+                'IF;': 'IF001007100000+000000C00000;', 'FB;': 'FB007100000;', 'BS05;': None,
+                'MD0;': 'MD02;', 'RF0;': 'RF07;', 'SH0;': 'SH0018;'})) as radio:
+            dial = 14108500
+            if tcp:
+                argv = native.owned_rigctld_argv(daemon, 1042, radio.port, 38400, port, 'ptt_type=None')
+                with subprocess.Popen(argv) as child:
+                    try:
+                        deadline = time.monotonic() + 10
+                        while True:
+                            try:
+                                exchange('q\n')
+                                break
+                            except ConnectionRefusedError:
+                                assert child.poll() is None and time.monotonic() < deadline
+                                time.sleep(.05)
+                        start = time.monotonic()
+                        got = ftdx10.setup(ftdx10.daemon_exchange(exchange), dial, strict=True)
+                        elapsed = time.monotonic() - start
+                    finally:
+                        child.kill()
+            else:
+                def run(*words):
+                    argv = [ctl, '-P', 'NONE', '-m', '1042', '-r', radio.port, '-s', '38400', *map(str, words)]
+                    return subprocess.run(argv, timeout=12, capture_output=True, text=True)
+                start = time.monotonic()
+                got = ftdx10.setup(ftdx10.native_exchange(run), dial, strict=True)
+                elapsed = time.monotonic() - start
+            assert elapsed < 6, (elapsed, radio.log)
+            assert got == dial and radio.replies['FA;'] == 'FA014108500;'

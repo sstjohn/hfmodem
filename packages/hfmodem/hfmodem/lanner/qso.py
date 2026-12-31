@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Keyboard-to-keyboard RTTY on the station rig: the session, with no screen.
-
-The operator keys every over. Nothing here keys on its own, holds traffic for an
-ID or caps an over, but for a Windows keying line, where a longer key would end
-the process; the watchdog's drop is its only unkey of its own. Transmit tones are
-fixed, and AFC never walks the receive pair more than `AFC_BOUND_HZ` from them.
-"""
+"""Keyboard contacts on the station radio. The operator opens each over."""
 from __future__ import annotations
 
 import argparse
@@ -80,7 +74,8 @@ class _Tape:
     """On the FTDX10 the monitored transmit audio is the record of our own side of the
     QSO, so the half-duplex flush must not reach the recording."""
 
-    def __init__(self, lane, tx, audio):
+    def __init__(self, lane, tx, audio, mode):
+        self.mode = mode.upper()
         self.lane, self.rate, self.tx, self.audio = lane, lane.rate, tx, audio
 
     def push(self, block):
@@ -91,13 +86,13 @@ class _Tape:
                                        clock_uncertainty_s=None if getattr(
                                            self.audio, 'timestamp_limitation', None) else 0.))
         except Exception as exc:
-            self.lane.session.report_later(f'Recording RTTY RX: {exc}')
+            self.lane.session.report_later(f'Recording {self.mode} RX: {exc}')
 
     def push_tx(self, first_sample, pcm):
         try:
             self.tx.push(first_sample, pcm)
         except Exception as exc:
-            self.tx.session.report_later(f'Recording RTTY TX: {exc}')
+            self.tx.session.report_later(f'Recording {self.mode} TX: {exc}')
 
     def flush_to(self, card_index: int) -> None:
         pass
@@ -224,6 +219,14 @@ class _Contacts:
 
 
 class Session:
+    mode = 'rtty'
+    macros = MACROS
+    rx_block_s = RX_BLOCK_S
+    queue_s = QUEUE_S
+    signal_label = 'mark RF'
+    receive_label = 'the receive pair'
+    paused = False
+
     def __init__(self, audio, keyer, log, *, rate=rtty.AMATEUR, centre_hz=CENTRE_HZ,
                  dial_hz=None, drive=0.5, settle_s=0.04, tr_switch_s=0.07,
                  mycall='', grid='', directory=None, out=None, variant='us',
@@ -254,8 +257,7 @@ class Session:
         self._flight: deque[list] = deque()
         self.pieces: deque[tuple[str, str, bool]] = deque()
         self.lane = audio.subscribe(StreamLane(FS))
-        self.stream = rtty.Stream(baud=rate.baud, mark_hz=self.rx_mark, space_hz=self.rx_space,
-                                  variant=variant, fs=FS, unshift_on_space=usos, reverse=None)
+        self._receiver(usos)
         self._sense = None
         self._out = out or sys.stdout
         self._shout = shout or (lambda line: print(line, file=sys.stderr, flush=True))
@@ -299,7 +301,7 @@ class Session:
         self._sent_tail = ''
         self.id_at = None
         self._lines = {'RX': '', 'TX': ''}
-        self._events = tx_events.TxEvents('rtty')
+        self._events = tx_events.TxEvents(self.mode)
         self._tx_id = 0
         self._threads: list[threading.Thread] = []
         self._running = False
@@ -310,12 +312,12 @@ class Session:
         from hfmodem.core.recording import RecordingSession, resolve_recording
         selection = recording_selection or resolve_recording()
         self.recording = RecordingSession(selection.policy,
-            directory or log.path.parent / f'rtty-{uuid4().hex}',
+            directory or log.path.parent / f'{self.mode}-{uuid4().hex}',
             source=selection.source, report=self.recording_note)
         self._recording_closed = False
         self._record_rx = self.recording.stream('monitored-rx', rate=FS, clock='card')
         self._record_tx = self.recording.stream('submitted-tx', rate=FS, clock='card')
-        self._tape_lane = audio.subscribe(_Tape(self._record_rx, self._record_tx, audio))
+        self._tape_lane = audio.subscribe(_Tape(self._record_rx, self._record_tx, audio, self.mode))
         self._candidate = None
         self._candidate_peer = None
         self._candidate_rx = self._candidate_tx = False
@@ -331,11 +333,18 @@ class Session:
         self.max_over_s = None
         self._submitted_text = ''
         self._over_cq = False
-        self._annotate(f'{rate}, mark {self.tx_mark:g} space {self.tx_space:g} Hz audio'
-                       + (f', mark RF {self.mark_rf_hz} Hz on dial {dial_hz}' if dial_hz else '')
-                       + f', drive {drive:.3f}')
+        self._describe()
         for warning in self.warnings:
             self.alarm(warning, current=False)
+
+    def _receiver(self, usos):
+        self.stream = rtty.Stream(baud=self.rate.baud, mark_hz=self.rx_mark, space_hz=self.rx_space,
+                                  variant=self.variant, fs=FS, unshift_on_space=usos, reverse=None)
+
+    def _describe(self):
+        self._annotate(f'{self.rate}, mark {self.tx_mark:g} space {self.tx_space:g} Hz audio'
+                       + (f', mark RF {self.mark_rf_hz} Hz on dial {self.dial_hz}' if self.dial_hz else '')
+                       + f', drive {self.drive:.3f}')
 
     @property
     def tx_mark(self):
@@ -365,7 +374,7 @@ class Session:
     def _retune(self, centre, why):
         self.rx_centre = centre
         self.stream.retune(self.rx_mark, self.rx_space)
-        self.say(f'rtty: receive pair {self.rx_centre:.1f} Hz '
+        self.say(f'{self.mode}: receive pair {self.rx_centre:.1f} Hz '
                  f'({self.rx_centre - self.tx_centre:+.1f} from ours), {why}')
 
     def _put(self, writer, kind, job, *args, at=None, size=1):
@@ -411,7 +420,7 @@ class Session:
 
     def note(self, text):
         self.pieces.append(('note', text, False))
-        self.say(f'rtty: {text}')
+        self.say(f'{self.mode}: {text}')
 
     def recording_note(self, text):
         """The recorder's warnings go to the event log and to a row of the screen
@@ -422,13 +431,13 @@ class Session:
         also failing leave only the second on screen and in neither log, and the
         screen row cuts a long storage warning at its width."""
         self.recording_trouble = text
-        self.say(f'rtty: {text}')
+        self.say(f'{self.mode}: {text}')
 
     def alarm(self, text, current=True):
         if current:
             self.alarm_text = text
         self.pieces.append(('alarm', text, False))
-        self.say(f'rtty: ALARM {text}')
+        self.say(f'{self.mode}: ALARM {text}')
         if not self.on_screen and not self._pipe.closed:
             self._shout(f'!! {text}')
 
@@ -440,7 +449,7 @@ class Session:
             self._write_line(kind, finished)
 
     def _annotate(self, text):
-        self.say(f'rtty: {text}')
+        self.say(f'{self.mode}: {text}')
         self._transcribe(f'-- {text}')
 
     def _write_line(self, kind, text):
@@ -452,11 +461,14 @@ class Session:
             stamp = datetime.now(timezone.utc).strftime('%H:%M:%S')
             self._put(self._disk, 'transcript', self._transcript.write, f'{stamp}Z {text}\n')
 
+    def unsupported(self, text):
+        return ita2.Encoder(self.variant).feed(text)[1]
+
     def type(self, ch: str) -> bool:
-        """Append to the typeahead; False for a character ITA2 cannot send."""
+        """Append to the typeahead; False for a character the mode cannot send."""
         with self._lock:
             ch = ch.upper()
-            if ita2.Encoder(self.variant).feed(ch)[1]:
+            if self.unsupported(ch) or self.mode == 'cw' and len(ch) != 1:
                 return False
             self.typeahead.append(ch)
             return True
@@ -491,9 +503,9 @@ class Session:
 
     def macro(self, index: int):
         with self._lock:
-            name, text = MACROS[index]
+            name, text = self.macros[index]
             text = self.fill(text)
-            if '{CALL}' in MACROS[index][1] and self.log.current is None:
+            if '{CALL}' in self.macros[index][1] and self.log.current is None:
                 self.note('no {CALL} yet: Ctrl-K takes it from what was received')
             for ch in f'\n{text}\n':
                 self.type(ch)
@@ -536,46 +548,65 @@ class Session:
         with self._lock:
             if self.state != 'rx':
                 return 'an over is already running'
-            if trouble := self._audio_trouble():
-                self.note(f'{trouble}; nothing transmitted')
-                return f'{trouble}; nothing transmitted'
-            self._halted, self._cut, halts = None, None, self._halts
+            return self._burst(resume=False)
+
+    def _check_key(self, centre):
+        return self._audio_trouble()
+
+    def _transmitter(self):
+        return rtty.Transmitter(self.rate, self.tx_mark, self.tx_space,
+                                pull=self._pull, variant=self.variant, fs=FS,
+                                amplitude=self.drive)
+
+    def _burst(self, *, resume):
+        halts = self._halts
+        follow = self.tx_centre if resume else self.next_centre
+        if trouble := self._check_key(follow):
+            self.note(f'{trouble}; nothing transmitted')
+            if resume:
+                self.ended = trouble
+                self._settle(True)
+            return f'{trouble}; nothing transmitted'
+        if not resume:
+            self._halted, self._cut = None, None
             self.alarm_text, self._sent_tail = '', ''
-            try:
-                self.state, self._keying_since = 'keying', time.monotonic()
-                if not self.keyer.key(True, 'rtty over'):
-                    raise _Unconfirmed('PTT did not confirm on key-up')
-                if self._halts != halts:
-                    raise _Overtaken(self._halted)
-                now = int(self.audio.sample_now())
-                self._key_index = now
+        try:
+            if self._halted is not None or self._halts != halts:
+                raise _Overtaken(self._halted)
+            self.state, self._keying_since = 'keying', time.monotonic()
+            if not self.keyer.key(True, f'{self.mode} over'):
+                raise _Unconfirmed('PTT did not confirm on key-up')
+            if self._halts != halts:
+                raise _Overtaken(self._halted)
+            now = int(self.audio.sample_now())
+            self._key_index = now
+            if not resume:
                 self._tx_candidate = self._candidate
                 self.pulled, self.sent, self._submitted_text = 0, 0, ''
                 self._over_cq = bool(re.search(r'\bCQ\b', ''.join(self.typeahead)))
                 self._cq_run |= self._over_cq
-                if (follow := self.next_centre) != self.tx_centre:
-                    self.say(f'rtty: transmit centre {follow:.1f} Hz '
-                             f'({follow - self.tx_centre:+.1f}), following the receive pair')
-                    self.tx_centre = follow
-                self._tx = rtty.Transmitter(self.rate, self.tx_mark, self.tx_space,
-                                            pull=self._pull, variant=self.variant, fs=FS,
-                                            amplitude=self.drive)
-                self._tx_stream = self.audio.arm_stream(now + self._settle_n,
-                                                        round(CAPACITY_S * FS))
-                if self._rsid_code and self._over_cq:
-                    self._lead = rsid.audio(self._rsid_code, self.tx_centre, FS, self.drive)
-                self._lead_n = len(self._lead)
-                self.state = 'tx'
-                self._annotate(f'key-down at card {now}, audio from {self._tx_stream.at}, '
-                               + (f'RSID {rsid.MODES[self._rsid_code]} first, ' if self._lead_n else '')
-                               + (f'mark RF {self.mark_rf_hz} Hz, ' if self.dial_hz else '')
-                               + f'drive {self.drive:.3f}')
-                self._pump()
-            except BaseException as exc:
-                self._abandon(exc)
-                if not isinstance(exc, Exception):
-                    raise
-                return f'key-up failed: {exc}'
+                self._over_since = self._keying_since
+            if follow != self.tx_centre:
+                self.say(f'{self.mode}: transmit centre {follow:.1f} Hz '
+                         f'({follow - self.tx_centre:+.1f}), following {self.receive_label}')
+                self.tx_centre = follow
+            self._tx = self._transmitter()
+            self._tx_stream = self.audio.arm_stream(now + self._settle_n,
+                                                    round(CAPACITY_S * FS))
+            if self._rsid_code and self._over_cq:
+                self._lead = rsid.audio(self._rsid_code, self.tx_centre, FS, self.drive)
+            self._lead_n = len(self._lead)
+            self.state = 'tx'
+            self._annotate(f'key-down at card {now}, audio from {self._tx_stream.at}, '
+                           + (f'RSID {rsid.MODES[self._rsid_code]} first, ' if self._lead_n else '')
+                           + (f'{self.signal_label} {self.mark_rf_hz} Hz, ' if self.dial_hz else '')
+                           + f'drive {self.drive:.3f}')
+            self._pump()
+        except BaseException as exc:
+            self._abandon(exc)
+            if not isinstance(exc, Exception):
+                raise
+            return f'key-up failed: {exc}'
 
     def _abandon(self, exc):
         down = self.halt(f'key-up failed: {exc}')
@@ -592,12 +623,13 @@ class Session:
                    'DOWN NOT CONFIRMED -- unkey the rig by hand'))
 
     def end_over(self):
-        """Finish an active over with a newline after the typed text.
+        """Finish an active over after the typed text.
         Return False without keying if the over has already stopped."""
         with self._lock:
             if self.state != 'tx' or self._halted is not None:
                 return False
-            self.typeahead.append('\n')
+            if self.mode == 'rtty':
+                self.typeahead.append('\n')
             self._tx.finish()
             self.state = 'turnover'
             return True
@@ -663,7 +695,7 @@ class Session:
             self._candidate_rx = self._candidate_tx = False
             self._candidate_heard = ''
             self.recording.begin(self._candidate, {'card': int(self.audio.samples)},
-                                 provisional=True, peer=call, protocol='rtty')
+                                 provisional=True, peer=call, protocol=self.mode)
             self.note(f'QSO with {call}, serial {self.log.serial:03d}')
             return call
 
@@ -677,7 +709,7 @@ class Session:
             self._end_candidate('disconnect', operator=True)
             current = self.log.current
             self.log.current = replace(current, call=call or current.call, started=started or current.started)
-            qso, record = self.log.record(mode='RTTY', freq_hz=freq_hz or self.mark_rf_hz or 0,
+            qso, record = self.log.record(mode=self.mode.upper(), freq_hz=freq_hz or self.mark_rf_hz or 0,
                                           rst_sent=rst_sent, rst_rcvd=rst_rcvd, srx=srx)
             self.recording.after_pending(
                 lambda: self._contacts.add(f'{qso.call}, serial {qso.serial:03d}', record))
@@ -715,7 +747,7 @@ class Session:
             stream = self.stream
             stream.set_polarity(reverse)
             self._sense = stream.reverse, stream.automatic
-            self.say(f'rtty: reading {self.polarity}')
+            self.say(f'{self.mode}: reading {self.polarity}')
 
     def toggle_usos(self):
         with self._lock:
@@ -746,8 +778,10 @@ class Session:
     def set_net(self, net):
         with self._lock:
             self.net = net
-            self.note(f'NET {self.net}: transmit '
-                      + ('follows the receive pair' if self.net_follows else 'stays on its tones'))
+            self.note(f'NET {self.net}: transmit ' + self._net_description())
+
+    def _net_description(self):
+        return 'follows the receive pair' if self.net_follows else 'stays on its tones'
 
     def reacquire(self):
         with self._lock:
@@ -790,7 +824,7 @@ class Session:
             self.drive = min(1.0, self.drive * 10 ** (db / 20))
             if self._tx is not None:
                 self._tx.amplitude = self.drive
-            self.say(f'rtty: drive {self.drive:.3f}'
+            self.say(f'{self.mode}: drive {self.drive:.3f}'
                      + (f', above the chain tx_drive {self.drive_ceiling:.3f}'
                         if self.drive > self.drive_ceiling else ''))
 
@@ -812,6 +846,9 @@ class Session:
         self.pulled += 1
         return self._flight[-1][0]
 
+    def display(self, ch):
+        return ch
+
     def _sent(self, progress, cut):
         """Characters whose last frame left the card before capture index `cut`."""
         while self._flight and self._flight[0][1] is not None:
@@ -823,7 +860,7 @@ class Session:
             self._submitted_text = (self._submitted_text + ch)[-2000:]
             self._over_cq |= bool(re.search(r'\bCQ\b', self._submitted_text))
             self._cq_run |= self._over_cq
-            self._show('TX', ch)
+            self._show('TX', self.display(ch))
             self._sent_tail = (self._sent_tail + ch)[-32:]
             if self.mycall and self._sent_tail.endswith(self.mycall):
                 self.id_at = done
@@ -832,7 +869,7 @@ class Session:
         tx, stream = self._tx, self._tx_stream
         if stream.closed:
             return
-        want = round(QUEUE_S * FS) - stream.queued
+        want = round(self.queue_s * FS) - stream.queued
         if want <= 0:
             return
         if len(self._lead):
@@ -841,6 +878,8 @@ class Session:
             return
         start = tx.position
         chunk = tx.render(want)
+        if self.mode == 'cw' and self._flight:
+            self._flight[-1][1] = tx.scheduled
         if tx.end is not None:
             chunk = chunk[:max(0, tx.end - start)]
         stream.write(chunk)
@@ -862,8 +901,13 @@ class Session:
         if stream.drained_at(progress) and now >= progress.end:
             self._unkey('turned over')
 
-    def _unkey(self, why):
-        self.ended = why
+    def _tx_fields(self):
+        return dict(rate=str(self.rate), mark_hz=self.tx_mark, space_hz=self.tx_space,
+                    mark_rf_hz=self.mark_rf_hz)
+
+    def _unkey(self, why, *, pause=False):
+        if not pause:
+            self.ended = why
         cut = self._cut if self._cut is not None else self.audio.cut_now()
         down = self.keyer.key(False)
         stream, outcome = self._tx_stream, 'sent'
@@ -888,18 +932,22 @@ class Session:
             outcome, logged_end = 'interrupted', int(self._cut)
         self._events.record('completed', self._tx_id, outcome=outcome, start_index=stream.at,
                             end_index=logged_end, key_index=self._key_index, drive=self.drive,
-                            rate=str(self.rate), mark_hz=self.tx_mark, space_hz=self.tx_space,
-                            mark_rf_hz=self.mark_rf_hz)
+                            **self._tx_fields())
         for line in self._events.lines():
             self._put(self._pipe, 'event log', self._print, line)
         if down:
-            self.say(f'rtty: unkeyed at card {int(cut)}, audio {stream.at}-{end}: {why}')
+            self.say(f'{self.mode}: unkeyed at card {int(cut)}, audio {stream.at}-{end}: {why}')
         else:
             self.alarm(f'PTT DOWN NOT CONFIRMED at card {int(cut)} ({why}) '
                        '-- unkey the rig by hand')
         self._mute_until = end + self._tr_n
         apart = abs(self.rx_centre - self.tx_centre) > ACQUIRE_SPAN_HZ
         self._acquire = (self._mute_until + round(ACQUIRE_S * FS), self.rx_centre if apart else self.tx_centre)
+        if pause and down and outcome == 'sent' and self._halted is None:
+            self._tx = self._tx_stream = None
+            return
+        if pause:
+            self.ended = self._halted or 'break-in failed'
         self._settle(down)
 
     def _settle(self, down):
@@ -973,7 +1021,7 @@ class Session:
                 self._queue(np.zeros(gap, np.float32), np.zeros(gap, bool))
             self._rx_next = at + len(samples)
             index = at + np.arange(len(samples))
-            keyed_from = self._key_index if self.state != 'rx' else math.inf
+            keyed_from = self._key_index if self.state != 'rx' and not self.paused else math.inf
             valid = (index >= self._mute_until) & (index < keyed_from)
             for fault in chunk.faults:
                 if fault.cause != 'flush':
@@ -981,19 +1029,22 @@ class Session:
             heard = np.where(valid, samples, 0).astype(np.float32)
             self._queue(heard, valid)
             self._remember(heard)
-        if self._rx_pending_n >= RX_BLOCK_S * FS:
+        if self._rx_pending_n >= self.rx_block_s * FS:
             audio = np.concatenate([a for a, _ in self._rx_pending])
             valid = np.concatenate([v for _, v in self._rx_pending])
             self._rx_pending, self._rx_pending_n = [], 0
-            self.stream.feed(audio, valid=valid)
-            self._decoded(self.stream.events)
-            if self._rsid is not None:
-                self._identified(self._rsid.push(audio))
-            sense = self.stream.reverse, self.stream.automatic
-            if sense != self._sense:
-                if self._sense is not None or self.stream.reverse:
-                    self.say(f'rtty: reading {self.polarity}')
-                self._sense = sense
+            self._read(audio, valid)
+
+    def _read(self, audio, valid):
+        self.stream.feed(audio, valid=valid)
+        self._decoded(self.stream.events)
+        if self._rsid is not None:
+            self._identified(self._rsid.push(audio))
+        sense = self.stream.reverse, self.stream.automatic
+        if sense != self._sense:
+            if self._sense is not None or self.stream.reverse:
+                self.say(f'{self.mode}: reading {self.polarity}')
+            self._sense = sense
 
     def _identified(self, bursts):
         for burst in bursts:
@@ -1030,16 +1081,19 @@ class Session:
                 self.hear(event)
             if not (event.accepted and event.text):
                 continue
-            self._heard = (self._heard + event.text)[-2000:]
-            if self._candidate is not None and self.mycall:
-                self._candidate_heard = (self._candidate_heard + event.text)[-2000:]
-                addressed = re.search(rf'(?<![A-Z0-9/]){re.escape(self.mycall)}'
-                                      rf'(?:\s+{re.escape(self.mycall)})*'
-                                      rf'\s+DE\s+{re.escape(self._candidate_peer)}(?=[\s.,;:!?])',
-                                      self._candidate_heard)
-                if addressed:
-                    self._candidate_rx = True
-            self._show('RX', event.text, read < self.squelch or not event.shift_known)
+            self._received(event.text, read < self.squelch or not event.shift_known)
+
+    def _received(self, text, dim=False):
+        self._heard = (self._heard + text)[-2000:]
+        if self._candidate is not None and self.mycall:
+            self._candidate_heard = (self._candidate_heard + text)[-2000:]
+            addressed = re.search(rf'(?<![A-Z0-9/]){re.escape(self.mycall)}'
+                                  rf'(?:\s+{re.escape(self.mycall)})*'
+                                  rf'\s+DE\s+{re.escape(self._candidate_peer)}(?=[\s.,;:!?])',
+                                  self._candidate_heard)
+            if addressed:
+                self._candidate_rx = True
+        self._show('RX', text, dim)
 
     def _track(self):
         if self.state != 'rx':
@@ -1100,9 +1154,12 @@ class Session:
         def column(hz):
             return int(np.clip((hz - edges[0]) / 800 * width, 0, width - 1))
 
-        tx, rx = ((self.tx_mark, 'm'), (self.tx_space, 's')), ((self.rx_mark, 'M'), (self.rx_space, 'S'))
+        tx, rx = self._markers()
         apart = any(abs(t - r) > 800 / width for (t, _), (r, _) in zip(tx, rx))
         return strip, [(column(hz), letter) for hz, letter in (*tx * apart, *rx)]
+
+    def _markers(self):
+        return ((self.tx_mark, 'm'), (self.tx_space, 's')), ((self.rx_mark, 'M'), (self.rx_space, 'S'))
 
     def step(self):
         self._beat = time.monotonic()
@@ -1115,14 +1172,14 @@ class Session:
         """Admission, asked just before the request is sent, rejects a read when it
         sees keying; a dispatch can race that transition, and a late reply is
         discarded. PTT is the RTS line, which a CAT read cannot hold or delay."""
-        if self.state != 'rx':
+        if self.state != 'rx' and not self.paused:
             return
-        hz = self._dial_reader(lambda: self.state == 'rx')
+        hz = self._dial_reader(lambda: self.state == 'rx' or self.paused)
         with self._lock:
-            if hz and hz != self.dial_hz and self.state == 'rx':
+            if hz and hz != self.dial_hz and (self.state == 'rx' or self.paused):
                 moved = self.dial_hz is not None
                 self.dial_hz = hz
-                self._annotate(f'dial {hz}, mark RF {self.mark_rf_hz} Hz')
+                self._annotate(f'dial {hz}, {self.signal_label} {self.mark_rf_hz} Hz')
                 if moved:
                     # Tuning brings a station onto our tones: listen there again.
                     if self.rx_centre != self.tx_centre:
@@ -1242,8 +1299,14 @@ class _Unconfirmed(Exception):
 
 def parser():
     ap = argparse.ArgumentParser(prog='python -m hfmodem.lanner.qso',
-                                 description='keyboard-to-keyboard RTTY on the station rig; '
+                                 description='keyboard-to-keyboard RTTY or CW on the station rig; '
                                              'the operator keys every over')
+    from hfmodem.core.morse import hang_seconds
+    ap.add_argument('--cw', action='store_true', help='send and read Morse')
+    ap.add_argument('--tone', type=int, default=700)
+    ap.add_argument('--wpm', type=int, default=20)
+    ap.add_argument('--hang', type=hang_seconds)
+    ap.add_argument('--power', type=float)
     ap.add_argument('--rate', default=str(rtty.AMATEUR), metavar='BAUD/SHIFT[/STOP]')
     ap.add_argument('--centre', type=float, default=CENTRE_HZ, metavar='HZ',
                     help='audio centre of our tones; mark is centre + shift/2')
@@ -1335,11 +1398,20 @@ def _run_session(args, admission, held) -> int:
     from hfmodem.lanner import page, terminal
     from hfmodem.station.qsolog import QsoLog
 
-    rate = rtty.Rate.parse(args.rate)
-    if args.rsid:
-        rsid_code(rate)
     path = os.environ.get(config.STATION_ENV)
     cfg = config.load(path, rig_name=args.rig) if path and Path(path).is_file() else None
+    if args.cw:
+        from .cw import CwSession
+        from hfmodem.core.morse import check
+        check(args.wpm, args.tone, args.dial, cfg, args.power)
+        session_class = CwSession
+        options = dict(wpm=args.wpm, tone=args.tone, hang=args.hang, cfg=cfg, power=args.power)
+    else:
+        rate = rtty.Rate.parse(args.rate)
+        if args.rsid:
+            rsid_code(rate)
+        session_class = Session
+        options = dict(rate=rate, centre_hz=args.centre, announce=args.rsid)
     profile = cfg.resolved_profile if cfg else rigs.resolve_profile(args.rig)[1]
     timing = rigs.resolve_tx_timing(rig=args.rig, station_path=path if cfg else '')
     mycall = (args.mycall or (cfg.station.mycall if cfg else '')).upper()
@@ -1347,7 +1419,7 @@ def _run_session(args, admission, held) -> int:
     if args.drive is not None:
         drive = args.drive
     else:
-        drive = cfg.contact_drive() if cfg else levels.TX_DRIVE
+        drive = cfg.contact_drive(power_w=args.power) if cfg else levels.TX_DRIVE
     if not mycall:
         print('warning: no callsign: [station] mycall is unset and --mycall was not given, '
               'so {MYCALL} sends nothing', file=sys.stderr)
@@ -1389,7 +1461,7 @@ def _run_session(args, admission, held) -> int:
 
     longest = cfg.rig.voice_max_key_s if cfg else VOICE_KEY_S
     by_line = args.ptt_device not in (CAT_DEVICE, VOX_DEVICE)
-    keyer = keying.keyer(args.ptt_device, log, alarm, claim_fd=admission.claim, technique='rtty',
+    keyer = keying.keyer(args.ptt_device, log, alarm, claim_fd=admission.claim, technique=session_class.mode,
                          max_key_s=longest if cfg or by_line else None)
     audio = StationAudio(input_device=find_device(args.audio_in, 'in', required=True),
                          output_device=find_device(args.audio_out, 'out', required=True),
@@ -1418,16 +1490,16 @@ def _run_session(args, admission, held) -> int:
         keyer.arm()
         audio.open()
         admission.opened()
-        session = Session(audio, keyer, QsoLog(args.adif, mycall, grid=grid, contest=args.contest),
-                          rate=rate, centre_hz=args.centre, dial_hz=args.dial, drive=drive,
+        session = session_class(audio, keyer, QsoLog(args.adif, mycall, grid=grid, contest=args.contest),
+                          **options, dial_hz=args.dial, drive=drive,
                           settle_s=0. if args.ptt_device == CAT_DEVICE else profile['settle'], tr_switch_s=profile['tr_switch_s'],
                           mycall=mycall, grid=grid, directory=args.session, out=out,
                           dial_reader=rigctld_dial if args.dial else None,
                           warnings=args.warn, shout=shout,
                           owner=owner_fd(),
-                          parent=args.launcher, announce=args.rsid,
+                          parent=args.launcher,
                           recording_selection=getattr(args, 'recording_selection', None))
-        if os.name == 'nt' and by_line:
+        if args.cw or os.name == 'nt' and by_line:
             session.max_over_s = longest
         try:
             return face.run(session)

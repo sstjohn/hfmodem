@@ -161,4 +161,4 @@ def test_setup_scans_reuse_shared_analysis_after_an_odd_block(monkeypatch):
     assert stream(hs, io, rng.normal(0, .1, 5 * M.FS), 960) is None
     for name, limit in limits.items():
         assert full[name] < limit * whole[name], (name, full, whole)
-    assert max(poll_windows) <= A._POLL_MIN + A._GRANT_FRESH_S * M.FS + M.HOP
+    assert max(poll_windows) <= A._POLL_MIN + A._POLL_FRESH_S * M.FS + M.HOP

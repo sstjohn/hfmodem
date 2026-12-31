@@ -206,28 +206,7 @@ def pick_targets(csv_path: Path, grid: str, band: str, limit: int,
 
 
 class Cat:
-    """The session's rigctld: drained reads for tuning, and :class:`Rig` for the key.
-
-    The drained read matters and was learned the hard way — an undrained socket
-    returns the previous command's reply, so a readback can silently describe
-    something else — and it is bought with a fixed settling wait after every command.
-    That wait is affordable for frequency and mode, which happen between
-    transmissions. It is not affordable anywhere near PTT: ``key`` used to command
-    the transmitter and then read it back through two of those waits, which put
-    2.21 s of unmodulated carrier on a shared band before the first dit of every
-    identification. Nothing about the drain discipline required that, so PTT is not
-    on this socket at all.
-
-    It keys because the session must be able to *stop* keying. The attempt runs as a
-    child process which owns PTT while it lives; if it dies at the wrong moment —
-    killed on timeout, say — its own unkey handlers die with it, and only the parent
-    is left to drop the transmitter. That job already has an implementation with a
-    bounded key-up, an unkey confirmed against the PTT line and repeated to a
-    deadline, and an independent watchdog, so this borrows :class:`Rig` rather than
-    keeping a second one in step with it. The second one had drifted: its unkey spent
-    7.5 s on three attempts with no deadline at all, which is the shape of the bug
-    that held this station's FT-891 on the air on 2026-07-28.
-    """
+    """Tune between attempts. The parent's independent line keyer can unkey a failed child."""
 
     def __init__(self, hostport: str, wait: float = 1.1, armed: bool = False,
                  ptt_device: str | None = None) -> None:
@@ -244,7 +223,6 @@ class Cat:
             raise ValueError(f"--rigctld {hostport!r} has no port — give one explicitly "
                              "(the station's rigctld is 127.0.0.1:4532)")
         self._s = socket.create_connection((host, int(port)), timeout=8)
-        self._s.setblocking(False)
         self._wait = wait
         try:
             # Rig.armed owns the line's lifetime; constructing it must not open
@@ -257,43 +235,37 @@ class Cat:
             raise
         self._stop = threading.Event()
 
-    # -- tuning, on this session's own connection ------------------------------
-    def _drain(self) -> None:
-        try:
-            while self._s.recv(4096):
-                pass
-        except BlockingIOError:
-            pass
-
     def cmd(self, text: str) -> str:
-        self._drain()
-        self._s.setblocking(True)
+        """Consume the complete reply before sending another command on this socket."""
+        self._s.settimeout(self._wait)
         self._s.sendall(text.encode())
-        time.sleep(self._wait)
-        self._s.setblocking(False)
-        out = b""
-        try:
-            while chunk := self._s.recv(4096):
-                out += chunk
-        except BlockingIOError:
-            pass
-        return out.decode(errors="replace").strip()
+        data = bytearray()
+        count = 2 if text == "m\n" else 1
+        while data.count(b"\n") < count:
+            block = self._s.recv(4096)
+            if not block:
+                raise RuntimeError("rigctld closed the tuning connection")
+            data.extend(block)
+            if data.startswith(b"RPRT") and b"\n" in data:
+                break
+        return data.decode(errors="replace").strip()
 
     def qsy(self, hz: int) -> None:
-        reply = self.cmd(f"F {hz}\n")
-        if not reply.startswith("RPRT 0"):
-            raise RuntimeError(f"QSY to {hz} refused: {reply!r}")
-        time.sleep(0.4)
-        back = self.cmd("f\n").strip()
-        # Against the station's one tolerance rather than by string equality.
-        # `!=` on the reply text is roughly twenty times stricter than the figure
-        # every other transmit path here is held to, and stricter by accident: it
-        # refuses a rig that reads back a hertz off, which this one measurably
-        # does not, while saying nothing about how far off is too far.
-        try:
-            off = abs(int(back) - hz)
-        except ValueError:
-            raise RuntimeError(f"dial reads {back!r}, expected {hz}") from None
+        from hfmodem.core.dialcheck import point
+
+        def read():
+            value = self.cmd("f\n").strip()
+            return int(value) if value.isdigit() else None
+
+        def write(hz):
+            reply = self.cmd(f"F {hz}\n")
+            if not reply.startswith("RPRT 0"):
+                raise RuntimeError(f"QSY to {hz} refused: {reply!r}")
+
+        back = point(hz, read, write)
+        if back is None:
+            raise RuntimeError(f"dial unreadable, expected {hz}")
+        off = abs(back - hz)
         if off > band.QSY_TOLERANCE_HZ:
             raise RuntimeError(f"dial reads {back}, expected {hz} "
                                f"({off} Hz off, over {band.QSY_TOLERANCE_HZ})")
@@ -306,32 +278,22 @@ class Cat:
         return self.rig.model()
 
     def mode(self) -> tuple[str, int]:
-        """``(mode, passband Hz)``. Bare ``m`` answers on two lines; the drained
-        read takes both, so neither becomes the next command's reply."""
         lines = self.cmd("m\n").splitlines()
         got = lines[0].strip() if lines else ""
         pb = lines[1].strip() if len(lines) > 1 else ""
         return got, (int(pb) if pb.isdigit() else 0)
 
     def set_mode(self, mode: str, passband: int, min_passband: int) -> tuple[str, int]:
-        """Put the rig in a data mode and prove it took.
+        from hfmodem.core import dialcheck
+        from hfmodem.core.rxreadiness import RadioMode
 
-        Nothing else in the session did this, so the emission went out in
-        whatever mode the radio was last left in — and on an FT-891 a voice USB
-        mode routes the microphone instead of the USB codec, keying an
-        unmodulated carrier for the full length of every burst.
+        def write(mode, width):
+            reply = self.cmd(f"M {mode} {int(width)}\n")
+            if not reply.startswith("RPRT 0"):
+                raise RuntimeError(f"mode {mode}/{width} Hz refused: {reply!r}")
 
-        The passband is asked for and then only required to be wide enough:
-        a rig offers a discrete ladder of filters (the FT-891's widest PKTUSB is
-        2.4 kHz) and answers with the one it actually selected, so demanding the
-        requested number back would fail on a perfectly correct set. What has to
-        be true is that the filter is not narrower than the emission.
-        """
-        reply = self.cmd(f"M {mode} {int(passband)}\n")
-        if not reply.startswith("RPRT 0"):
-            raise RuntimeError(f"mode {mode}/{passband} Hz refused: {reply!r}")
-        time.sleep(0.4)
-        got, got_pb = self.mode()
+        actual = dialcheck.mode(mode, passband, lambda: RadioMode(*self.mode(), ''), write)
+        got, got_pb = actual.mode, actual.passband_hz
         if got != mode:
             raise RuntimeError(f"mode reads {got!r}, expected {mode!r}")
         if got_pb < min_passband:
@@ -829,7 +791,7 @@ def session() -> int:
             try:
                 got, got_pb = cat.set_mode(args.mode, args.passband, min_passband)
                 print(f"mode: {got} / {got_pb} Hz")
-            except RuntimeError as e:
+            except (RuntimeError, OSError) as e:
                 print(f"mode not confirmed: {e}")
                 if args.arm:
                     print(f"REFUSING TO ARM: the rig will not confirm {args.mode} — in a voice "
@@ -905,7 +867,7 @@ def session() -> int:
                         # 40 m says nothing about 30 m.
                         cat.set_mode(args.mode, args.passband, min_passband)
                         hold_dial(dial, cat.rig.freq, cat.qsy, error=RuntimeError)
-                    except RuntimeError as e:
+                    except (RuntimeError, OSError) as e:
                         print(f"  {e} — skipping")
                         continue
                     if not cat.line_held:

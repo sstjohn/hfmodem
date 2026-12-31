@@ -31,6 +31,11 @@ class HeldSession(Session):
             return self.ladder.index(self.held)
         return super().choose_rung(desired, now)
 
+    def data_rung(self, reply_count):
+        if self.held in self.ladder:
+            return self.ladder.index(self.held)
+        return super().data_rung(reply_count)
+
     def linked_burst(self):
         if self.held in self.ladder:
             self.grant = self.want = self.ladder.index(self.held)

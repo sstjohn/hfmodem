@@ -59,7 +59,21 @@ def input_device(cfg=None):
     return station.AUDIO_DEVICE
 
 
-def tune(dial_hz, run=None, *, descriptor=None):
+def tune(dial_hz, run=None, *, descriptor=None, cat=None):
+    from hfmodem.core.dialcheck import point
+    from hfmodem.core.band import QSY_TOLERANCE_HZ
+    def read():
+        nonlocal dial
+        dial = read_dial(cat, descriptor=descriptor)
+        return dial.hz
+    dial = None
+    got = point(dial_hz, read, lambda hz: _write(hz, run, descriptor))
+    if got is None or abs(got - dial_hz) > QSY_TOLERANCE_HZ:
+        raise RuntimeError(f'DIAL MISMATCH: asked {dial_hz} Hz, read {got}; the monitor has not opened audio.')
+    return dial
+
+
+def _write(dial_hz, run, descriptor):
     """Set only the frequency through the selected rig's CAT interface."""
     if station.cat_ptt(station.RIG_PROFILE):
         return station.driver_command(['F', str(int(dial_hz))], descriptor=descriptor)
@@ -88,14 +102,8 @@ def source(device=None, *, freq_hz=None, dial_hz=None, path=None,
     """
     from creance.monitor import device_source
     cfg = station_config(path)
-    if freq_hz is not None:
-        tune(freq_hz, run=run, descriptor=descriptor)
-    dial = Dial(int(dial_hz), None, '--dial') if dial_hz is not None else read_dial(cat, descriptor=descriptor)
-    if freq_hz is not None:
-        from hfmodem.core.band import QSY_TOLERANCE_HZ
-        if dial.hz is None or abs(dial.hz - freq_hz) > QSY_TOLERANCE_HZ:
-            raise RuntimeError(f'DIAL MISMATCH: asked {freq_hz} Hz, read {dial.hz}; '
-                               'the monitor has not opened audio.')
+    dial = (tune(freq_hz, run, descriptor=descriptor, cat=cat) if freq_hz is not None else
+            Dial(int(dial_hz), None, '--dial') if dial_hz is not None else read_dial(cat, descriptor=descriptor))
     selected_input = device or input_device(cfg)
     if not selected_input:
         raise ValueError(f"[audio.chains.{station.RIG_PROFILE.get('audio_chain', '')}] input is required for capture")

@@ -30,6 +30,12 @@ def base() -> dict:
     return tomllib.loads(EXAMPLE.read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize('width', [True, '500', 500., 0, 1000, 3000])
+def test_the_listener_needs_a_supported_answer_width(width):
+    with pytest.raises(ConfigError, match='answer_bw'):
+        config.parse({**base(), 'listener': {'answer_bw': width}})
+
+
 @pytest.mark.parametrize('enabled', [True, False])
 def test_a_call_vara_cannot_carry_warns_where_vara_is_enabled(enabled, capsys):
     raw = base()
@@ -334,7 +340,7 @@ def test_an_unset_output_device_with_a_protocol_enabled_is_an_error():
 
 def test_control_mode_is_required():
     raw = base(); del raw["station"]["control"]
-    with pytest.raises(ConfigError, match="control is required"):
+    with pytest.raises(ConfigError, match="control is required.*Set control and regulatory"):
         config.parse(raw)
 
 
@@ -819,13 +825,19 @@ def test_a_beacon_minimum_under_five_minutes_is_refused(tmp_path, value):
         config.load(f, environ={})
 
 
-@pytest.mark.parametrize('written, modes', [('["ardop", "vara"]', ('vara', 'ardop')), ('["all"]', None)])
+@pytest.mark.parametrize('written, modes', [
+    ('["ardop", "vara"]', ('vara', 'ardop')),
+    ('["all"]', None),
+    ('["all", "sabir"]', None),
+])
 def test_the_station_file_names_the_modes_of_console_chat(tmp_path, written, modes):
     from hfmodem.contact.chat_channels import MODES
     f = tmp_path / "station.toml"
     f.write_text(EXAMPLE.read_text(encoding="utf-8").replace('[listener]', f'[listener]\nmodes = {written}', 1),
                  encoding="utf-8")
-    assert config.load(f, environ={}).listener.modes == (modes or tuple(MODES))
+    if modes is None:
+        modes = tuple(MODES)
+    assert config.load(f, environ={}).listener.modes == modes
 
 
 @pytest.mark.parametrize('written, said', [('["morse"]', 'morse is not a mode'), ('"vara"', 'must be a list')])

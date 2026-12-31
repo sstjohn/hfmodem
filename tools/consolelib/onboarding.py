@@ -529,21 +529,24 @@ def setup(argv=None):
                   drive=args.drive, power=args.power, transmit=transmit, pskreporter=report,
                   radio=radio, keying=keying)
     print(f'Saved {path}. Setup has not transmitted.')
-    if transmit and rig == 'generic' and 'cat' in radio:
+    if transmit and (sys.platform == 'win32' or (rig == 'generic' and 'cat' in radio)):
         print('On the first call, watch ALC and lower tx_drive in that file if it moves.')
     elif transmit:
         print('Run hfmodem console rig drive to measure the drive at operating power.')
     return 0
 
 
-def eligible(peers, cfg, mode, band=None):
+def eligible(peers, cfg, mode, band=None, *, system='wl'):
     from . import roster
     permitted = roster.licensed(mode, cfg)
     result = []
     for peer in peers:
-        if peer.get('inactive_since') or peer.get('kind', 'mail') != 'mail' or gateways.service(peer) == 'RadioPost':
+        if peer.get('inactive_since') or peer.get('kind', 'mail') != 'mail':
             continue
-        if mode == 'pactor' and peer.get('advertised_mode') and not re.search(r'\b[34]\b', peer['advertised_mode']):
+        listed = gateways.systems(peer)
+        if system not in (listed or ('wl',)):
+            continue
+        if system == 'wl' and mode == 'pactor' and peer.get('advertised_mode') and not re.search(r'\b[34]\b', peer['advertised_mode']):
             continue
         if band and peer['band_m'] != band:
             continue
@@ -583,26 +586,20 @@ def resend_command(mode, args, peer):
 
 
 def inbox():
-    """Show received mail directly, without a logbook server or file format tools."""
-    from hfmodem.winlink.message import Message, MessageError
-    files = sorted((operator.data_root() / 'working').rglob('*.b2f'), key=lambda p: p.stat().st_mtime)
-    messages = []
-    for path in files:
-        if 'mail' not in path.parts:
-            continue
-        try:
-            messages.append((path, Message.parse(path.read_bytes())))
-        except MessageError:
-            continue
-    if not messages:
+    """Show the newest received Winlink mail."""
+    from contextlib import closing
+    from hfmodem.winlink import decompress
+    from hfmodem.winlink.message import Message
+    from . import mail
+    with closing(mail.room()) as store:
+        rows = [r for r in store.inbox() if r['form'] == 'wl' and r['raw']][:10]
+    if not rows:
         print('No received mail saved yet.')
         return 0
-    for path, message in messages[-10:]:
-        print(f'\nFrom: {message.sender}\nSubject: {message.subject}\nDate: {message.get("Date")}')
-        print(message.body.decode('latin-1'))
-        if message.attachments:
-            print('Attachments: ' + ', '.join(a.name for a in message.attachments))
-        print(f'Saved: {path}')
+    for row in reversed(rows):
+        message = Message.parse(decompress(row['raw']))
+        print('\n' + mail.display_message(message, save_with=f"hfmodem mail save {row['id']}"))
+        print(f"Open: hfmodem mail read {row['id']}")
     return 0
 
 
@@ -613,7 +610,10 @@ MAIL_MODEMS = [('PACTOR: steady when signals are weak or fading', 'pactor'),
                ('Data2G', 'data2g'),
                ('Mercury', 'mercury'),
                ('Aether HF', 'aether'),
-               ('Ion HF', 'ion')]
+               ('Ion HF', 'ion'),
+               ('OHF 2800', 'ohf2800'),
+               ('MODEM73', 'modem73'),
+               ('Sabir', 'sabir')]
 
 
 def winlink_parser(verbs=()):
@@ -623,6 +623,8 @@ def winlink_parser(verbs=()):
     rxwidth.add_choice(parser)
     parser.add_argument('mode', nargs='?', choices=[mode for _, mode in MAIL_MODEMS], help='mail modem')
     parser.add_argument('peer', nargs='?', help='gateway callsign or full channel ID')
+    parser.add_argument('--dial', type=int, metavar='HZ', help='USB dial for an OHF 2800 or MODEM73 call')
+    parser.add_argument('--bw', type=int, choices=(500, 2400, 2800), help='width with --dial (MODEM73 2400, OHF 2800 default 2800)')
     parser.add_argument('--band', type=int, help='only gateways on this band, in metres')
     parser.add_argument('--sid', default='', help='client name and version to announce; defaults to [station] client_sid')
     parser.add_argument('--refresh', action='store_true', help='bring the station list up to date first')
@@ -642,9 +644,12 @@ def winlink_parser(verbs=()):
 RECEIVE_ONLY = 'Station is receive-only. Run hfmodem console setup --replace --transmit to enable explicit calls.'
 
 
-def call_words(mode, peer, send=None, client_sid=None, rx_width=None):
+def call_words(mode, peer, send=None, client_sid=None, rx_width=None, *, system='wl'):
     """The console command for one mail call. Without a send it only receives."""
-    words = [mode, 'fly', peer['id'], '--mail', 'wl', '--sense', '--no-witness', '--prepare-radio']
+    words = [mode, 'fly', peer['id'], '--mail', system, '--sense', '--no-witness', '--prepare-radio']
+    if mode in ('ohf2800', 'modem73') and peer.get('manual'):
+        words[2] = peer['call']
+        words += ['--dial', str(peer['dial_hz']), '--bw', str(peer['bw_hz'])]
     if rx_width:
         words += ['--rx-width', rx_width]
     if client_sid is not None:
@@ -680,7 +685,7 @@ def any_radio_plan(cfg, peer):
             *([station.set_by_hand(by_hand)] if by_hand else []), *('On the radio: ' + hint for hint in hints)]
 
 
-def call_plan(cfg, mode, peer, send=None):
+def call_plan(cfg, mode, peer, send=None, *, system='wl'):
     """What one mail call will do, for the operator to read before starting it."""
     from . import station
     if cfg.selected_rig in station._MAIL_DATA_SETTINGS:
@@ -689,7 +694,9 @@ def call_plan(cfg, mode, peer, send=None):
                  f'and key the radio by {cfg.rig.ptt.line.upper()}.']
     else:
         setup = any_radio_plan(cfg, peer)
-    return [f'Winlink · {mode.upper()} mail via {peer["call"]}, {peer["dial_hz"]/1000:.3f}kHz USB. '
+    from hfmodem.core.config import MAIL_SYSTEMS
+    label = 'OHF 2800' if mode == 'ohf2800' else mode.upper()
+    return [f'{MAIL_SYSTEMS[system]} · {label} mail via {peer["call"]}, {peer["dial_hz"]/1000:.3f}kHz USB. '
             + ('Send and receive.' if send else 'Receive mail.'),
             *setup,
             *(['After connecting, ARDOP can wait about 20 seconds to learn whether the gateway has Burst, '
@@ -739,10 +746,16 @@ def winlink(argv, verbs=()):
     from . import roster, modes
     profile = modes.resolve(mode)
     incoming = retry and retry['p2p'] and retry['mode'] == mode and retry['peer'].get('incoming')
-    if args.refresh or args.csv or not incoming and not roster.peers(profile):
+    if args.bw and args.dial is None or args.dial is not None and mode not in ('ohf2800', 'modem73'):
+        raise ValueError('Use --dial HZ and --bw with OHF 2800 or MODEM73.')
+    if args.dial is None and mode != 'ohf2800' and (args.refresh or args.csv or not incoming and not roster.peers(profile)):
         print('Loading the Winlink stations on the air now…')
         print('\n'.join(gateways.refresh([mode], csv_path=args.csv)))
     listed = roster.peers(profile)
+    if args.dial is not None:
+        listed = [gateways.direct(args.peer, args.dial, args.bw, args.band, mode=mode)]
+    elif mode == 'ohf2800' and not listed and not incoming:
+        raise ValueError('Give a call and --dial HZ for OHF 2800.')
     if incoming:
         listed = [retry['peer'], *(p for p in listed if p['id'] != retry['peer']['id'])]
     candidates = eligible(listed, cfg, mode, args.band)
@@ -755,6 +768,9 @@ def winlink(argv, verbs=()):
     if args.peer:
         wanted = args.peer.upper()
         candidates = [p for p in candidates if wanted in (p['id'].upper(), p['call'].upper())]
+    if not args.peer and not retry:
+        from . import mailgate
+        mailgate.book().show(print, 'wl', mode, args.band)
     if not candidates and retry and retry['p2p']:
         raise ValueError(f'This message is for {retry["p2p"]}.')
     if not candidates:

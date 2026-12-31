@@ -15,11 +15,13 @@ import math
 import zlib
 from typing import Optional
 
+from hfmodem.core.contact_end import CallAnswer
 from hfmodem.core.recording import contact_ended, inherit_boundaries
 
 from hfmodem.sabir import compress
 from hfmodem.sabir.arq import ArqConfig, LinkModem, SessionState, wire
 
+from hfmodem.sabir.phy.modem import FS
 from hfmodem.sabir.arq.profiles import EXTENDED, PROFILES
 from hfmodem.sabir.frame.datagram import Fragment, Reassembler, fragment_object
 from collections import deque
@@ -46,6 +48,9 @@ class ModemObserver(abc.ABC):
     @abc.abstractmethod
     def modem_data_received(self, blob: bytes) -> None:
         """A complete record arrived from the air."""
+
+    def modem_transmission(self, state, reason=""):
+        """Station admission, completion or refusal of one burst."""
 
     def modem_busy(self, on: bool) -> None:
         """Channel busy detector -> ``BUSY ON`` / ``BUSY OFF``."""
@@ -121,7 +126,47 @@ class _HostLink(LinkModem):
 
     owner: "SabirModem"
 
+    def _dispatch(self, blocks, body, hdr_fast):
+        if self.owner.calls and self.fsm.state == SessionState.LISTENING:
+            for block in blocks:
+                if block.type == wire.CONNECT:
+                    if block.destination not in self.owner.calls:
+                        return
+                    self.owner.set_identity(block.destination)
+        super()._dispatch(blocks, body, hdr_fast)
+
+    def _transmit(self, wav, frames, fast, profile=None, loaded=False):
+        if queue := getattr(self.owner.air, "queue_burst", None):
+            # A piggybacked ACK and DATA are one data over. CAPS extends the opening control.
+            frame = frames[-1] if profile else frames[0]
+            queue(self.owner, wav, frame, fast, profile)
+            self.airtime_s += len(wav) / FS
+            return len(wav) / FS
+        return super()._transmit(wav, frames, fast, profile, loaded)
+
+    def receipt(self, way, offset, width, chunks, indices, through):
+        tell = getattr(self.owner._observer, 'modem_told', None)
+        if tell is None:
+            return
+        # A rebuild can replace partially acknowledged codewords with overlapping ones.
+        ranges = self._arrived[way]
+        ranges.extend((offset + i*width, offset + i*width + len(chunks[i])) for i in indices)
+        merged = []
+        for start, end in sorted(ranges):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = merged[-1][0], max(end, merged[-1][1])
+            else:
+                merged.append((start, end))
+        self._arrived[way] = merged
+        total = sum(end - start for start, end in merged)
+        if way == 'rx':
+            done = self.owner.acknowledged(through)
+        else:
+            done = self.owner._delivered
+        tell(way, f'acknowledged ack={done}/{total}')
+
     def connected(self, session, peer):
+        self._arrived = dict(tx=[], rx=[])
         super().connected(session, peer)
         self.owner._link_connected(peer)
 
@@ -147,8 +192,11 @@ class _HostLink(LinkModem):
 class SabirModem(ModemCore):
     def __init__(self, air, cfg: ArqConfig | None = None, dd: int = 1):
         self.air = air
+        self.calls = ()
         self.link = _HostLink(cfg or ArqConfig(advertise_gears=EXTENDED), air.clock, dd=dd)
         self.link.owner = self
+        self._answer = None
+        self.tx_refused = False
         self._observer: Optional[ModemObserver] = None
         self._rx = compress.Unpacker()
         self._profile = 0                   # operating profile (HOST-API §7)
@@ -160,7 +208,7 @@ class SabirModem(ModemCore):
         self._snap = None                   # last LinkStats snapshot emitted
         self._tx_base = 0                   # link_bytes_tx at session start
         self._tx_app = 0                    # app-payload bytes submitted, session
-        self._marks: list = [(0, 0)]        # (record_bytes, app_bytes) per Send
+        self._marks = [(0, 0, False)]       # record bytes, application bytes, compressed
         self._pending: list = []            # [msg_id, end_offset] awaiting ACK
         self._objects = deque()
         self._object_pending = False
@@ -178,8 +226,15 @@ class SabirModem(ModemCore):
         self._observer = observer
 
     def stop(self) -> None:
+        if retire := getattr(self.air, "retire", None):
+            retire(self)
         contact_ended(self.fsm, 'Sabir host retired')
         self._observer = None
+
+    def set_calls(self, calls):
+        for call in calls:
+            wire.station_bytes(call)
+        self.calls = tuple(calls)
 
     def set_identity(self, station_id: str) -> None:
         self.fsm.cfg.callsign = station_id.upper()
@@ -200,10 +255,8 @@ class SabirModem(ModemCore):
             raise ValueError("connection already active")
         if self._object_pending:
             raise ValueError("connectionless transmission is pending")
-        def go():
-            self.fsm.cfg.callsign = src.upper()
-            self.fsm.on_host_connect(dst)
-        go()
+        self.fsm.cfg.callsign = src.upper()
+        self.fsm.on_host_connect(dst)
 
     def transmit(self, blob: bytes, msg_id: Optional[int] = None,
                  *, deflate: bool = False) -> bool:
@@ -212,20 +265,19 @@ class SabirModem(ModemCore):
         self._raw_tx += len(blob)
         self.link_bytes_tx += len(rec)
         self._tx_app += len(blob)
-        self._marks.append((self.link_bytes_tx - self._tx_base, self._tx_app))
+        compressed = bool(rec[0] & compress.DEFLATE)
+        self._marks.append((self.link_bytes_tx - self._tx_base, self._tx_app, compressed))
         if msg_id is not None:
             self._pending.append([msg_id, self.link_bytes_tx - self._tx_base])
         self.fsm.on_host_data(rec)
-        return bool(rec[0] & compress.DEFLATE)
+        return compressed
 
     def beacon(self, addressee: int = wire.ALL_CALL) -> None:
         if self._object_pending or self.fsm.state not in (SessionState.DISCONNECTED, SessionState.LISTENING):
             raise ValueError("beacon requires an idle link")
-        def go():
-            bc = wire.Beacon.build(self.fsm._my_capabilities(), self.fsm.cfg.callsign,
-                                   addressee=addressee, profile=self._profile)
-            self.link.send_beacon(bc)
-        go()
+        bc = wire.Beacon.build(self.fsm._my_capabilities(), self.fsm.cfg.callsign,
+                               addressee=addressee, profile=self._profile)
+        self.link.send_beacon(bc)
 
     def configure_data(self, **options):
         allowed = {"data_profile", "receive_profiles", "feedback_iters", "impulse_blank", "bandwidth_hz", "inactivity_timeout_s"}
@@ -247,14 +299,10 @@ class SabirModem(ModemCore):
         if options.get("bandwidth_hz", 2750) not in (500, 1500, 2300, 2750):
             raise ValueError("unsupported bandwidth")
 
-        def apply():
-            if self.fsm.state not in (SessionState.DISCONNECTED, SessionState.LISTENING):
-                return
-            self.fsm.cfg.advertise_gears = names
-            for name, value in options.items():
-                if name != "receive_profiles":
-                    setattr(self.fsm.cfg, name, value)
-        apply()
+        self.fsm.cfg.advertise_gears = names
+        for name, value in options.items():
+            if name != "receive_profiles":
+                setattr(self.fsm.cfg, name, value)
 
     def send_object(self, data, *, destination="*", service=0, data_profile="workhorse",
                     parity=True, repeats=1, message_id=None):
@@ -266,24 +314,19 @@ class SabirModem(ModemCore):
         records = fragment_object(data, self.fsm.cfg.callsign, destination, service=service,
                                   fragment_bytes=32 if p.floor else 1024, parity=parity,
                                   message_id=message_id)
+        # Keep bytes queued and render one packet per air step.
+        packets = [replace(r, source=self.fsm.cfg.callsign).pack() for r in records]
+        self._object_epoch = getattr(self.air, "request_epoch", None)
+        self._objects.extend((packet, data_profile) for _ in range(repeats) for packet in packets)
         self._object_pending = True
-
-        def go():
-            if self._objects or self.fsm.state not in (SessionState.DISCONNECTED, SessionState.LISTENING):
-                self.link.log("object send rejected: modem busy")
-                self._object_pending = False
-                return
-            # Bytes are queued, not multi-minute waveforms. Render one packet
-            # per air step, bounding audio memory independently of file size.
-            packets = [replace(r, source=self.fsm.cfg.callsign).pack() for r in records]
-            self._objects.extend((packet, data_profile) for _ in range(repeats) for packet in packets)
-        go()
         return records[0].message_id
 
     def disconnect(self) -> None:
         self.fsm.on_host_disconnect()
 
     def abort(self) -> None:
+        if hasattr(self.air, "queue_burst"):
+            self.link.outbox.clear()
         self._objects.clear()
         self._object_pending = False
         self.fsm.on_host_abort()
@@ -302,22 +345,26 @@ class SabirModem(ModemCore):
                 "usable": {"fastctl": f.use_fastctl, "pback": f.use_pback,
                            "loading": f.use_loading, "deflate": f.use_deflate}}
 
+    def acknowledged(self, through=None) -> int:
+        """Payload covered by the peer's record offset. A compressed record counts whole."""
+        if through is None:
+            through = self.link_bytes_tx - self._tx_base - self.fsm.tx_pending
+        start = done = 0
+        for end, total, compressed in self._marks:
+            if through < end:
+                body = max(0, through - start - compress.HEADER_BYTES)
+                return done if compressed else min(total, done + body)
+            start, done = end, total
+        return done
+
     def _queued_app_bytes(self) -> int:
-        """Application-payload bytes submitted this session and not yet
-        peer-ACKed (HOST-API §6). `tx_pending` is record bytes -- compressed
-        body plus a 4-byte record header -- so it is mapped back to submitted
-        payload bytes through the per-Send (record, app) marks and reported in
-        the units a host progress bar expects."""
-        confirmed = max(0, (self.link_bytes_tx - self._tx_base)
-                        - self.fsm.tx_pending)
-        app_done = self._tx_app                      # all, if fully drained
-        for (r0, a0), (r1, a1) in zip(self._marks, self._marks[1:]):
-            if confirmed < r1:                       # confirmed lands in (r0,r1]
-                span = r1 - r0
-                app_done = a0 + (a1 - a0) * (confirmed - r0) / span if span \
-                    else a0
-                break
-        return max(0, int(self._tx_app - app_done))
+        """Proportional queue depth for host flow control (HOST-API §6)."""
+        confirmed = max(0, self.link_bytes_tx - self._tx_base - self.fsm.tx_pending)
+        for (r0, a0, _), (r1, a1, _) in zip(self._marks, self._marks[1:]):
+            if confirmed < r1:
+                app_done = a0 + (a1 - a0) * (confirmed - r0) / (r1 - r0)
+                return int(self._tx_app - app_done)
+        return 0
 
     def link_snapshot(self) -> dict:
         """A LinkStats body from live FSM state -- gear, per-group SNR, control
@@ -344,16 +391,23 @@ class SabirModem(ModemCore):
         self._t0 = self.air.clock()
         # Preserve records submitted before CONNECT, including their IDs.
         self._ids_seen = len(self.fsm.stats["ids"])
+        if self.link.outbox and hasattr(self.air, "queue_burst"):
+            self._answer = peer
+        else:
+            self._connected(peer)
+
+    def _connected(self, peer):
         if self._observer:
             self._observer.modem_connected(self.fsm.cfg.callsign, peer,
                                            str(self.fsm.cfg.bandwidth_hz))
             self._observer.modem_capabilities(self.capability_image())
 
     def _link_down(self) -> None:
+        self._answer = None
         self._pending = []                  # undelivered messages abandoned
         self._tx_base = self.link_bytes_tx
         self._tx_app = 0
-        self._marks = [(0, 0)]
+        self._marks = [(0, 0, False)]
         self._snap = None
         if self._observer:
             self._observer.modem_disconnected(self.fsm.disc_reason)
@@ -395,6 +449,23 @@ class SabirModem(ModemCore):
             self._observer.modem_state_changed(state)
 
     # -- air-side port ------------------------------------------------------
+    def transmission(self, state, reason=""):
+        self.tx_refused = state == "refused"
+        if self.tx_refused:
+            from hfmodem.sabir.arq.fsm import DISC_REFUSED
+            self.link.outbox.clear()
+            self._objects.clear()
+            self._object_pending = False
+            if self.fsm.session:
+                self.fsm._finish_disconnected(DISC_REFUSED)
+        elif state == "sent" and self._answer:
+            self._connected(self._answer)
+            self._answer = None
+        if self._observer:
+            if state == "sent" and self.air.kind == wire.ID:
+                self._observer.modem_id_sent(self.fsm.cfg.callsign, self.air.clock())
+            self._observer.modem_transmission(state, reason)
+
     def ptt(self, on: bool) -> None:
         if self._observer:
             self._observer.modem_ptt(on)
@@ -403,12 +474,15 @@ class SabirModem(ModemCore):
         if self._object_pending and not self._objects and not self.link.outbox:
             self._object_pending = False
         if self._objects and not self.link.outbox and self.fsm.state in (SessionState.DISCONNECTED, SessionState.LISTENING):
+            if self._object_epoch != getattr(self.air, "epoch", None):
+                self.transmission("refused", "station moved during object send")
+                return
             packet, profile = self._objects.popleft()
             self.link.send_datagram(packet, profile)
         if not self._observer:
             return
         ids = self.fsm.stats["ids"]
-        if len(ids) > self._ids_seen:
+        if not hasattr(self.air, "queue_burst") and len(ids) > self._ids_seen:
             self._ids_seen = len(ids)
             self._observer.modem_id_sent(self.fsm.cfg.callsign, ids[-1])
         if self.fsm.state == SessionState.CONNECTED:
@@ -428,3 +502,93 @@ class SabirModem(ModemCore):
             if material != self._snap:
                 self._snap = material
                 self._observer.modem_link_stats(snap)
+
+
+class MailModem(ModemObserver):
+    """One outgoing station mail call, with all modem commands on the air thread."""
+
+    def __init__(self, lane):
+        from hfmodem.core.keying import longest_burst_s
+        rig = lane.station.cfg.rig
+        cfg = ArqConfig(advertise_gears=EXTENDED, max_over_s=longest_burst_s(rig.max_key_s, rig.ptt.settle_s))
+        self.modem = inherit_boundaries(SabirModem(lane.air, cfg), lane.station)
+        self.aborted = False
+        self.submitted = self.confirmed = self.display_confirmed = 0
+
+    def start(self, call):
+        self.call = call
+        self.modem.start(self)
+
+    def stop(self):
+        self.modem.stop()
+
+    def set_mycall(self, calls):
+        wire.station_bytes(calls[0])
+
+    def set_bandwidth(self, width):
+        from hfmodem.core.occupied import SABIR_FORMS
+        if int(width) not in SABIR_FORMS:
+            raise ValueError(f'unsupported Sabir bandwidth {width}')
+        self.width = int(width)
+
+    def connect(self, source, target):
+        wire.station_bytes(target)
+
+        def place():
+            self.modem.configure_data(bandwidth_hz=self.width)
+            self.modem.connect(source, target)
+        self.modem.submit(place)
+
+    @property
+    def room(self):
+        return 262144 - (self.submitted - self.confirmed)
+
+    def transmit(self, data):
+        self.submitted += len(data)
+        self.modem.submit(lambda: self.modem.connected and self.modem.transmit(data))
+
+    def disconnect(self):
+        self.modem.submit(self.modem.disconnect)
+
+    def abort(self):
+        self.aborted = True
+        self.modem.submit(self.modem.abort)
+
+    def clean_tx_buffer(self):
+        if self.submitted > self.confirmed:
+            self.abort()
+
+    def modem_connected(self, src, dst, bw):
+        self.call.modem_connected(src, dst, int(bw))
+
+    def modem_disconnected(self, reason=0):
+        from hfmodem.sabir.arq.fsm import DISC_LOCAL, DISC_REFUSED, DISC_REMOTE
+        if not self.call.connected and not self.modem.tx_refused:
+            peer = self.modem.fsm.peer
+            if reason == DISC_REFUSED:
+                self.call.modem_warning(CallAnswer(f'{peer} answered but our Sabir capabilities do not match'))
+            elif reason == DISC_REMOTE:
+                self.call.modem_warning(CallAnswer(f'{peer} ended the call before the link came up'))
+        self.call.orderly = not self.aborted and reason in (DISC_LOCAL, DISC_REMOTE)
+        self.call.modem_disconnected()
+
+    def modem_ptt(self, on):
+        self.call.modem_ptt(on)
+
+    def modem_data_received(self, blob):
+        self.call.modem_data_received(blob)
+
+    def modem_told(self, way, text):
+        if way == 'rx':
+            self.call.frames_heard += 1
+        self.call.modem_told(way, text)
+
+    def modem_link_stats(self, snapshot):
+        self.confirmed = self.modem._tx_app - snapshot['queue_bytes']
+        self.display_confirmed = self.modem.acknowledged()
+        self.call.modem_confirmed(self.confirmed)
+        self.call.push()
+
+    def modem_transmission(self, state, reason=''):
+        if state == 'refused':
+            self.call.fault(reason)

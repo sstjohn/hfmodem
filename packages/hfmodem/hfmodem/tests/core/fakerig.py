@@ -195,6 +195,9 @@ class FakeRigctld:
             return "", "", [], [], 0
         if head == "\\send_cmd":
             return self._raw(arg)
+        if head == "\\send_raw" and arg.startswith("0 "):
+            self._raw(arg[2:])
+            return "send_raw", arg, ["Send raw answer: No answer"], [], 0
         if head in _LONG:
             return self._answer(f"{_LONG[head]} {arg}".strip())
         if head in ("\\set_vfo", "\\set_level"):
@@ -250,8 +253,9 @@ class FakeRigctld:
             self.mode, self.freq = mode, self.freq + self.mode_shift
 
     def _raw(self, cmd: str):
-        """The FTDX10's own commands, as `send_cmd` passes them on."""
-        answer = {"FA;": f"FA{self.freq:09d};", "MD0;": "MD0C;" if self.mode == "PKTUSB" else "MD02;",
+        """The FTDX10's own commands."""
+        answer = {"VS;": "VS0;", "GT0;": "GT00;", "PA0;": "PA00;", "NA0;": "NA00;",
+                  "FA;": f"FA{self.freq:09d};", "MD0;": "MD0C;" if self.mode == "PKTUSB" else "MD02;",
                   "SH0;": "SH0021;", "RF0;": "RF06;", "IS0;": "IS00+0500;"}.get(cmd)
         if cmd == "MD0C;":
             self._set_mode("PKTUSB")

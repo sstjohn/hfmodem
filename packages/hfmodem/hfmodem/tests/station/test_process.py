@@ -140,6 +140,22 @@ def test_own_release_reown(station, receive):
     st.release()
 
 
+def test_slot_times_are_saved_with_the_session(station, tmp_path):
+    station.own()
+    station.capture = NS(directory=tmp_path / "capture", close=lambda: None)
+    station.details = ["ft8 slot=15.000 pass=band begin=28.140000"]
+    station.audio.sample_now = lambda: 48000
+    station.slot_key(72000, 30.5)
+    station.release()
+    heard, keyed = (tmp_path / "capture" / "station.log").read_text().splitlines()
+    assert heard == station.details[0]
+    assert keyed.startswith("js8 due=30.500000 ")
+    fields = dict(item.split("=") for item in keyed.split()[1:])
+    assert float(fields["sound"]) - float(fields["key"]) == pytest.approx(.5, abs=2e-6)
+    assert fields["sample"] == "72000"
+    assert not station.slot_times
+
+
 def test_own_freezes_after_its_hosts_are_built(station, monkeypatch):
     build = hosts.build
     monkeypatch.setattr(hosts, 'build', lambda *a, **kw: station.calls.append('hosts') or build(*a, **kw))
@@ -593,13 +609,12 @@ def test_integrated_protocols_open_their_hosts(station, monkeypatch):
         return hosts.Served(name, server, (), True)
     monkeypatch.setattr(hosts, '_build_one', build)
     station.own(receive=True)
-    supported = {'ardop', 'vara'}
-    assert set(started) == supported
-    assert set(station.hosts) == supported
-    assert station.failed == [{'name': 'sabir', 'why': 'served from cutover 6.6'}]
-    assert 'sabir' not in station.enabled
+    assert set(started) == set(names)
+    assert set(station.hosts) == set(names)
+    assert station.failed == []
+    assert set(station.enabled) == set(names)
     station.release()
-    assert set(stopped) == supported
+    assert set(stopped) == set(names)
 
 
 def test_real_host_live_worker_blocks_release(station, monkeypatch):

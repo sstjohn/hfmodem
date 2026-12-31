@@ -386,7 +386,14 @@ def test_run_leaves_a_profile_width_to_tune(
         ota.run(args)
     modes = [line for line in (tmp_path / "rigctl.log").read_text().splitlines()
              if line.startswith("M ")]
-    assert modes == [f"M PKTUSB {passband}"], modes
+    assert modes == []  # An unreadable dial stops setup before mode.
+    monkeypatch.setattr(real_rig, "get_freq", lambda self: "7100000")
+    replies = iter(["USB", "PKTUSB"])
+    monkeypatch.setattr(real_rig, "get_mode", lambda self: ota.RadioMode(next(replies), 2400, ""))
+    sent = []
+    monkeypatch.setattr(real_rig, "set_mode", lambda self, name, width: sent.append((name, width)) or True)
+    ota.setup(real_rig.__new__(real_rig), 7100000, ota.RIGS[rig_name])
+    assert sent == [("PKTUSB", passband)]
 
 
 # -- fix 3: keying that cannot be confirmed is not keying --------------------

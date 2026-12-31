@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 import pytest
 
+from hfmodem.besra.burst.formats import format_at
 from hfmodem.besra.burst.known import Known
 from hfmodem.besra.host.run_server import _mail_observer
 
-from .test_burst import TimedAir, close, exchange, formats_keyed, on_burst, pair, run_until
+from .test_burst import TimedAir, close, exchange, formats_keyed, on_burst, pair, run_until, vox_tone
 
 
 class OfferAir(TimedAir):
@@ -35,6 +36,46 @@ def finish(air, first, a, b):
     assert run_until(air, lambda: all(any(m is end and name == 'IDFrame'
                                          for m, name, *_ in air.sent) for end in (a, b)), 30)
     assert all('END NOT RECEIVED' not in line for m in (a, b) for line in m._observer.status)
+
+
+@pytest.mark.parametrize('seconds', [0., .5])
+def test_a_direct_call_leaves_time_for_vox_before_repeating(seconds):
+    air, a, b, ao, bo = pair(2000, air=OfferAir())
+    send = b.audio_out
+
+    def lose_answer(samples):
+        b.audio_out = send
+        if seconds:
+            send(vox_tone(samples, seconds))
+
+    b.audio_out = lose_answer
+    a.burst_connect('K7ABC', 2)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 30)
+    (first, length), (again, _) = air.times('BurstReq')
+    wait = .2 + seconds + format_at(18, 2000).seconds(1) + 1.2
+    assert wait <= again - first - length < wait + .1
+    finish(air, a, a, b)
+
+
+@pytest.mark.parametrize('width', [1000, 2000])
+def test_an_offer_first_heard_28_seconds_after_the_first_try(width, monkeypatch):
+    air, a, b, ao, bo = pair(width, air=OfferAir('BurstProbe', 1))
+    caller = a._burst
+    send = caller._send_offer
+
+    def offer(now):
+        send(now)
+        if caller._attempt == 1:
+            caller._next = now + 28.
+
+    monkeypatch.setattr(caller, '_send_offer', offer)
+    a.connect('K7ABC', try_burst_more=True)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 60)
+    (first, _), (last, _) = air.times('BurstProbe')
+    assert last - first == pytest.approx(28.)
+    assert len(air.times('BurstAck')) == 1
+    exchange(air, a, b, ao, bo, b'mail', b'greeting')
+    finish(air, a, a, b)
 
 
 @pytest.mark.parametrize('lost', ['BurstProbe', 'BurstAck'])

@@ -65,7 +65,7 @@ def test_idle_tune_converts_dial_and_verifies_mode_under_resource_leases():
     result = item._tune_boundary(14074000)
     assert result == dict(verified=True, atu_match_known=False)
     assert ('tune', band.centre_hz(14074000)) in events
-    assert ('mode', ('PKTUSB', 3000)) in events
+    assert not any(event[0] == 'mode' for event in events)
     assert events.count('lease') == 2
     assert events[-1] == 'retuned'
 
@@ -88,7 +88,8 @@ def test_contact_tune_keeps_same_authority_fence_and_requires_paused_owner():
 def test_failed_readback_still_retires_old_frequency_capture():
     item, events = attachment()
     item.station.rig.model = 'ft891'
-    item.station.rig.cat.receiver_filters = lambda: (SimpleNamespace(mode='USB', passband_hz=3000), None)
+    item.station.rig.cat.read = lambda command, key: '2'
+    item.station.rig.cat.write = lambda command: None
     with pytest.raises(HostError, match='readback'):
         item._tune_boundary(7105000)
     assert events[-1] == 'retuned'
@@ -112,29 +113,29 @@ def test_a_generic_radio_on_another_dial_is_refused():
 @pytest.mark.parametrize('bad_readback', [None, 'roof', 'shift'])
 def test_band_stack_restores_and_verifies_ftdx10_profile_with_fake_cat(monkeypatch, bad_readback):
     from hfmodem.station import chat
-    from hfmodem.core.ftdx10 import filter_commands
-    from hfmodem.core.rigs import RIGS
+    from hfmodem.core import dialcheck
     item, events = attachment()
     clock = SimpleNamespace(now=0.)
     def sleep(seconds): clock.now += seconds
     from hfmodem.station import tuning
-    for module in (chat, tuning):
+    for module in (chat, tuning, dialcheck):
         monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
     rig = item.station.rig
     rig.model = 'ftdx10'
+    registers = dict(VS='0', MD0='C', RF0='7' if bad_readback == 'roof' else '6',
+                     SH0='021', NA0='0', IS0='0+0000' if bad_readback == 'shift' else '0+0500')
+    rig.cat.read = lambda command, prefix: registers[prefix]
     rig.cat.write = lambda command: events.append(('raw', command))
-    rig.cat.read = lambda command, prefix: '0+0000' if bad_readback == 'shift' else '0+0500'
-    rig.cat.receiver_filters = lambda: (SimpleNamespace(mode='PKTUSB', passband_hz=4000),
-                                        3000 if bad_readback == 'roof' else 12000)
     if bad_readback is not None:
         with pytest.raises(HostError, match='roofing/shift'):
             item._tune_boundary(14074000)
     else:
         assert item._tune_boundary(14074000)['verified']
-    assert ('mode', ('PKTUSB', 0)) in events
-    assert [e[1] for e in events if isinstance(e, tuple) and e[0] == 'raw'] == list(
-        filter_commands(RIGS['ftdx10']))
-    assert clock.now >= 1.
+    assert not any(event[0] == 'mode' for event in events)
+    assert [e[1] for e in events if e[0] == 'raw'] == {
+        'roof': ['RF01;', 'SH0021;'], 'shift': ['IS00+0500;'], None: []}[bad_readback]
+    if bad_readback is None:
+        assert clock.now == 0
     assert events[-1] == 'retuned'
 
 
@@ -149,7 +150,7 @@ def test_revoked_tune_never_moves_fake_cat():
 def test_ident_uses_station_audio_geometry_power_and_captured_authority():
     item, events = attachment()
     audio = np.ones(4)
-    item.station.arbiter.identity = SimpleNamespace(hold=None, burst=lambda: audio,
+    item.station.arbiter.identity = SimpleNamespace(hold=None, tone_hz=1500, burst=lambda: audio,
         note_sent=lambda: pytest.fail('adapter bypassed arbiter completion accounting'))
     sent = []
     item.station.arbiter.submit_result = lambda req: sent.append(req) or TxResult('sent', 'committed', end=123)
@@ -162,12 +163,12 @@ def test_ident_uses_station_audio_geometry_power_and_captured_authority():
     assert req.audio is audio
     assert req.emission.power_w == 17
     assert req.emission.bandwidth_hz == cwid.BANDWIDTH_HZ
-    assert (req.emission.audio_hi_hz + req.emission.audio_lo_hz) / 2 == cwid.TONE_HZ
+    assert (req.emission.audio_hi_hz + req.emission.audio_lo_hz) / 2 == 1500
 
 
 def test_ident_returns_the_receipt_the_session_credits():
     item, events = attachment()
-    item.station.arbiter.identity = SimpleNamespace(hold=None, burst=lambda: np.ones(4))
+    item.station.arbiter.identity = SimpleNamespace(hold=None, tone_hz=1500, burst=lambda: np.ones(4))
     item.station.arbiter.submit_result = lambda req: TxResult('sent', 'committed', end=123)
     steps = item.identify('500', False)
     with pytest.raises(StopIteration) as done:
@@ -187,7 +188,7 @@ def test_ident_returns_the_receipt_the_session_credits():
                                   TxResult('invalidated', 'committed', end=123)])
 def test_ident_without_positive_completion_cannot_claim_success(result):
     item, events = attachment()
-    item.station.arbiter.identity = SimpleNamespace(hold=None, burst=lambda: np.ones(4))
+    item.station.arbiter.identity = SimpleNamespace(hold=None, tone_hz=1500, burst=lambda: np.ones(4))
     item.station.arbiter.submit_result = lambda req: result
     with pytest.raises(HostError, match='completion evidence'):
         for delay in item.identify('500', False):
@@ -209,7 +210,7 @@ def test_ident_preserves_peer_gap_and_bounded_channel_observation(monkeypatch, r
     monkeypatch.setattr(chat, 'time', SimpleNamespace(monotonic=lambda: clock.now))
     monkeypatch.setattr(chat, 'threading', SimpleNamespace(Event=Event, Thread=threading.Thread))
     item.runtime.transport.receiving = receiving
-    item.station.arbiter.identity = SimpleNamespace(hold=None, burst=lambda: np.ones(4))
+    item.station.arbiter.identity = SimpleNamespace(hold=None, tone_hz=1500, burst=lambda: np.ones(4))
     sent_at = []
     item.station.arbiter.submit_result = lambda req: sent_at.append(clock.now) or TxResult('sent', 'committed', end=123)
     for delay in item.identify('500', True):

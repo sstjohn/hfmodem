@@ -95,7 +95,7 @@ _FACTS |= {
     'source': 'current CRC|previous CRC|unsupported|peer control|tracked <sl>',
     'backlog_exit': '<sample> samples \\(<ms>ms\\)', 'backlog_entry': '<sample> samples \\(<ms>ms\\)',
     'payload': '<bytes>B', 'event': 'key_request|key_return|tx_entry|play_start|play_return|tx_return',
-    'age': '<s> s', 'keyed-by': '<call>',
+    'age': '<s> s', 'keyed-by': '<call>', 'ack': '<bytes>',
 }
 
 _CLOCK = '{TX meters|TX METERS}: peak {<watts> W|unread}, ALC {<ratio>|unread} over <n> reads in <s> s'
@@ -116,9 +116,10 @@ LINES = (
     'PTT {ON|OFF}{ -> line{ (reads {low|high})|}|}', 'PTT LINE {low|high}', 'PTT {on|off}.', 'CLEANUP COMPLETE',
     'keying line handed back \u2014 reads {LOW|HIGH} (PTT {down|up})', 'force unkey (shutdown)',
     'CLAIM {INHERITED|CLOSED|ADMITTED|PENDING <who>}', 'Recording: {everything|contacts|off} ({inherited|station})',
-    'cycle <big>: state <link>', '', 'TX[<big>] <label>' + _TIMES + '  -- keying',
+    'cycle <big>: state <link>', '', 'TX[<big>] <label>' + _TIMES + '  -- keying{ ack=<bytes> bytes|}',
+    '[ack] peer ack=<bytes> bytes', 'mail received: <bytes> <bytes> of <bytes> bytes',
     'HOLD <big> RX (quiet)', 'HOLD RX <s>  {cs|unassigned}       {<cs>{/<baud>Bd|}|anchor}  (<n> bit errors, {tracked|{<mode>, |}{read '
-    'at the grid, |}shift {normal|inverted}})',
+    'at the grid, |}shift {normal|inverted}}){ counting|}',
     'HOLD RX (<sl> pre-key) <sl> DATA <bytes>B status=<octet> (seq=<n> type=<n>) <quote>  [CRC-VALID, <sl> pre-key]',
     'RX (nothing decoded) -- peak <factor>x median, longest run <ms> ms -- {nothing at the FSK tones above the band noise|'
     'energy at the FSK tones, not a control signal\'s length{; not attributed (a burst we could not read and interference read '
@@ -146,7 +147,9 @@ LINES = (
     'correction <ms> ms; reference evidence: rig/audio chain {unmeasured|measured}',
     'receiver readback: {PKTUSB|PKTLSB|USB|LSB} <big> Hz (requested <big>); nominal width verified{, IF/DSP/calibration unknown|}',
     'connecting <call> -> <call> ...', 'mail: stage <stage>', 'mail: {nothing moved|NO LINK}',
-    '{Ctrl-G or |}Ctrl-C: close the link cleanly (<n> s max). Press again: unkey and stop now',
+    '{Ctrl-G or |}Ctrl-C: close the link cleanly (<n> s max). {Press|Ctrl-C} again: unkey and stop now',
+    '{Closing the link|Stopping the call}. This can take up to <n> s. Ctrl-C stops at once.',
+    'Still closing the link, up to <n> s left. Ctrl-C stops at once.', 'QRT already in progress',
     '{Ctrl-G: close the link cleanly (<n> s max). |}Ctrl-C: unkey and stop now', 'operator QRT: closing the link',
     'Ctrl-C: stop at once; nothing is keyed until the call begins', 'mail: operator QRT \u2014 closing the link',
     'closed cleanly', 'stopped calling; no link was up', 'stopped at once; the link was not closed',
@@ -234,10 +237,11 @@ LINES = (
     '<s> \u2190 no decoded reply (expected {word|packet}, silent <n>/<n>)',
     # ARDOP and VARA
     'RX funnel over <s> s: LeaderDetects=<big>  Good Frame Type Decodes=<big>  Failed Frame Type Decodes=<big>{  Frames reported=<big>|}',
-    'TX <ardop> <s>s', 'RX <ardop>{ quality <n>|}', 'rate holds <ardop> (peer quality avg <n> over <n> ACKs): <n> ACKs needed to leave a rung',
+    'TX <ardop> <s>s{ ack=<bytes> bytes|}', 'RX <ardop>{ quality <n>|}', 'rate holds <ardop> (peer quality avg <n> over <n> ACKs): <n> ACKs needed to leave a rung',
     '<n>s    <db> dB  {busy|CLEAR <n>}  shape',
     'tx <vara>{ keyed-by=<call>|}', 'rx burst with <n> symbols \u2014 not an MFSK handshake burst',
-    'queued <bytes> bytes as <n> block(s)', 'delivered <bytes> payload bytes to the host', 'answering again for over #<n>{: final|}',
+    'queued <bytes> bytes as <n> block(s)', 'delivered <bytes> payload bytes to the host{ over=<n>|}',
+    'rx DATA acknowledged ack=<bytes>/<bytes> bytes', 'answering again for over #<n>{: final|: continue|: frame10|}{ over=<n>|}',
     'turn released to <call> \u2014 <n> block(s) queued', '<n> block(s) queued \u2014 asking <call> for the turn we hold (<n> polls)',
     'rx <call>\'s over at level <n> (asked <n>)', 'rx connect-response confirmed for <call>, level <n>',
     'no answer to our over \u2014 queried <call> (<n>/<n>)', 'tx NAK (<n>/<n>) \u2014 unread window still missing',

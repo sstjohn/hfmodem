@@ -258,3 +258,18 @@ def test_waveform_reference_rejects_changed_block():
     wave[max(0, peak - 24):peak + 24] *= 1.001
     with pytest.raises(AssertionError):
         assert_fingerprint(wave, reference)
+
+
+def test_ws8eoc_v13_keeps_x27_across_refused_repeats():
+    m, _ = machine(role='irs', breakin='stock', answer_offset=.925)
+    for i in range(10):
+        at = round((102.826 + i*1.25)*FS)
+        obs = Observation(Kind.SHORT, FS, 0, at, at, .758, 0., .95,
+                          value=13, header='B' if i else 'A', walsh_peak=64, placed=True)
+        answer = proposal(m, RegisteredObservation(obs, Registered.NEW))
+        assert answer.word == 'X27'
+        if i in (3, 8, 9):
+            m.keyed()
+        else:
+            m.refused('deadline', now=at+round(.870*FS))
+    assert m.acked_counter is None

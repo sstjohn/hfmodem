@@ -3,11 +3,12 @@
 
 """One command, several verbs.
 
-    hfmodem wl mail  [pactor|vara|ardop|rpr|data2g|mercury|aether|ion] [PEER]
+    hfmodem inbox   [ID] [--save DIR]  list received mail or open a message
+    hfmodem wl mail  [pactor|vara|ardop|rpr|data2g|mercury|aether|ion|ohf2800|modem73|sabir] [PEER]
                                         guided Winlink mail call; `wl mail list`
                                         and the other mail commands work here too
-    hfmodem rp mail  [COMMAND]          the RadioPost inbox and queue, and its
-                                        mail commands
+    hfmodem rp mail  [CALL|COMMAND]     show the RadioPost inbox and queue, or
+                                        plan a call for personal and office mail
     hfmodem console  ...                the operator console
     hfmodem report   [NUMBER]           pack a contact that went wrong into one
                                         file for the developers; `report open
@@ -19,7 +20,8 @@
     hfmodem rig      --wav FILE         estimate passband from recorded band noise
     hfmodem station  FILE               run the station; `station stop FILE` ends it
     hfmodem down     [FILE]             stop rig users and prove cleanup
-    hfmodem mail     ...                a Winlink exchange over a station modem
+    hfmodem mail                       read, write, plan and call for station mail
+    hfmodem mail rehearse ...          a Winlink exchange over a station modem
     hfmodem pat      MODE GATEWAY       Winlink mail with Pat over one station modem
     hfmodem ale-list [ACTION ...]       the ALE monitoring list: who an address
                                         is, who uses a frequency, an agency's
@@ -30,6 +32,8 @@
                                         it to a file
     hfmodem harrier  encode|decode      FT8, WSPR, JS8 and OHFD messages to WAV files and back
     hfmodem version
+    hfmodem bbs serve --config FILE     share a board on macOS or Linux
+    hfmodem bbs keys --config FILE      approve or remove SSH keys
     hfmodem bbs local --config FILE     open the shared BBS without a radio; `bbs doors`
                                         installs games, `bbs messages` manages mail
 
@@ -252,7 +256,7 @@ def cmd_station(args) -> int:
             # What the page reads, and the commands it starts, are for this station's file and data.
             os.environ[STATION_ENV] = str(service.station_file)
             bootstrap.environment(desk.source_root, desk.installed)
-            desk.mount(service, desk.data_root, cfg, also=[desk.source_root])
+            desk.mount(service, desk.data_root, cfg)
         station = Station(cfg, station_file=service.station_file, recording_selection=selected)
         if not args.preflight and any(p.enabled for name, p in cfg.protocols.items() if name in ('vara', 'pactor')):
             from hfmodem.station.pskreporter import reporter
@@ -351,6 +355,9 @@ def cmd_version(args) -> int:
 
 def cmd_bbs(argv: list[str]) -> int:
     """Keep the offline BBS entrance independent of station/hardware claims."""
+    if argv and argv[0] in ('serve', 'keys'):
+        from hfmodem.bbs.shared import main as shared_main
+        return shared_main(argv)
     if argv[:1] == ['local']:
         from hfmodem.bbs.frontends.local import main as local_main
         return local_main(argv[1:])
@@ -361,7 +368,7 @@ def cmd_bbs(argv: list[str]) -> int:
         from hfmodem.bbs.message_admin import main as messages_main
         return messages_main(argv[1:])
     parser = argparse.ArgumentParser(prog='hfmodem bbs')
-    parser.add_argument('command', choices=['local', 'doors', 'messages'], help='local terminal or BBS administration')
+    parser.add_argument('command', choices=['local', 'doors', 'messages', 'serve', 'keys'], help='local terminal or BBS administration')
     parser.parse_args(argv)
     return 2
 
@@ -376,6 +383,9 @@ def _console(argv):
     return bootstrap.console(argv)
 
 
+MAIL_ACTIONS = ('read', 'new', 'out', 'book', 'box', 'reply', 'forward', 'save', 'retry', 'withdraw', 'held', 'internet', 'lx', 'plan', 'call')
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="hfmodem", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="verb", required=True)
@@ -387,7 +397,8 @@ def build_parser() -> argparse.ArgumentParser:
     console = sub.add_parser('console', help='operator console: setup, peers, calls and monitors', add_help=False)
     console.add_argument('args', nargs=argparse.REMAINDER)
     console.set_defaults(fn=lambda args: _console(args.args))
-    for short, text in (('wl', 'Winlink mail: a guided call, and the commands that write and read it'),
+    for short, text in (('inbox', 'list received mail or read a message from either system'),
+                        ('wl', 'Winlink mail: a guided call, and the commands that write and read it'),
                         ('rp', 'RadioPost mail, gateways and account')):
         system = sub.add_parser(short, help=text, add_help=False)
         system.add_argument('args', nargs=argparse.REMAINDER)
@@ -399,7 +410,7 @@ def build_parser() -> argparse.ArgumentParser:
     report.set_defaults(fn=lambda args: cmd_report(args.args))
 
     pat = sub.add_parser('pat', help='Winlink mail with Pat over one owned station modem')
-    pat.add_argument('protocol', choices=('pactor', 'vara', 'ardop', 'mercury', 'data2g', 'aether', 'ion'))
+    pat.add_argument('protocol', choices=('pactor', 'vara', 'ardop', 'mercury', 'data2g', 'aether', 'ion', 'ohf2800', 'modem73'))
     pat.add_argument('gateway')
     pat.add_argument('--station', type=Path)
     pat.add_argument('--mbox', type=Path, required=True)
@@ -502,8 +513,15 @@ def build_parser() -> argparse.ArgumentParser:
     rxwidth.add_choice(s)
     s.set_defaults(fn=cmd_station)
 
-    m = sub.add_parser(
-        "mail",
+    mail = sub.add_parser('mail', help='station mail and Winlink rehearsal')
+    actions = mail.add_subparsers(dest='action')
+    mail.set_defaults(fn=lambda args: _console(['mail']))
+    for verb in MAIL_ACTIONS:
+        command = actions.add_parser(verb, add_help=False)
+        command.add_argument('args', nargs=argparse.REMAINDER)
+        command.set_defaults(fn=lambda args: _console(['mail', args.action, *args.args]))
+    m = actions.add_parser(
+        "rehearse",
         help="run a Winlink B2F exchange over one of this station's modems",
         description="Rehearse a mail exchange over the chosen modem's own "
                     "byte path — everything but the RF — and print the "
@@ -578,12 +596,17 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ['report']:
         return cmd_report(argv[1:])
     argv = ending.respelled(argv)
-    if argv and argv[0] in ('console', 'wl', 'rp', 'pat', 'station', 'mail'):
+    if argv and argv[0] in ('console', 'inbox', 'wl', 'rp', 'pat', 'station', 'mail'):
         from hfmodem.core.childproc import load_single_threaded
         load_single_threaded()
     if argv[:1] == ['console']:
         return _console(argv[1:])
-    if argv and argv[0] in ('wl', 'rp'):
+    if argv[:1] == ['mail'] and argv[1:]:
+        if argv[1].startswith('-') and argv[1] not in ('--help', '-h'):
+            argv.insert(1, 'rehearse')
+        elif argv[1] in MAIL_ACTIONS:
+            return _console(argv)
+    if argv and argv[0] in ('inbox', 'wl', 'rp'):
         return _console(argv)
     from hfmodem.core.claim import ClaimBusy, ClaimError
 

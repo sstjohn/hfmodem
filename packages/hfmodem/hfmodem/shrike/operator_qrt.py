@@ -47,6 +47,7 @@ class OperatorQrt:
     def __init__(self, tx, call, *, clock=time.monotonic):
         self.tx, self.call, self.clock = tx, call, clock
         self.requested = self.started = self.confirmed = self.reported = False
+        self.leaving = goodbye.Goodbye(self.seconds, clock=clock)
         self.target = None
         self.phase = 'protocol'
         self.wall = self.sample = None
@@ -68,9 +69,9 @@ class OperatorQrt:
 
     def request(self, *, watchdog=True):
         if self.requested:
-            print('QRT already in progress', flush=True)
             return
-        self.wall, self.sample = self.clock(), self.now_sample()
+        self.leaving.request()
+        self.wall, self.sample = self.leaving.at, self.now_sample()
         self.requested = True
         if watchdog:
             self.watchdog = threading.Thread(target=self._watch, name='operator-qrt-limit', daemon=True)
@@ -154,12 +155,7 @@ def flight_interrupt(tx, call, *, stdin=None):
     previous = signal.signal(signal.SIGUSR2, qrt.signal)
 
     def press():
-        if qrt.requested:
-            qrt.request()
-        else:
-            os.kill(os.getpid(), signal.SIGUSR2)
-            while not qrt.requested and not qrt.signals_done.wait(.005):
-                pass
+        qrt.leaving.press(lambda: os.kill(os.getpid(), signal.SIGUSR2))
 
     try:
         print(goodbye.announcement(qrt.seconds, interrupt_closes=False), flush=True)

@@ -255,6 +255,21 @@ def test_receive_sink_copies_callbacks_and_decodes_only_on_controller_owner():
     sink.close()
 
 
+def test_a_beacon_row_carries_the_sn_line_written_ahead_of_it():
+    """The host writes a beacon's SN line and then queues the beacon; the row
+    is made once that line is read, not with the frame before's figure."""
+    desk, sink = Desk(), ReceiveSink()
+    unread = lambda: bool(desk.host.command.incoming)
+    desk.hear('SN -16.0')
+    desk.host.lines('SN -9.1')
+    sink.deliver('20CFM08TEK4DND')
+    sink.drain(desk.host.client, unread)
+    assert not any(row.call == 'K4DND' for row in desk.session.heard)
+    desk.tick()
+    sink.drain(desk.host.client, unread)
+    assert [row.sn for row in desk.session.heard if row.call == 'K4DND'] == [-9.1]
+
+
 def test_boundary_bridge_overflow_refuses_mapping_instead_of_using_latest_epoch():
     desk, host, modem, fence = bridge()
     for n in range(129):

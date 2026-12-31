@@ -7,6 +7,7 @@ import random
 import numpy as np
 import pytest
 
+from hfmodem.core.contact_end import CallAnswer
 from hfmodem.kite import draft, link, transmit
 from hfmodem.kite.receiver import Frame, Receiver
 from hfmodem.kite.session import Session
@@ -180,6 +181,18 @@ def test_a_station_of_another_link_version(monkeypatch):
     air.ends[0].session.call('K1ABC', 'N0CALL-5')
     air.run(lambda: any('version 12' in line for line in air.ends[1].said), 30)
     assert not air.ends[1].keyed
+
+
+def test_only_an_incompatible_answer_to_our_call_counts():
+    session = Session(width=2300)
+    session.call('K1ABC', 'N0CALL')
+    for caller in ('K2ABC', 'K1ABC'):
+        payload = link.acceptance(session.peer.session, caller, 500)
+        session.heard(Frame('control', payload, 0, transmit.samples(draft.WIDE.control, draft.WIDE),
+                            0., 20., 0, None, 2300, True), 0.)
+    warning, = [event[1] for event in session.events if event[0] == 'warning']
+    assert isinstance(warning, CallAnswer)
+    assert warning.startswith('N0CALL answered with Aether HF') and '500 Hz' in warning and '2300 Hz' in warning
 
 
 def test_a_station_that_falls_silent():

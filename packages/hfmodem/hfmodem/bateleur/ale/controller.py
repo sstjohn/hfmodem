@@ -113,6 +113,20 @@ class Event:
     lqa: dict = field(default_factory=dict)
     t: float = 0.0
     data: bytes | str = b""                     # a DTM or DBM message
+    in_link_end: int | None = None              # TIS or TWAS for AMD from a single linked station
+
+
+@dataclass
+class SoundReport(Event):
+    sounded: list[int] = field(default_factory=list)
+    busy: list[int] = field(default_factory=list)
+
+
+@dataclass
+class _SoundRound:
+    pending: list[int]
+    home: int
+    report: SoundReport = field(default_factory=lambda: SoundReport("SOUND_END"))
 
 
 @dataclass
@@ -142,7 +156,7 @@ class Controller:
     SENDING = "sending"
 
     def __init__(self, config: Config, *, tune, send, busy=lambda: False,
-                 expect=lambda ws: None, utc=None, captured_until=lambda: 0.0,
+                 expect=lambda ws: None, utc=None, settled=lambda: 0.0, captured_until=lambda: 0.0,
                  recording_boundaries=None, recording_positions=None) -> None:
         if not math.isfinite(config.sound_s) or (config.sound_s != 0 and config.sound_s < 60):
             raise ValueError("sound_s must be zero or at least 60 seconds")
@@ -158,6 +172,7 @@ class Controller:
         self._recording_generation = 0
         self._recording_endpoint = uuid4().hex
         self.cfg = config
+        self.individual_only = False
         self.refusal = ""
         #: Who else may speak on this link: a group's other members, or "*"
         #: where they are not named (a net, AllCall, AnyCall or wildcard).
@@ -189,6 +204,7 @@ class Controller:
                                  config.channel_hz)
         self.me = [W.check_address(a) for a in config.addresses]
         self._tune, self._send, self._busy = tune, send, busy
+        self._settled = settled                  # when the receiver was ready after the last tune
         self._captured_until = captured_until
         #: Tells the receiver what the protocol expects next (A.5.2.6.3).
         self._expect = expect
@@ -233,6 +249,8 @@ class Controller:
         sounded = range(n) if config.sound_channels is None else set(config.sound_channels)
         self._sound_due = [config.sound_s * (i + 1) / n if i in sounded else float("inf")
                            for i in range(n)] if config.sound_s and n else []
+        self._sound_slots = []
+        self._round: _SoundRound | None = None
         self._broadcast = False                     # the call being made wants no answer
         self._keyed = False                         # a broadcast has gone out on some channel
         self._tuned = bool(self._tune(self.channel))
@@ -457,6 +475,8 @@ class Controller:
         secs = self._send(ws)
         if secs is None or isinstance(secs, str):
             self.refusal = secs or "transmission refused"
+            if sound and self._round:
+                self._emit("TX_REFUSED", channel=self.channel, text=self.refusal)
             return None
         self._tx_end = max(now, self._tx_end) + secs
         self._last_activity = self._tx_end
@@ -487,6 +507,7 @@ class Controller:
         AnyCall is (A.5.5.4.6). Either way the link is made with whoever
         answered."""
         self._now = now
+        self._end_round(restore=True)
         if self.state not in (self.AVAILABLE, self.LINKED):
             raise RuntimeError(f"busy: {self.state}")
         self._slot_width = None
@@ -540,6 +561,7 @@ class Controller:
         addr = ("@@" + selective.upper()) if len(selective) == 1 else \
             ("@" + selective.upper()) if selective else W.ANYCALL
         self._now = now
+        self._end_round(restore=True)
         if self.state not in (self.AVAILABLE, self.LINKED):
             raise RuntimeError(f"busy: {self.state}")
         self.peer = addr
@@ -561,6 +583,7 @@ class Controller:
         if selective and not (len(selective) == 1 and selective.isalnum()):
             raise ValueError("a selective AllCall names one final character")
         self._now = now
+        self._end_round(restore=True)
         if self.state != self.AVAILABLE or self._busy():
             return False
         if channel is not None and not self._go(channel):
@@ -621,6 +644,7 @@ class Controller:
         call): on each of ``channels`` in turn (default the present one),
         each after listening first. ``SENT`` when it is done."""
         self._now = now
+        self._end_round(restore=True)
         if self.state != self.AVAILABLE:
             raise RuntimeError(f"busy: {self.state}")
         self._slot_width = None
@@ -632,12 +656,44 @@ class Controller:
         self._call_plan = list(channels) if channels is not None else [self.channel]
         self._next_channel(now)
 
+    def sound_channels(self, now: float, channel: int | None = None) -> None:
+        """Listen and sound once on one channel, or on each in list order."""
+        self._now = now
+        if self._round is not None or self.state == self.SOUNDING:
+            raise RuntimeError("A sounding is already in progress.")
+        if self.state != self.AVAILABLE:
+            raise RuntimeError("Wait for the call or link to end before sounding.")
+        channels = range(len(self.cfg.channels))
+        if channel is not None and channel not in channels:
+            raise ValueError("That channel is not in the list.")
+        self._round = _SoundRound(list(channels) if channel is None else [channel], self.channel)
+        if now >= self._tx_end:
+            self._sound_due_now(now)
+
+    def _end_round(self, *, restore=False, stopped=True) -> None:
+        plan = self._round
+        if plan is None:
+            return
+        self._round = None
+        if self.state == self.SOUNDING:
+            self._set_state(self.AVAILABLE)
+        if restore and not self.cfg.scanning:
+            self._go(plan.home)
+        plan.report.t = self._now
+        plan.report.text = "STOPPED" if stopped else "DONE"
+        self.events.append(plan.report)
+
+    def scan(self, on: bool, now: float) -> None:
+        self._now = now
+        if not on:
+            self._end_round()
+        self.cfg.scanning = on
 
     def sound(self, now: float, *, terminator: int | None = None,
               seconds: float | None = None) -> bool:
         """A sound on the present channel (A.5.3): the whole address, repeated
         for a scan period of the stations listening, then twice more."""
-        if self.state != self.AVAILABLE or self._busy():
+        if self._round is not None or self.state != self.AVAILABLE or self._busy():
             return False
         return self._sound(now, terminator=terminator, seconds=seconds)
 
@@ -655,14 +711,36 @@ class Controller:
                           sound=True) is None:
             return False
         self._emit("SOUNDED", channel=self.channel)
+        if self._sound_due and math.isfinite(self._sound_due[self.channel]):
+            due = self._next_sound(self.channel, now)
+            if self._sound_slots and self._round and due < now + 60:
+                due += self.cfg.sound_s
+            self._sound_due[self.channel] = due
         if terminator == W.TIS:
             # It invites calls: stay for one as for a call's reply (A.5.3.3).
             self._pause_until = max(self._pause_until, self._tx_end + 5 * Tw + self.cfg.tune_s + Trw)
         return True
 
+    def order_wire(self, text: str, now: float, *, leave=False) -> bool:
+        """AMD to the in-link address (A.5.2.4.12), without a further handshake."""
+        if self.state != self.LINKED or not self.linked or now < self._tx_end:
+            return False
+        self._now = now
+        frame = W.call(W.IN_LINK, self.me[0], message=W.amd_words(text),
+                       terminator=W.TWAS if leave else W.TIS)
+        if self._transmit(frame, now) is None:
+            return False
+        if leave:
+            for peer in sorted(self.linked):
+                self._link_ended(peer)
+                self._emit("LINK_ENDED", peer=peer, channel=self.channel, text="hung up")
+            self._drop_links()
+        return True
+
     def hang_up(self, now: float) -> None:
         """End every link: TO each peer, TWAS me (A.5.5.3.5)."""
         self._now = now
+        self._end_round(restore=True)
         if self.state not in (self.LINKED, self.DTM_WAIT):
             return
         for peer in sorted(self.linked):
@@ -676,6 +754,7 @@ class Controller:
         self._now = now
         if not 0 <= channel < len(self.cfg.channels):
             raise ValueError(f"no channel {channel}")
+        self._end_round()
         if self.state != self.AVAILABLE:
             raise RuntimeError(f"cannot change channel while {self.state}; hang up a link or wait for available")
         if not self._go(channel):
@@ -716,7 +795,7 @@ class Controller:
         self._set_state(self.CALLING)
         linked_here = self.peer in self.linked
         # Listen before transmit (A.5.4.7), unless the link is already here.
-        self._deadline = now + (0.0 if linked_here else self.cfg.listen_s)
+        self._deadline = now if linked_here else max(now, self._settled()) + self.cfg.listen_s
 
     def _reply_wait(self, peer: str) -> float:
         """Twrt bounds the start of the response, before its airtime and decoding."""
@@ -948,10 +1027,16 @@ class Controller:
                 self._scan(now)
         elif self.state == self.SOUNDING and now >= self._deadline:
             ch = self.channel
-            if not self._busy() and self._sound(now):
-                self._sound_due[ch] = now + self.cfg.sound_s
-            else:
-                self._sound_due[ch] = now + 60.0           # busy: try again soon
+            busy = self._busy()
+            sent = not busy and self._sound(now)
+            if not sent and self._sound_due:
+                self._sound_due[ch] = max(self._sound_due[ch], now + 60.0)
+            if self._round:
+                if sent:
+                    self._round.report.sounded.append(ch)
+                elif busy:
+                    self._round.report.busy.append(ch)
+                    self._emit("SOUND_BUSY", channel=ch)
             self._set_state(self.AVAILABLE)
         elif self.state == self.CALLING and now >= self._deadline:
             # The listen period is over: judge what it heard (A.5.4.7).
@@ -989,20 +1074,38 @@ class Controller:
                 self._emit("LINK_ENDED", peer=peer, channel=self.channel, text="no activity")
             self._drop_links()
 
+    def schedule_sounds(self, due):
+        self._sound_slots = list(due)
+        self._sound_due = self._sound_slots.copy()
+
+    def _next_sound(self, channel, now, minimum=0):
+        period = self.cfg.sound_s
+        if self._sound_slots and period:
+            return now + period - (now - self._sound_slots[channel]) % period
+        return now + max(period, minimum)
+
     def _sound_due_now(self, now: float) -> bool:
-        """A channel whose periodic sound is due: go there and listen first
-        (A.5.3.1: on clear channels only). Not while a signal holds the scan."""
-        if not self._sound_due or now < self._pause_until:
+        """Listen before a requested or scheduled sound (A.5.3.1)."""
+        if now < self._pause_until:
             return False
-        eligible = range(len(self._sound_due)) if self.cfg.scanning else [self.channel]
-        ch = min(eligible, key=lambda c: self._sound_due[c])
-        if now < self._sound_due[ch]:
-            return False
+        if self._round:
+            if not self._round.pending:
+                self._end_round(restore=True, stopped=False)
+                return False
+            ch = self._round.pending.pop(0)
+        else:
+            if not self._sound_due:
+                return False
+            eligible = range(len(self._sound_due)) if self.cfg.scanning else [self.channel]
+            ch = min(eligible, key=lambda c: self._sound_due[c])
+            if now < self._sound_due[ch]:
+                return False
         if not self._go(ch):
-            self._sound_due[ch] = now + max(self.cfg.sound_s, 60)
-            return False
+            if self._sound_due and math.isfinite(self._sound_due[ch]):
+                self._sound_due[ch] = self._next_sound(ch, now, minimum=60)
+            return self._round is not None
         self._set_state(self.SOUNDING)
-        self._deadline = now + self.cfg.listen_s
+        self._deadline = max(now, self._settled()) + self.cfg.listen_s
         return True
 
     def _scan(self, now: float) -> None:
@@ -1050,7 +1153,7 @@ class Controller:
         # that may be to us holds it for the calling cycle (Twce, A.5.5.3.2):
         # the first word of one of our addresses or nets, in TO, or in THRU
         # or REP as a group's scanning call rotates them.
-        if self.state != self.AVAILABLE:
+        if self.state not in (self.AVAILABLE, self.SOUNDING):
             return
         hold = 3 * Trw
         if W.is_dbm(h.word):
@@ -1062,7 +1165,7 @@ class Controller:
             if 0 < words <= self.cfg.dtm_words:
                 hold = (words + 9) * Trw
         first = W.chars_of(h.word)
-        mine = list(self.me) + list(self.cfg.nets)
+        mine = self.me if self.individual_only else list(self.me) + list(self.cfg.nets)
         if h.preamble in (W.TO, W.THRU, W.REP) and (
                 any(_matches(first, _first3(a)) for a in mine) or first.startswith("@")):
             ts = len(self.cfg.channels) / self.cfg.scan_rate if self.cfg.scanning else 0
@@ -1105,7 +1208,11 @@ class Controller:
         for text in f.amd:
             self.amd_log.append((caller, text))
             del self.amd_log[:-1024]
-            self._emit("AMD", peer=caller, channel=self.channel, text=text)
+            direct = (kind == "in-link" and f.to == [W.IN_LINK] and len(f.amd) == 1
+                      and not expired and not self._fellows and self.state == self.LINKED
+                      and self.linked == {caller})
+            self._emit("AMD", peer=caller, channel=self.channel, text=text,
+                       in_link_end=f.terminator if direct else None)
         if expired:
             self._emit("HEARD", peer=caller, channel=self.channel, text="call to " + mine,
                        lqa=self._lqa_dict(caller))
@@ -1131,6 +1238,7 @@ class Controller:
                            lqa=self._lqa_dict(caller))
             return
         # TIS: the handshake continues.
+        self._end_round()
         self._reports(f, caller)
         if kind == "in-link":
             # To everyone on the link (A.5.2.4.12): several stations would
@@ -1194,7 +1302,7 @@ class Controller:
                 self._emit("LINKED", peer=caller, channel=self.channel, text="allcall",
                            lqa=self._lqa_dict(caller))
             return
-        if not self.cfg.respond:
+        if not self.cfg.respond or self.individual_only and self.linked:
             return
         if f.do_not_respond and not any(q["request"] for q in f.lqa):
             return                                     # A.5.6.7
@@ -1282,6 +1390,10 @@ class Controller:
         """How a call's addresses concern us, and the address they reach us
         by: an individual call, one to a net or group we are in, an AllCall
         or AnyCall we answer to, or a wildcard matching us (A.5.2.4)."""
+        if self.individual_only:
+            if len(called) == 1 and called[0] in self.me:
+                return "individual", called[0]
+            return None, ""
         for a in called:
             if W.is_allcall(a) and (a == W.ALLCALL or any(m[-1] == a[1] for m in self.me)):
                 return "allcall", a

@@ -12,7 +12,8 @@ from pathlib import Path
 import re
 import tempfile
 import time
-import unicodedata
+
+from ..core.downloads import is_flat
 
 MAX_CAPTURE_BYTES = 65536
 MAX_CAPTURE_SECONDS = 120.0
@@ -36,10 +37,7 @@ def parse_offer(text: str) -> FileOffer:
     if match is None:
         raise ValueError('Invalid file offer header')
     name, number, digest = match.groups()
-    if (len(name.encode('utf-8')) > 255 or name != name.strip()
-            or name in ('.', '..') or name.endswith('.')
-            or any(c in '/\\:<>|\x00' or unicodedata.category(c).startswith('C')
-                   for c in name)):
+    if not is_flat(name):
         raise ValueError('Unsafe file offer name')
     value = int(number)
     if value > 2**31 - 1:

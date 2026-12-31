@@ -41,11 +41,39 @@ class Sender:
 
     def send(self, samples, message: str = '') -> np.ndarray:
         """One over: speech at 16,000 samples a second, with `message` looped beside it."""
-        said = speech.frames(samples) / 3
-        bits = 1 - 2 * np.resize(text.encode(message, self._code), len(said)).astype(np.float32)
+        return confine(modulate(self.values(speech.frames(samples), text.encode(message, self._code), {})))
+
+    def values(self, features, bits, states):
+        said = features / 3
+        bits = 1 - 2 * np.resize(bits, len(said)).astype(np.float32)
         w = self._weights
         layers = [np.tanh(dense(w, 'tx.inp', np.c_[said, bits]))]
         for i in range(self._layers):
-            layers.append(recur(w, f'tx.rnn.{i}', layers[-1]))
+            layers.append(recur(w, f'tx.rnn.{i}', layers[-1], states.get(i)))
+            if len(said):
+                states[i] = layers[-1][-1].copy()
         values = dense(w, 'tx.out', np.concatenate(layers, 1)) * w['tx.scale']
-        return confine(modulate(values.reshape(-1, FRAME_VALUES, 2) @ np.array([1, 1j])))
+        return values.reshape(-1, FRAME_VALUES, 2) @ np.array([1, 1j])
+
+
+class Limiter:
+    """One pass of confine, using the RMS up to this block. Retain the centred FIR's delay."""
+
+    def __init__(self):
+        self.power = self.count = 0
+        self.history = np.zeros(_TAPS - 1, complex)
+        self.skip = _TAPS // 2
+
+    def take(self, x, final):
+        size = abs(x)
+        self.power += size @ size
+        self.count += len(x)
+        peak = _PEAK * np.sqrt(self.power / self.count)
+        x = x * np.minimum(1, peak / np.maximum(size, 1e-9))
+        if final:
+            x = np.pad(x, (0, _TAPS // 2))
+        joined = np.concatenate((self.history, x))
+        self.history = joined[-(_TAPS - 1):]
+        y = np.convolve(joined, _BAND, 'valid')[self.skip:]
+        self.skip = 0
+        return y

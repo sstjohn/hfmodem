@@ -19,6 +19,12 @@ RIGCTLD_PORT = 4532
 #: Hamlib's numbers for a radio that is another rigctld, and for the one that is no radio.
 NET_RIGCTL, DUMMY = 2, 1
 NET_NAME, DUMMY_NAME = 'NET rigctl', 'Dummy'
+K4_READY_S = 30.0
+
+
+def startup_seconds(model, default=12.0):
+    # A K4 reads identification, options and firmware before it listens.
+    return K4_READY_S if str(model) == '2047' else default
 
 
 def address(host, port) -> str:
@@ -155,7 +161,7 @@ def spawn_rigctld(args, **popen_kwargs):
     return subprocess.Popen([rigctld_path(), *args], **popen_kwargs)
 
 
-def serve_receive_only(host, port, profile, *, claim_fd, ready_s=12):
+def serve_receive_only(host, port, profile, *, claim_fd, ready_s=None):
     """A rigctld with no PTT of its own on the configured CAT port, or None where one already serves.
 
     It ends with this process, however that ends."""
@@ -182,7 +188,7 @@ def serve_receive_only(host, port, profile, *, claim_fd, ready_s=12):
     finally:
         os.close(null)
     try:
-        deadline = time.monotonic() + ready_s
+        deadline = time.monotonic() + (startup_seconds(profile['model']) if ready_s is None else ready_s)
         while child.alive() and time.monotonic() < deadline:
             if serving():
                 if profile['model'] == NET_RIGCTL:

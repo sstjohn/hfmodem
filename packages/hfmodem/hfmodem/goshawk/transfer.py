@@ -102,10 +102,11 @@ class Transfer:
         self.size, self.duration = 3, 1
         self.peer_chat = self.want_double = False
         self.chat = self.double = self.repeat = self.compress = False
-        self.ack_due = False
+        self.reply = self.ack_due = False
         self.last = None
         self.front = True
         self.data_sent = -1
+        self.received = self.arrival_bytes = self.sent_bytes = self.accepted_bytes = 0
 
     @property
     def request_size(self):
@@ -142,7 +143,11 @@ class Transfer:
         elif self.pending:
             self.stalls += 1
         for _ in range(count):
-            self.waiting -= len(self.confirmed.feed(self.pending.pop(self.base).decoded))
+            piece = self.pending.pop(self.base)
+            size = len(self.confirmed.feed(piece.decoded))
+            self.waiting -= size
+            self.accepted_bytes += size
+            self.sent_bytes += len(piece.payload)
             self.base += 1
         delivered = {self.base+1+int(i) for i in np.flatnonzero(unpack(ctl.ext.get(4, b'')))}
         self.progress = bool(count or (delivered-self.delivered) & self.pending.keys())
@@ -234,12 +239,25 @@ class Transfer:
                 self._accept(seq, flag, payload)
         out = bytearray()
         while self.expect in self.held:
-            out.extend(self.reader.feed(*self.held.pop(self.expect)))
+            payload, compressed = self.held.pop(self.expect)
+            self.arrival_bytes += len(payload)
+            out.extend(self.reader.feed(payload, compressed))
             self.expect += 1
         if out:
             self.stalls = self.restarts = 0
+        self.received += len(out)
         self.ack_due |= not self.repeat or self.progress
         return bytes(out)
+
+    def receipt(self, way):
+        if way == 'tx':
+            if not self.received and not self.held and not self.unread:
+                return ''
+            _, reported = self.history[self.sent]
+            wire = self.arrival_bytes + sum(len(self.held[i][0]) for i in reported)
+            return f' ack={self.received}/{wire}'
+        wire = self.sent_bytes + sum(len(p.payload) for i, p in self.pending.items() if i in self.delivered)
+        return f' ack={self.accepted_bytes}/{wire}'
 
     def _recut(self):
         if self.stalls >= 8:
@@ -363,7 +381,7 @@ class Transfer:
                 del self.queue[:len(piece.raw)]
                 history = (history+piece.decoded)[-4096:]
             payloads.append(Block(piece.payload, mask(self.key, self.direction, seq, self.epoch, piece.compressed),
-                                  piece.version))
+                                  piece.version, piece.raw))
         if payloads:
             self.previous_mode = rec
             self.data_sent = self.sent
@@ -384,5 +402,6 @@ class Transfer:
         self.history.pop(self.sent-8, None)
         blocks = ctl.blocks(m, self.key, self.direction)+tuple(payloads)
         self.last = Burst(m, blocks, double=pair and not m.frames, front=self.front or not m.frames)
+        self.reply = self.ack_due
         self.ack_due = False
         return self.last

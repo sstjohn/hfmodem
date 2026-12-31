@@ -5,7 +5,7 @@ import re
 
 from .chess_game import name, square
 
-#: The chat programs' number for chess, after 1 Tic-Tac-Toe, 2 Connect Four and 3 Battleship.
+#: The CHAT number for chess, after 1 Tic-Tac-Toe, 2 Connect Four and 3 Battleship.
 NUMBER = '4'
 #: Who has White: the station that invited, until a first move shows otherwise.
 WHITE = 'inviter'

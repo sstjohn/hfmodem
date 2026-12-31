@@ -22,6 +22,14 @@ def bursts(mode, caller, called, calling, decoded=None):
     if mode == 'data2g':
         from hfmodem.goshawk.station_runtime import modulate
         return 8000, [modulate(decoded)]
+    if mode == 'ohf2800':
+        from hfmodem.aplomado.wave import burst
+        head = decoded.header
+        return CARD_RATE_HZ, [burst(head.call, head.gear, head.rv, head.sequence, decoded.payload, hz=decoded.hz)]
+    if mode == 'modem73':
+        from hfmodem.modem73.session import Burst
+        burst = Burst(((decoded.format, decoded.payload),), 1)
+        return CARD_RATE_HZ, [burst.samples()[38400:]]
     if mode == 'ion':
         from hfmodem.kahu.transmit import Burst, wave
         return CARD_RATE_HZ, [wave(Burst(decoded.level, decoded.user, decoded.extra, decoded.frames))]

@@ -570,3 +570,46 @@ def test_chat_client_keeps_exact_counted_parsing_and_resynchronization(profile):
         assert not client._resyncing
     finally:
         client.close()
+
+
+def test_octet_records_skip_separated_terminators_across_deliveries():
+    data = b' 3 <Q>~#\r\n6 <TL>~#3 end'
+    for split in range(len(data) + 1):
+        parser = ArdopWireProfile().parser()
+        assert parser.feed(data[:split]) + parser.feed(data[split:]) == [b'<Q>', b'<TL>', b'end']
+        assert not parser.pending
+
+
+def test_chat_specification_records_and_announcements():
+    from hfmodem.contact import pchat
+    from hfmodem.contact.mailgate import Notice, parse
+    from hfmodem.contact.mail_carriers import envelope
+    from hfmodem.kestrel.ui import UIFrame
+    from hfmodem.kestrel.broadcast import encode_ui
+    from hfmodem.ax25 import kiss
+
+    for profile, message, expected in [
+            (VaraWireProfile(), 'café', b'4 caf\xc3\xa9'),
+            (ArdopWireProfile(), 'café', b'5 caf\xc3\xa9'),
+            (PchatWireProfile(), 'café', b'7 caf\xc3\xa9~#'),
+            (PchatWireProfile(), '<QSYD>', b'8 <QSYD>~#'),
+            (VaraWireProfile(), v.VMail('Test', 'mail').wire(), b'24 <SM><SBJ:Test><MSG:mail>')]:
+        assert profile.frame(message) == expected
+        for i in range(len(expected) + 1):
+            reader = profile.parser()
+            assert reader.feed(expected[:i]) + reader.feed(expected[i:]) == [message.encode()]
+    parts = v.TextParser().feed('x<NEW:7><R+03>', final=True)
+    assert ''.join(p.raw for p in parts if p.tag is None) == 'x<NEW:7>'
+    assert parts[-1].value == '+03'
+    assert pchat.beacon_payload('20AEN51AAW9SSJ') == b'<1|W9SSJ|0A|EN51AA|Y>'
+    assert pchat.cq_payload('W9SSJ-1') == b'<2|W9SSJ-1|||j>'
+    ui = encode_ui('W9SSJ', 'ALL', b'hello')
+    assert kiss.encode(ui, 1).hex() == 'c00182989840404040e0ae72a6a69440406103f068656c6c6fc0'
+    assert pchat.broadcast_payload(UIFrame.from_ax25(ui, command=1)) == b'<3|W9SSJ|ALL|aGVsbG8=|C>'
+    notice = Notice('W9SSJ', ('WL',), (14105000,), ('VARA/500',), '24')
+    assert notice.text() == '<GW:WL;14105.0;V500;24>'
+    assert envelope(notice) == b'<5|W9SSJ|ALL|WL;14105;V500;24|`>'
+    for size, expected in [(None, '3212001000d739a89127d4'), (22, '321a8e8715aa2000001000d739a891000000000018bc')]:
+        data = notice.binary(size=size)
+        assert data.hex() == expected
+        assert parse('W9SSJ', data) == notice

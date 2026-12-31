@@ -155,6 +155,14 @@ def crest_ratio(fmt: Format) -> float:
     return 1.6 + .08 * max(needs - 2, 0.)
 
 
+def _limit_samples(kept: np.ndarray, band: slice, limit: float) -> np.ndarray:
+    for _ in range(12):
+        fine = 2 * np.fft.irfft(kept, n=2 * BODY)
+        over = np.clip(fine, -limit, limit) - fine
+        kept[:, band] += 1.8 * np.fft.rfft(over)[:, band] / 2
+    return kept
+
+
 def crest_limit(cells: np.ndarray, audio: np.ndarray, ratio: float) -> np.ndarray:
     count = cells.shape[1]
     first = CENTRE_BIN - count // 2
@@ -162,25 +170,61 @@ def crest_limit(cells: np.ndarray, audio: np.ndarray, ratio: float) -> np.ndarra
     limit = ratio * np.sqrt(np.mean(audio ** 2))
     kept = np.zeros((len(cells), BODY // 2 + 1), dtype=complex)
     kept[:, band] = np.fft.rfft(audio.reshape(-1, SYMBOL)[:, GUARD:])[:, band]
-    for _ in range(12):
-        fine = 2 * np.fft.irfft(kept, n=2 * BODY)
-        over = np.clip(fine, -limit, limit) - fine
-        kept[:, band] += 1.8 * np.fft.rfft(over)[:, band] / 2
-    body = np.fft.irfft(kept, n=BODY)
+    body = np.fft.irfft(_limit_samples(kept, band, limit), n=BODY)
     return np.concatenate((body[:, -GUARD:], body), axis=1).ravel()
 
 
-def crest_error(cells: np.ndarray, ratio: float) -> np.ndarray:
+# A transmitter's peak power follows the envelope. Across 2000 Hz the envelope of a frame
+# whose samples are limited still peaks 2.5 dB above them, and 3.5 dB across 2400 Hz.
+# Limited this far above the ratio for the samples, the cells are no further off.
+_ENVELOPE = 1.1
+
+
+def _limit_envelope(kept: np.ndarray, limit: float, points: int = 2 * BODY) -> np.ndarray:
+    # The envelope is the same wherever the carriers stand, so they stand at the start.
+    count = kept.shape[1]
+    whole = np.zeros((len(kept), points), dtype=complex)
+    for _ in range(12):
+        whole[:, :count] = kept
+        fine = np.fft.ifft(whole, axis=1)
+        size = 2 * points / BODY * np.abs(fine)
+        fine *= np.minimum(limit / np.maximum(size, 1e-30), 1) - 1
+        kept += 1.4 * np.fft.fft(fine, axis=1)[:, :count]
+    return kept
+
+
+def envelope_limit(cells: np.ndarray, audio: np.ndarray, ratio: float) -> np.ndarray:
     count = cells.shape[1]
     first = CENTRE_BIN - count // 2
+    band = slice(first, first + count)
+    limit = _ENVELOPE * ratio * np.sqrt(np.mean(audio ** 2))
+    spectrum = np.zeros((len(cells), BODY // 2 + 1), dtype=complex)
+    spectrum[:, band] = _limit_envelope(
+        np.fft.rfft(audio.reshape(-1, SYMBOL)[:, GUARD:])[:, band], limit)
+    body = np.fft.irfft(spectrum, n=BODY)
+    return np.concatenate((body[:, -GUARD:], body), axis=1).ravel()
 
-    def back(audio):
-        return np.fft.rfft(audio.reshape(-1, SYMBOL)[:, GUARD:])[:, first:first + count]
-    audio = symbols(cells)
-    clean, clipped = back(audio), back(crest_limit(cells, audio, ratio))
+
+def crest_errors(cells: np.ndarray, ratios, envelope: bool = False) -> list[np.ndarray]:
+    """What limiting at each ratio adds to the cells, by their samples or their envelope."""
+    count = cells.shape[1]
+    first = CENTRE_BIN - count // 2
+    band = slice(first, first + count)
+    level = np.sqrt(np.mean(symbols(cells) ** 2))
+    clean = cells * (BODY / 2 * np.sqrt(2 / count))
     scale = np.vdot(clean, clean).real
-    clipped -= clean * np.vdot(clean, clipped) / scale
-    return clipped * np.vdot(clean, cells) / scale
+    out = []
+    for ratio in ratios:
+        if envelope:
+            # At 256 points a symbol this model is within 2% of what 1024 limit.
+            clipped = _limit_envelope(clean.copy(), _ENVELOPE * ratio * level, BODY // 2)
+        else:
+            kept = np.zeros((len(cells), BODY // 2 + 1), dtype=complex)
+            kept[:, band] = clean
+            clipped = _limit_samples(kept, band, ratio * level)[:, band]
+        clipped -= clean * np.vdot(clean, clipped) / scale
+        out.append(clipped * np.vdot(clean, cells) / scale)
+    return out
 
 
 # Keep the FFT window intact. The preceding symbol continues cyclically into
@@ -209,16 +253,22 @@ def transitions(audio: np.ndarray, fmt: Format) -> np.ndarray:
     return audio
 
 
+def envelope_limited(fmt: Format) -> bool:
+    """Below 2000 Hz the envelope and the samples peak together."""
+    return fmt.width >= 2000 and not fmt.tone
+
+
 def render(fmt: Format, session: int, value: int, words: list[np.ndarray], *,
            shape: bool = False) -> np.ndarray:
     code = stream_code(fmt.k, fmt.n)
     codewords = [code.encode(bits) for bits in words]
     parts = []
     ratio = TONE_FRAME_CREST if fmt.tone else crest_ratio(fmt)
+    limit = envelope_limit if envelope_limited(fmt) else crest_limit
     if not fmt.synced:
         cells = heading(fmt, session, value)
         audio = symbols(cells)
-        parts.append(crest_limit(cells, audio, ratio) if shape else audio)
+        parts.append(limit(cells, audio, ratio) if shape else audio)
     if fmt.tone:
         if shape and parts:
             crossfade(parts[0])
@@ -227,7 +277,7 @@ def render(fmt: Format, session: int, value: int, words: list[np.ndarray], *,
     for size in fmt.groups(len(codewords)):
         cells = group_cells(fmt, codewords[at:at + size], session, first)
         audio = symbols(cells)
-        parts.append(crest_limit(cells, audio, ratio) if shape else audio)
+        parts.append(limit(cells, audio, ratio) if shape else audio)
         first, at = first + len(cells), at + size
     audio = np.concatenate(parts)
     return transitions(audio, fmt) if shape else audio

@@ -390,6 +390,8 @@ class PtcHost(ArqIO):
         self.overheard = None
         self.unproto_mode, self.unproto_copies = '1', unproto.COPIES
         self.unproto_job: Optional[unproto.Job] = None
+        #: Whether the next unproto job may key its wide lead; each job takes it and sets it back.
+        self.unproto_robust = True
         self._unproto_input_at = 0.0
         self._listener = unproto.Collector(source='ptc')
         #: The baud of the P1 unproto listen last read text from.
@@ -445,6 +447,8 @@ class PtcHost(ArqIO):
         word caps this contact at PACTOR-2 and enters it as `pactor2_only` does,
         with that entry's bounded budget and fall back to PACTOR-1."""
         self._p2_ceiling_from_grant = False
+        self.p2_callers = lambda call: False
+        """Whether `call` is granted PACTOR-2 when it calls and asks for more (`untaken.UntakenP3`)."""
         self._announce_6a9 = 0
         self._announcement_withdrawn = False
         self._announcement_answered = False
@@ -1532,7 +1536,7 @@ class PtcHost(ArqIO):
                     self._grants_keyed = 0
             elif level == 3:
                 word = pactor1.CS_59A
-            elif level == 2 and self.grant_pactor2:
+            elif level == 2 and (self.grant_pactor2 or self._p2_ceiling_from_grant):
                 word = pactor1.CS_6A9
         if word is not None and self._grants_keyed >= self._grant_budget():
             word = self._grant_spent()
@@ -1568,6 +1572,13 @@ class PtcHost(ArqIO):
         if self._grants_keyed >= self._grant_budget():
             self._grant_spent()
             return index
+        # The caller is named by the packet this answers, after its announcement is read.
+        if (self._grant_word == pactor1.CS_59A and not self._grants_keyed
+                and self._grantable(Protocol.PACTOR2)
+                and self.p2_callers(self.arq.dxcall)):
+            self.log(f"{self.arq.dxcall} took none of our PACTOR-3 packets last time -> granting PACTOR-2")
+            self.pactor2_only = self._p2_ceiling_from_grant = True
+            self._grant_word = pactor1.CS_6A9
         return pactor1.CS_ACK_A if self._grant_word == P1_GRANT_P4 else self._grant_word
 
     def _p1_control_emitted(self, sent, index: int, counter: int, reject: bool, turn, speed):
@@ -1869,7 +1880,8 @@ class PtcHost(ArqIO):
             validate()
         self.unproto_mode, self.unproto_copies = mode or self.unproto_mode, copies
         self.unproto_job = unproto.Job(100 if self.unproto_mode == '1' else 200, copies,
-                                       getattr(self.peer, 'unproto_max_s', None))
+                                       getattr(self.peer, 'unproto_max_s', None), self.unproto_robust)
+        self.unproto_robust = True
         self._unproto_input_at = self._time.monotonic()
         return True
 
@@ -1893,7 +1905,7 @@ class PtcHost(ArqIO):
         """Key the ended job, whole; the channel is idle again once it is on the air."""
         job = self.unproto_job
         try:
-            self.peer.send_unproto(bytes(job.data), job.baud, job.copies)
+            self.peer.send_unproto(bytes(job.data), job.baud, job.copies, robust=job.robust)
         except BaseException as exc:
             self.unproto_failed(str(exc) or type(exc).__name__)
             raise
@@ -3904,7 +3916,8 @@ class PtcHost(ArqIO):
             # Past its budget the caller is still in PACTOR-2 and is answered
             # there, with the counter's own word: VE3KPG answered our callsign
             # packet with CS2 and we went on as a native P2 ISS (`take_bridge_ack`).
-            if self._grant_word == ROBUST_GRANT and self._grants_keyed >= GRANT_BUDGET:
+            if self._grant_word == ROBUST_GRANT and (
+                    self._grants_keyed >= GRANT_BUDGET or self.p2_callers(self.arq.dxcall)):
                 self._ruled_out.add(Protocol.PACTOR3)
                 self._grant_spent()
             else:
@@ -4876,7 +4889,7 @@ class SimPeer:
     def send_cs(self, cs_index):
         self._to_far.append(("cs", (cs_index,)))
 
-    def send_unproto(self, data, baud, copies):
+    def send_unproto(self, data, baud, copies, *, robust=True):
         self.unproto.append((data, baud, copies))
 
     def p3_slot_keyed(self) -> bool | None:

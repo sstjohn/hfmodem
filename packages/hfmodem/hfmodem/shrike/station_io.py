@@ -642,6 +642,9 @@ class StationInput:
                 from .onair import _MissedTxSlot, _pending_key_loss
                 if _pending_key_loss(self):
                     raise _MissedTxSlot("pending capture loss")
+            if 'pactor' in station.arbiter.hushed:
+                from .onair import _MissedTxSlot
+                raise _MissedTxSlot('while the new dial is listened to')
             if self._identifying is not None:
                 call, _, identity, _, mode = self._identifying
                 if (station.arbiter.identity is not identity or identity.mycall != call

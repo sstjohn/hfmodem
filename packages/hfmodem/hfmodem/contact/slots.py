@@ -140,7 +140,7 @@ class Plan:
 
     @classmethod
     def of(cls, plan):
-        """`plan` is a Plan, a `chat_channels.Channel`, or a calling frequency with VARA chat's slots."""
+        """`plan` is a Plan, a `chat_channels.Channel`, or a calling frequency with CHAT slots."""
         if isinstance(plan, cls):
             return plan
         if hasattr(plan, 'slot_dials'):

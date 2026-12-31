@@ -173,6 +173,17 @@ def _decode(audio_card) -> list:
     return [o.frame for o in out if isinstance(o, fsk.Received)]
 
 
+@pytest.mark.parametrize('mycall, owed', [('ours', False), ('N0CALL', True)])
+def test_a_sound_in_the_stations_callsign_owes_no_other_id(keyed, mycall, owed):
+    link, _, _ = keyed
+    ours = link.modem.ctl.me[0]
+    link.station.arbiter.identity = Identity(ours if mycall == 'ours' else mycall, interval_s=0)
+    assert link._tune(0) is not None
+    end = link._send(fsk.modulate(W.sound(ours)), fsk.FS)
+    assert not isinstance(end, str), end
+    assert link.station.arbiter.identity.due is owed
+
+
 def test_a_call_from_the_host_port_keys_through_the_arbiter_on_a_listed_channel(keyed):
     link, audio, fake = keyed
     host = AleHost(link.modem, port=0)
@@ -229,6 +240,33 @@ def test_the_host_dialect_makes_one_to_many_calls():
         assert any(ln.startswith("SENT @M@ CHANNEL A allcall: NET CHECK") for ln in host.log)
     finally:
         m.stop()
+
+
+@pytest.mark.parametrize("ask", ["sound", "call"])
+def test_a_clear_channel_is_judged_after_the_radio_has_settled(ask):
+    """A retune takes 0.6 s, and the occupancy judgment calls a window under 2.5 s busy."""
+    from hfmodem.bateleur.ale.controller import Config
+    from hfmodem.bateleur.ale.modem import AleModem
+    from hfmodem.core.busy import POUNCE_WINDOW_S, is_busy
+    from hfmodem.core.occupied import occupied_hz
+    rate, block, at, sent = CARD_RATE_HZ, CARD_RATE_HZ // 10, 0, []
+
+    def send(audio, fs):
+        sent.append(m.ctl.channel)
+        return at + int(audio.size * rate / fs)
+
+    m = AleModem(Config(["SAM"], ["A", "B", "C"], listen_s=POUNCE_WINDOW_S),
+                 send=send, tune=lambda channel: at + int(.6 * rate), card_rate=rate,
+                 busy=lambda audio: is_busy(audio, rate, occupied_hz("ale"))[0])
+    if ask == "sound":
+        m.ctl.sound_channels(0.)
+    else:
+        m.ctl.call("JOE", 0.)
+    noise = np.random.default_rng(1)
+    while len(sent) < 3 and at < 150 * rate:
+        m._audio(at, noise.normal(0, .02, block).astype(np.float32))
+        at += block
+    assert sorted(sent) == [0, 1, 2]
 
 
 @pytest.mark.parametrize("occupied", [True, False])

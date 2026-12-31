@@ -2,7 +2,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # Receive-only PACTOR unproto
 
-PACTOR chat receives P1 beacons, CQs and broadcasts, plus CRC-valid Robust
+CHAT over PACTOR receives P1 beacons, CQs, broadcasts and
+[type 5 mail reports](mailgate.md#text), plus CRC-valid Robust
 Unproto (RUP) beacons. It does not run connected PACTOR or Robust Packet.
 Use [console setup](CONSOLE.md) and select USB with the needed receive filter.
 

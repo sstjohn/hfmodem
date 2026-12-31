@@ -4,13 +4,13 @@
 """Operator-selected emission limits for the ``part97`` profile.
 
 The profile applies configured limits; the operator remains responsible for their
-station. ``licence`` selects a table of data segments and power ceilings.
+station. ``licence`` selects the data and phone segments and power ceilings.
 
 The bandwidth ceiling is 2.8 kHz, checked against the bare audio passband.
-``technique``, ``designator`` and ``symbol_rate_bd`` do not affect this profile's
-checks. Placement uses the whole RF span, including drift on both sides.
+The third symbol of the emission class selects phone (E) or data (all others).
+Placement uses the whole RF span, including drift on both sides.
 
-Local control uses the selected data segments. Automatic control additionally
+For data, automatic control additionally
 uses AUTOMATIC_SEGMENTS, or a response no wider than 500 Hz elsewhere in the
 selected data segments. The profile refuses automatic control throughout its
 60 m segment, including narrow responses. The 7.100–7.105 and 18.105–18.110 MHz
@@ -62,6 +62,8 @@ MAX_BANDWIDTH_HZ = 2800
 #: so extending DATA_SEGMENTS to 2200 m or 630 m requires revisiting that model.
 BANDWIDTH_CAP_FLOOR_HZ = 1_800_000
 
+SIX_METRE_DATA = _seg(50100, 54000)
+
 #: Automatic-control segments without the narrow-response restriction.
 #: The 14.0995/14.1005 MHz gap is deliberate.
 AUTOMATIC_SEGMENTS: tuple[Segment, ...] = (
@@ -74,6 +76,7 @@ AUTOMATIC_SEGMENTS: tuple[Segment, ...] = (
     _seg(21090, 21100),
     _seg(24925, 24930),
     _seg(28120, 28189),
+    SIX_METRE_DATA,
 )
 
 #: Outside AUTOMATIC_SEGMENTS, the profile requires a response to a station under
@@ -88,23 +91,22 @@ SIXTY_METRE_BAND = _seg(5351.5, 5366.5)
 
 #: Data segments selected by the profile's licence setting.
 #: Advanced and General intentionally share the same data-segment table.
-_HF_DATA_GENERAL = (
+_DATA_GENERAL = (
     _seg(1800, 2000), _seg(3525, 3600), SIXTY_METRE_BAND, _seg(7025, 7125),
     _seg(10100, 10150), _seg(14025, 14150), _seg(18068, 18110),
     _seg(21025, 21200), _seg(24890, 24930), _seg(28000, 28300),
+    SIX_METRE_DATA,
 )
 
-# Configured data segments for each licence setting. The technician table
-# selects 10 m; this profile does not model separate 60 m channel centres.
 DATA_SEGMENTS: dict[Licence, tuple[Segment, ...]] = {
-    #: The technician setting selects only the 10 m data segment.
-    Licence.TECHNICIAN: (_seg(28000, 28300),),
-    Licence.GENERAL: _HF_DATA_GENERAL,
-    Licence.ADVANCED: _HF_DATA_GENERAL,
+    Licence.TECHNICIAN: (_seg(28000, 28300), SIX_METRE_DATA),
+    Licence.GENERAL: _DATA_GENERAL,
+    Licence.ADVANCED: _DATA_GENERAL,
     Licence.EXTRA: (
         _seg(1800, 2000), _seg(3500, 3600), SIXTY_METRE_BAND, _seg(7000, 7125),
         _seg(10100, 10150), _seg(14000, 14150), _seg(18068, 18110),
         _seg(21000, 21200), _seg(24890, 24930), _seg(28000, 28300),
+        SIX_METRE_DATA,
     ),
 }
 
@@ -134,6 +136,24 @@ TECHNICIAN_POWER_LIMITS: tuple[tuple[Segment, float], ...] = (
     (_seg(21025, 21200), 200.0), (_seg(28000, 28500), 200.0),
 )
 
+
+def _phone(low75, low40, low20, low15):
+    return (
+        _seg(1800, 2000), _seg(low75, 4000), SIXTY_METRE_BAND, _seg(low40, 7300),
+        _seg(low20, 14350), _seg(18110, 18168), _seg(low15, 21450),
+        _seg(24930, 24990), _seg(28300, 29700), SIX_METRE_DATA,
+    )
+
+
+TECHNICIAN_PHONE = _seg(28300, 28500)
+PHONE_SEGMENTS = {
+    Licence.TECHNICIAN: (TECHNICIAN_PHONE, SIX_METRE_DATA),
+    Licence.GENERAL: _phone(3800, 7175, 14225, 21275),
+    Licence.ADVANCED: _phone(3700, 7125, 14175, 21225),
+    Licence.EXTRA: _phone(3600, 7125, 14150, 21200),
+}
+
+
 @dataclass(frozen=True)
 class Part97:
     """The ``part97`` profile of operator-selected emission limits."""
@@ -155,13 +175,23 @@ class Part97:
                 f"part97 bandwidth: {bw:.0f} Hz exceeds the {self.max_bandwidth_hz} Hz "
                 "profile ceiling.")
 
-        segments = DATA_SEGMENTS[self.licence]
+        designator = emission.designator or ""
+        kind = designator[4:7] if len(designator) >= 7 else designator[:3]
+        phone = kind[2:] == "E"
+        segments = (PHONE_SEGMENTS if phone else DATA_SEGMENTS)[self.licence]
         if not any(s.contains(lo, hi) for s in segments):
             raise NotPermitted(
                 f"part97 placement: {lo/1e6:.6f}–{hi/1e6:.6f} MHz is outside "
-                "the data segments "
+                f"the {'phone' if phone else 'data'} segments "
                 f"selected by licence={self.licence.value}. "
                 f"Nearest: {_nearest(lo, hi, segments)}")
+
+        if (phone and self.licence is Licence.TECHNICIAN and TECHNICIAN_PHONE.contains(lo, hi)
+                and kind not in ("J3E", "R3E")):
+            raise NotPermitted(
+                f"part97 placement: {designator} is outside the 10 m phone privileges "
+                "selected by licence=technician. The 28.3000–28.5000 MHz phone segment "
+                "allows only J3E and R3E.")
 
         self._check_power(emission, lo, hi)
 
@@ -175,7 +205,7 @@ class Part97:
                 "narrow responses. Use control = \"local\" only with an operator "
                 "at the control point.")
 
-        if any(s.contains(lo, hi) for s in AUTOMATIC_SEGMENTS):
+        if phone or any(s.contains(lo, hi) for s in AUTOMATIC_SEGMENTS):
             return
 
         if responding and bw <= AUTOMATIC_MAX_BANDWIDTH_HZ:

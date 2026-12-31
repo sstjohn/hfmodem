@@ -16,10 +16,22 @@ class ChatHost:
         self.engine, self.emit = engine, emit
         self.calling, self.alive = False, True
         engine.state_changed = self._state
-        engine.receive = lambda data: emit('data', bytes(data))
+        self.told = None
+        self.received = 0
+        engine.receive = self._receive
         engine.confirmed = lambda _: self._buffer()
         engine.can_accept = lambda: self.alive
         engine.listen = False
+
+    def _receive(self, data):
+        self.received += len(data)
+        self.emit('data', bytes(data))
+
+    def packet(self, way, raw, answering):
+        if self.told:
+            from .mail import packet_line
+            position = self.engine.delivered if way == 'rx' else self.received
+            self.told(way, packet_line(way, raw, position if answering else None))
 
     def command(self, text):
         """Run one command; ValueError says why it cannot be."""
@@ -70,6 +82,7 @@ class ChatHost:
 
     def _state(self, state, remote, reason):
         if state is State.CONNECTED:
+            self.received = 0
             self.emit('contact', self.engine.generation)
             ends = (self.engine.local, remote) if self.calling else (remote, self.engine.local)
             self.emit('line', 'CONNECTED {} {} {}'.format(*ends, WIDTH_HZ))

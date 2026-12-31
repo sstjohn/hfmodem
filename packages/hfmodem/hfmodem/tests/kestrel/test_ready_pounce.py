@@ -185,10 +185,10 @@ def test_vara_shell_defers_occupancy_but_retains_tune_receiver_and_force(force):
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
     assert lines[0] == "tune 7103800"
-    assert lines[1] == "receiver " + ("--force" if force else "")
+    assert ("receiver " in lines) != force
     assert not any("shell-sense" in line for line in lines)
     assert lines[-4:] == ["arg=--pounce-wait", "arg=" + ("0" if force else "60"),
-                          "arg=--listen-first", "arg=8"]
+                          "arg=--listen-first", "arg=" + ("2" if force else "8")]
     assert "force=" + ("--force" if force else "") in lines
 
 

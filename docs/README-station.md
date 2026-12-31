@@ -112,8 +112,8 @@ A keying line that cannot be confirmed low at release leaves the service
 not stop, the service unkeys and exits instead.
 
 `service.ready` is true only when all requested lanes and hosts are ready.
-Station lanes cover PACTOR, VARA, ARDOP, Mercury, Data2G, Aether HF, Ion HF, bateleur, ALE, selcall, maritime DSC,
-HFDL, aviation SELCAL, SITOR-A and Robust Packet. Sabir runs from its own host server; enabled here, it is listed as failed.
+Station lanes cover PACTOR, VARA, ARDOP, Mercury, Data2G, Aether HF, Ion HF, OHF 2800, MODEM73, bateleur, ALE, selcall, maritime DSC,
+3G ALE fast link setup, HFDL, aviation SELCAL, SITOR-A, Robust Packet, HF packet and Sabir.
 Failed lanes or hosts appear in `service.failed` and leave readiness false. Host
 choices and limits are in the [compatibility guide](HOST-COMPATIBILITY.md).
 
@@ -185,22 +185,32 @@ state directory and restart the service to change the key.
 
 ## Mail in the browser
 
-**Mail** on the station page is the mail that `hfmodem wl mail`
-uses: the same received messages and read marks, the same outbox and the same calls.
-Received text is shown as plain text, and an attachment is only offered as a file to save.
+Open **Mail** for the same inbox, outbox and held mail as
+`hfmodem mail`. Follow [Read and send mail](MAIL.md) to choose
+a network, reply, save files and check a recipient's attempts.
+With an account set up, choose [Internet mail](MAIL.md#internet-mail)
+to check the logins or exchange mail without a radio call.
 
-A draft is saved on the station as you type, and shows how much it will take to send once
-compressed. Two pages can open one draft; the second to save is told, and can keep its
-text as a new draft. A message in the outbox shows how its last call went. If the gateway
-did not confirm it, or the call was ended by force, **Send it again** sends the same
-message, which can't arrive twice. Text the station has not saved yet stays on the page,
-under Drafts, and is saved when the station answers.
+If two pages edit the same draft, choose which text to keep. A new
+draft needs fresh copies of any files left with the saved version.
 
-**Call a gateway** lists the gateways that fit your licence, the band and the hour, the
-likeliest to answer first, and shows the plan that the terminal shows. Nothing is
-transmitted until you press **Call**. If a chat or another program has the radio, the page
-names it and the call does not start. A call goes on if the page is closed or the service
-restarts, and the page finds it again.
+Choose **Plan a call** to review waiting mail. To collect mail or pick
+a gateway yourself, choose **Call a gateway**.
+
+Choose the system, modem and band. The page lists
+gateways that fit your licence and the hour, the likeliest to answer first.
+A RadioPost gateway call sends the whole RadioPost queue and receives mail.
+On VARA you can also choose **Receive only**. Winlink can receive only,
+send one waiting message or send its whole queue while receiving.
+
+For RadioPost on a running modem, choose **Call on the current frequency**,
+enter the callsign and choose **Show the plan**. **Personal and office mail**
+lets a gateway take the whole queue. Choose **Signed direct answer only**
+to send only mail addressed to the account that signs the answer.
+
+Review the plan, press **Call** and confirm the exchange. If a chat or another program
+has the radio, the page names it and the call waits until you try again.
+A call continues if you close the page or restart the service.
 
 If the station has no Winlink password (`WINLINK_PASSWORD`, `WINLINK_PASSWORD_FILE`
 or `~/.winlink-pw`), the page asks for it, gives it to that one call and
@@ -212,10 +222,12 @@ does not keep it.
 ### Live text
 
 **Live text**, beside the linked chat, shows everything heard on one frequency
-as it arrives. It runs RTTY as `hfmodem console rtty qso` does, with the same
-log, recordings and contest serials. Open it with a dial frequency, or leave
-the radio where it is. *Sent* means transmitted; the other station's answer
-tells you that it was received.
+as it arrives. Choose CW or RTTY. Enter the CW signal frequency or the RTTY
+dial frequency in kHz, or leave the field blank to keep the current dial.
+The page uses the same log, recordings and contest serials as the
+[keyboard terminal](CONSOLE.md#keyboard-cw-and-rtty). In CW, pause to
+listen between words. Typing again keys the radio. *Sent* means transmitted.
+The other station's answer tells you that it was received.
 
 Opening it listens. Text can be typed at any time and stays in the box
 until **Start sending**; Enter types a new line and never transmits. During an

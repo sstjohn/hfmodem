@@ -1263,7 +1263,8 @@ def test_existing_lanes_keep_synchronous_end_index_and_refusal(protocol):
 
     audio = Audio()
     arbiter = TxArbiter(audio, Rig(audio))
-    req = TxRequest(LIVE, 1, protocol, np.ones(4800), emission=object())
+    token = arbiter.claim_contact('sabir') if protocol == 'sabir' else None
+    req = TxRequest(LIVE, 1, protocol, np.ones(4800), emission=object(), contact_token=token)
     end = arbiter.submit(req)
     assert type(end) is int and end == 3 * audio.blocksize + 4800
     arbiter.disable(protocol, 'test')

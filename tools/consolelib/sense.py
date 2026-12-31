@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import time
 
 import numpy as np
 
+from hfmodem.core import goodbye
 from hfmodem.core.busy import THRESHOLD_DB, POUNCE_WINDOW_S, WINDOW_S, dominant, scores
 from hfmodem.core.devices import find_device
 from hfmodem.core.occupied import occupied_hz
@@ -21,10 +23,11 @@ from hfmodem.shrike.rxfront import call_b_frames
 ROOT = Path(__file__).resolve().parents[2]
 #: Samples the receiver may take to settle after an RF gain step.
 SETTLE = 9600
+LEVEL_SAMPLES = 2 * 48000
 
 
 def sense_channel(dial, modem, bandwidth='', budget=0, *, device=None, root=ROOT,
-                  opened=lambda: None, environ=None, gain=None):
+                  opened=lambda: None, environ=None, gain=None, on_clear=None):
     environ = os.environ if environ is None else environ
     device = device or environ.get('AUDIO_IN', '')
     (Path(root) / 'logs/sense/host-free').unlink(missing_ok=True)
@@ -32,14 +35,15 @@ def sense_channel(dial, modem, bandwidth='', budget=0, *, device=None, root=ROOT
     recording = RecordingSession(resolved.policy, Path(root) / 'logs/sense' / str(time.time_ns()),
                                  source=resolved.source, attached_children=False)
     try:
-        _sense_channel(int(dial), modem, bandwidth, budget, device, root, opened, environ, recording, gain)
+        with goodbye.keys(goodbye.Goodbye(waiting=True).press) if budget else nullcontext():
+            _sense_channel(int(dial), modem, bandwidth, budget, device, root, opened, environ, recording, gain, on_clear)
     except SystemExit as exc:
         return exc.code
     finally:
         recording.close()
 
 
-def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ, recording, gain):
+def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ, recording, gain, on_clear):
     import sounddevice as sd
     FS = 48000
     sense_lane = recording.stream('sense', rate=FS, clock='card')
@@ -71,7 +75,7 @@ def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ
                 out["free" if cn.variant in FREE_SIGNAL else "robust"] = (cn, len(bursts), at)
         return out
 
-    def window(stream, secs):
+    def window(stream, secs, *, deciding=False):
         if pending:
             print(pending, flush=True)
         a, over = stream.read(int(secs * FS))
@@ -95,7 +99,10 @@ def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ
             mine = " -- the station this arm is calling" if cn.callsign == DXCALL else ""
             name = f"occupied: {n} robust calls to {cn.callsign} on {dial}{mine}"
             return True, margin, name, a, s
-        return margin >= 0.0, margin, name, a, s
+        busy = margin >= 0.0
+        if deciding and not busy and not over and len(a) >= LEVEL_SAMPLES and on_clear is not None:
+            on_clear(a[-LEVEL_SAMPLES:])
+        return busy, margin, name, a, s
 
     # The verdict is kept under every policy; the audio is the sense lane's,
     # whose span for the deciding window the record names.
@@ -168,7 +175,7 @@ def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ
                        f"{time.monotonic() - start:.0f}s of the {budget:g}s budget", code=3)
             if budget:
                 print("  channel is free -- one more window, and it is the one that decides")
-            busy, margin, what, a, s = window(stream, secs)
+            busy, margin, what, a, s = window(stream, secs, deciding=True)
             line = (f"  channel sense: {margin:+.1f} dB {what} -> "
                     f"{'OCCUPIED' if busy else 'clear'}")
             if not busy:
@@ -193,10 +200,14 @@ def rx_level(*, device=None, opened=lambda: None, descriptor=None, adjust=True):
         return 2
     with sd.InputStream(samplerate=48000, channels=1, device=dev) as stream:
         opened()
-        audio, overflow = stream.read(int(2.0 * 48000))
+        audio, overflow = stream.read(LEVEL_SAMPLES)
         if descriptor is not None and adjust and not overflow and os.environ.get('HFMODEM_RF_GAIN', 'off') != 'off':
             from .rfgain import before_call
             audio = before_call(audio, stream, descriptor)
+    return report_level(audio, descriptor)
+
+
+def report_level(audio, descriptor=None):
     if descriptor is not None and (bandwidth := os.environ.get('HFMODEM_ARQ_WIDTH')):
         from hfmodem.core import hamlib, rxwidth
         from hfmodem.core.cat import RigctldCat
@@ -222,8 +233,14 @@ def main(argv=None):
         if args[0] == 'rx-level':
             return rx_level(opened=admission.opened, descriptor=admission.claim)
         dial, modem, bandwidth, *wait = args
-        return sense_channel(dial, modem, bandwidth, float(wait[0]) if wait else None,
-                             opened=admission.opened)
+        level_file = os.environ.get('SENSE_LEVEL_FILE')
+        samples = []
+        code = sense_channel(dial, modem, bandwidth, float(wait[0]) if wait else None,
+                             opened=admission.opened, on_clear=samples.append if level_file else None)
+        if code == 0 and samples:
+            level = report_level(samples[0], admission.claim)
+            Path(level_file).write_text(f'{level}\n')
+        return code
     finally:
         if admission.active:
             admission.failed()

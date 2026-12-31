@@ -52,6 +52,7 @@ def spectrum(speech) -> np.ndarray:
     return np.log10(np.maximum(power @ mel_bands().T, 1e-10))
 
 
+@lru_cache(maxsize=1)
 def _bands() -> np.ndarray:
     at = np.arange(_FRAME // 2 + 1)
     peaks = np.eye(SHAPE)
@@ -72,20 +73,22 @@ def _shape(speech: np.ndarray) -> np.ndarray:
     return shape
 
 
-def _pitch(speech: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _pitch(speech: np.ndarray, rows=slice(None), score=None) -> tuple[np.ndarray, np.ndarray]:
     """Octaves below 500 Hz, and how alike the voice is one period on, the period being where it is most alike."""
     early = HOP // 2
     pieces = np.lib.stride_tricks.sliding_window_view(np.pad(speech, _VOICE // 2 + early), _VOICE)[:len(speech):HOP]
-    power = np.abs(np.fft.rfft(pieces * np.hanning(_VOICE + 1)[:-1], _TURN)) ** 2
+    power = np.abs(np.fft.rfft(pieces[rows] * np.hanning(_VOICE + 1)[:-1], _TURN)) ** 2
     low = np.zeros_like(power)
     low[:, _LOW] = np.sqrt(power[:, _LOW])
     alike = np.fft.irfft(low, _TURN)
     alike /= alike[:, :1] + 1e-3
     below = _PERIODS.astype(int)
     grid = alike[:, below] + (alike[:, below + 1] - alike[:, below]) * (_PERIODS - below)
-    score, path = np.zeros(len(_PERIODS)), []
+    if score is None:
+        score = np.zeros(len(_PERIODS))
+    path = []
     for row in grid:            # a leap has to be worth it
-        score = (score - _JUMP).max(1) + row
+        score[:] = (score - _JUMP).max(1) + row
         score -= score.max()
         path.append(score.argmax())
     at, near = np.arange(len(grid)), np.round(_PERIODS[path]).astype(int)
@@ -93,6 +96,26 @@ def _pitch(speech: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     period = near + np.clip((left - right) / 2 / np.minimum(left - 2 * middle + right, -1e-9), -1, 1)
     flat = np.fft.irfft(np.cbrt(power), _TURN)
     return np.log2(period / 32), flat[at, near] / (flat[:, 0] + 1e-9)
+
+
+class Analysis:
+    """Carry the pitch scores and 25 ms of left context. The last hop needs 5 ms more."""
+
+    ahead = _VOICE // 2 - HOP // 2 - HOP
+
+    def __init__(self):
+        self.history = np.empty(0)
+        self.score = np.zeros(len(_PERIODS))
+
+    def take(self, samples, hops, *, mel=False):
+        start = len(self.history) // HOP
+        x = np.concatenate((self.history, samples[:hops * HOP + self.ahead]))
+        rows = slice(start, start + hops)
+        pitch = _pitch(x, rows, self.score)
+        said = np.c_[_shape(x)[rows], np.stack(pitch, 1)].astype(np.float32)
+        end = (start + hops) * HOP
+        self.history = x[end - 3 * HOP:end].copy()
+        return (said, spectrum(x)[rows]) if mel else said
 
 
 def frames(speech) -> np.ndarray:
@@ -105,7 +128,7 @@ def frames(speech) -> np.ndarray:
     return np.c_[_shape(speech), np.stack(_pitch(speech), 1)].astype(np.float32).reshape(n, ROW)
 
 
-def sound(log_mel, rounds: int = 60) -> np.ndarray:
+def sound(log_mel, rounds: int = 60, *, prefix=None) -> np.ndarray:
     """Speech with this spectrogram, its phases found by projecting back and forth."""
     log_mel = np.asarray(log_mel, np.float32)
     bands = mel_bands()
@@ -117,8 +140,14 @@ def sound(log_mel, rounds: int = 60) -> np.ndarray:
     draw = np.random.default_rng(0)
     now = size * np.exp(2j * np.pi * draw.random(size.shape))
     last = np.zeros_like(now)
+    if prefix is not None:
+        blend = .5 + .5 * np.cos(np.linspace(0, np.pi, len(prefix)))
     for _ in range(rounds):
         out = np.bincount(at.ravel(), (np.fft.irfft(now, _SHORT) * window).ravel(), length) / weight
+        if prefix is not None:
+            # Preserve the phase of a preceding window as the projection converges.
+            joint = out[_SHORT // 2:_SHORT // 2 + len(prefix)]
+            joint += blend * (prefix - joint)
         fresh = np.fft.rfft(out[at] * window)
         lead = fresh + .9 * (fresh - last)
         now, last = size * lead / (np.abs(lead) + 1e-9), fresh

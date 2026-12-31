@@ -117,11 +117,22 @@ def test_no_technique_is_refused_on_documentation_grounds(technique):
 # --- part97: selected data segments -------------------------------------------
 
 def test_a_technician_has_no_hf_data_below_ten_metres():
-    """The technician setting selects only the 10 m data segment."""
     tech = Part97(licence=Licence.TECHNICIAN)
     with pytest.raises(NotPermitted, match=r"part97 placement"):
         tech.check(em(14105, 500), control=Control.LOCAL)
     tech.check(em(28125, 500, power_w=100), control=Control.LOCAL)
+
+
+@pytest.mark.parametrize("licence", list(Licence))
+@pytest.mark.parametrize("control", list(Control))
+def test_six_metre_data_including_automatic_calls(licence, control):
+    station = Part97(licence)
+    station.check(centred(50_330_000, 2750), control=control)
+    for centre in (50100.35, 53999.65):
+        station.check(em(centre, 500), control=control)
+    for centre in (50100.349, 53999.651):
+        with pytest.raises(NotPermitted, match="part97 placement"):
+            station.check(em(centre, 500), control=control, responding=True)
 
 
 def test_a_general_is_refused_the_extra_only_segment():
@@ -139,6 +150,67 @@ def test_one_sixty_metres_is_available():
 def test_outside_the_amateur_bands_entirely_is_refused_for_everyone(licence):
     with pytest.raises(NotPermitted, match=r"part97 placement"):
         Part97(licence=licence).check(em(13000, 500), control=Control.LOCAL)
+
+
+@pytest.mark.parametrize("licence,low75,low40,low20,low15", [
+    ("general", 3800, 7175, 14225, 21275),
+    ("advanced", 3700, 7125, 14175, 21225),
+    ("extra", 3600, 7125, 14150, 21200),
+])
+def test_phone_segments_include_the_whole_emission_with_drift(licence, low75, low40, low20, low15):
+    station = Part97(licence)
+    for lo, hi in [(1800, 2000), (low75, 4000), (low40, 7300), (low20, 14350),
+                   (18110, 18168), (low15, 21450), (24930, 24990), (28300, 29700)]:
+        for dial, outside in [(lo * 1000 - 200, -1), (hi * 1000 - 2800, 1)]:
+            station.check(Emission(dial, 300, 2700, designator="2K40J3E"), control=Control.LOCAL)
+            with pytest.raises(NotPermitted, match=f"phone segments.*licence={licence}.*Nearest"):
+                station.check(Emission(dial + outside, 300, 2700, designator="2K40J3E"), control=Control.LOCAL)
+
+
+def test_voice_and_radev2_use_their_own_sideband_and_passband():
+    from hfmodem.contact.digital_voice import RadeV2Waveform
+    from hfmodem.contact.waveforms import VoiceWaveform
+
+    def over(wave, dial):
+        return Emission(dial, *wave.emission_edges(dial), designator=wave.designator)
+
+    ssb, radev2 = VoiceWaveform(), RadeV2Waveform()
+    GENERAL.check(over(ssb, 7_177_800), control=Control.LOCAL)
+    with pytest.raises(NotPermitted, match="phone segments.*7.1750"):
+        GENERAL.check(over(ssb, 7_177_799), control=Control.LOCAL)
+    for control in Control:
+        GENERAL.check(over(radev2, 7_178_500), control=control)
+        GENERAL.check(over(radev2, 14_236_000), control=control)
+        GENERAL.check(over(ssb, 14_225_000), control=control)
+        with pytest.raises(NotPermitted, match="phone segments"):
+            EXTRA.check(over(radev2, 10_140_000), control=control)
+        with pytest.raises(NotPermitted, match="data segments"):
+            GENERAL.check(em(14236, 500, technique="voice", designator="500HJ2DE"), control=control)
+
+
+@pytest.mark.parametrize("designator", ["J3E", "2K40R3E"])
+def test_technician_phone_is_ssb_only_on_ten_metres(designator):
+    tech = Part97("technician")
+    for centre in (28301.3, 28498.7):
+        tech.check(em(centre, 2400, designator=designator, power_w=200), control=Control.LOCAL)
+    for centre in (28301.299, 28498.701, 14236):
+        with pytest.raises(NotPermitted, match="phone segments"):
+            tech.check(em(centre, 2400, designator=designator, power_w=5), control=Control.LOCAL)
+    for watts in (None, 201):
+        with pytest.raises(NotPermitted, match="200 W"):
+            tech.check(em(28400, 2400, designator=designator, power_w=watts), control=Control.LOCAL)
+    with pytest.raises(NotPermitted, match="phone segment.*J3E and R3E"):
+        tech.check(em(28400, 965, designator="965HJ2E", power_w=5), control=Control.LOCAL)
+    tech.check(em(50330, 965, designator="965HJ2E"), control=Control.LOCAL)
+
+
+def test_phone_keeps_the_power_and_sixty_metre_limits():
+    GENERAL.check(em(5359, 2400, designator="J3E", power_w=9), control=Control.LOCAL)
+    with pytest.raises(NotPermitted, match="automatic control"):
+        GENERAL.check(em(5359, 2400, designator="J3E", power_w=9), control=Control.AUTOMATIC)
+    for centre, watts in [(5359, 10), (14236, 1501)]:
+        with pytest.raises(NotPermitted, match="part97 power"):
+            GENERAL.check(em(centre, 2400, designator="J3E", power_w=watts), control=Control.LOCAL)
 
 
 # --- part97: 60 m segment -----------------------------------------------------
@@ -291,3 +363,26 @@ def test_a_capped_band_is_reachable_once_the_station_states_its_power():
         with pytest.raises(NotPermitted, match="part97 power"):
             p.check(cls.waveform.emission(dial, power_w=500.0),
                     control=Control.AUTOMATIC, responding=False)
+
+
+def test_norav2_uses_its_own_phone_edges():
+    from hfmodem.contact.waveforms import select_waveform
+    wave = select_waveform('norav2')
+    assert wave.sideband(7_177_000) == 'USB' and wave.designator == '800HJ2E'
+    assert wave.emission_edges(None) == (1100, 1900)
+    for dial in (7_174_000, 14_348_000):
+        GENERAL.check(Emission(dial, *wave.emission_edges(dial), designator=wave.designator), control=Control.LOCAL)
+    for dial in (7_173_999, 14_348_001, 10_140_000):
+        with pytest.raises(NotPermitted, match='phone segments'):
+            GENERAL.check(Emission(dial, *wave.emission_edges(dial), designator=wave.designator), control=Control.LOCAL)
+
+
+def test_pacev1_uses_the_phone_segments():
+    from hfmodem.contact.waveforms import select_waveform
+    wave = select_waveform('pacev1')
+    assert wave.sideband(7_177_000) == 'USB' and wave.designator == '600HJ2E'
+    assert wave.emission_edges(None) == (1200, 1800)
+    for dial in (7_177_000, 14_236_000):
+        GENERAL.check(Emission(dial, *wave.emission_edges(dial), designator=wave.designator), control=Control.LOCAL)
+    with pytest.raises(NotPermitted, match='phone segments'):
+        GENERAL.check(Emission(10_140_000, *wave.emission_edges(None), designator=wave.designator), control=Control.LOCAL)

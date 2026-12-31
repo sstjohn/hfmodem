@@ -29,7 +29,8 @@ A message longer than the rig's `max_key_s` goes out as several complete
 transmissions. 2G ALE is described in [ALE.md](ALE.md),
 and HF selcall (CCIR 493-4 and the UN open 6-digit selcall) in
 [SELCALL.md](../../protocols/bateleur/SELCALL.md). Maritime DSC is in
-[DSC.md](../../protocols/bateleur/DSC.md).
+[DSC.md](../../protocols/bateleur/DSC.md), and 3G ALE fast link setup in
+[FLSU.md](../../protocols/bateleur/FLSU.md).
 
 An offline tool renders the same transmissions to WAV files and decodes them,
 for testing without a station:

@@ -37,7 +37,19 @@ link there, so the declaration and the emission cannot come apart.
 """
 from __future__ import annotations
 
-from .busy import FULL_BAND
+#: The widest band judged, and it is the passband the rig is asked for --
+#: `core.occupied.FILTER_HZ` is this number, not one of its own. `_widen` clips
+#: every declared emission to it, so a top edge under the filter leaves air
+#: inside the receiver that nothing here scores: at 2700 it took 265 Hz off
+#: sabir's own 140-2860 Hz row, which is the top of what that gear is about to
+#: key, and a carrier at 2707 Hz on 7103.5 kHz read 12 Hz below the edge because
+#: the tone search could not reach its peak. The corpus puts the receiver's -6 dB
+#: point at 2906-3018 Hz across seven captures and flat to within 2 dB at 2800,
+#: and nothing is bought by stopping short of it: false-busy holds at 2 of 78
+#: verified-empty windows and false-clear at 1 of 2 for every top edge from 2700
+#: to 3200. `shape` is fenced separately by `_SKIRT_FREE` and `tone` is an excess
+#: over a LOCAL median, which subtracts a filter skirt rather than importing it.
+FULL_BAND = (400.0, 3000.0)
 
 #: The passband the rig is asked for, and the one every calibration in
 #: `core.busy` was recorded through -- so it is `FULL_BAND`'s top edge rather
@@ -54,6 +66,13 @@ BURST_WIDE_HZ, BURST_SPREAD_HZ, BURST_TONE_HZ = 2790, 2760, 2560
 _BURST_ROWS = {('ardop', str(hz)): (1500 - hz / 2, 1500 + hz / 2)
                for hz in (*BURST_OFDM_HZ.values(), *BURST_SYNC_HZ.values(),
                           BURST_WIDE_HZ, BURST_SPREAD_HZ, BURST_TONE_HZ)}
+
+# Sabir host ceiling, waveform and occupied passband, narrowest first.
+SABIR_FORMS = {
+    500: ('tones at 46.875 baud', (1280., 1720.)),
+    1500: ('1125 Hz OFDM', (840., 2160.)),
+    2750: ('2625 Hz OFDM', (140., 2860.)),
+}
 
 #: ``(modem, bandwidth) -> (low_hz, high_hz)``, bandwidth as the launchers spell it.
 OCCUPIED_HZ = {
@@ -94,10 +113,16 @@ OCCUPIED_HZ = {
     ("aether", "2300"): (220.0, 2775.0),
     # Ion HF's default 2450 Hz waveforms, centred at 1500 Hz.
     ("ion", "2450"): (220.0, 2780.0),
+    # MODEM73 wide ROBUST and OFDM after the station transmit filter.
+    ("modem73", "2400"): (140.0, 2860.0),
+    # OHF 2800 at -26 dB, up to 467 Hz narrow and 2738 Hz wide.
+    ("ohf2800", "500"): (1266.0, 1734.0),
+    ("ohf2800", "2800"): (131.0, 2869.0),
     # Sabir's 56-carrier gears centered at 1500 Hz, including shaped skirts.
     # A 32-payload sweep per gear measures 147.9..2852.1 Hz at -26 dB;
     # rounded outward with margin. Carrier endpoints alone are insufficient.
-    ("sabir", ""): (140.0, 2860.0),
+    ("sabir", ""): SABIR_FORMS[2750][1],
+    **{('sabir', str(width)): edges for width, (_, edges) in SABIR_FORMS.items()},
     # Converted Robust Packet bursts, both levels and limiter settings, 48 cases.
     ("rpr", ""): (1247.0, 1755.0),
     # HF packet, in each form and with random and steady tones, measured as Mercury's are.
@@ -118,12 +143,17 @@ OCCUPIED_HZ = {
     ("selcall", ""): (1530.0, 2040.0),
     # Maritime DSC, the same way: every format measures 1443.6..1954.9 Hz.
     ("dsc", ""): (1440.0, 1960.0),
+    # 3G ALE fast link setup, on bateleur's own pulse.
+    ("flsu", ""): (350.0, 2995.0),
     # HFDL, the same way: every rate measures 284.2..2595.7 Hz.
     ("hfdl", ""): (280.0, 2600.0),
     # Aviation SELCAL: its lowest and highest tones, the same way.
     ("air-selcal", ""): (275.0, 1595.0),
-    # FreeDV RADE V2, from this station's sender: speech measures 1000..1953 Hz.
-    ("freedv", ""): (995.0, 1960.0),
+    # RADE V2, from this station's sender: speech measures 1000..1953 Hz.
+    ("radev2", ""): (995.0, 1960.0),
+    # NORA V2 occupies 797 Hz at 99% power, centred on 1500 Hz.
+    ("norav2", ""): (1100.0, 1900.0),
+    ("pacev1", ""): (1200.0, 1800.0),
     # SITOR-A, 1615/1785 Hz FSK at 100 Bd: its shortest burst, a single 70 ms
     # signal, measures 1397.5..2001.0 Hz at -26 dB over all 35 signals.
     ("sitor", ""): (1395.0, 2005.0),

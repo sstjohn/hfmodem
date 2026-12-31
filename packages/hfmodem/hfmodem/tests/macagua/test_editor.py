@@ -8,6 +8,8 @@ import os
 import select
 import subprocess
 import sys
+import textwrap
+import threading
 import time
 from types import SimpleNamespace
 
@@ -143,7 +145,7 @@ session=SimpleNamespace(simulation=None,test=True,monitor=True,stop=threading.Ev
     check_receive=lambda:None,receive_failure=None,output_done=threading.Event(),
     playing=None,pending=None,poll_draft=lambda:None,events=queue.Queue(),
     waveform=SimpleNamespace(name='voice'),cfg=SimpleNamespace(voice=SimpleNamespace(synthesis_backend='kokoro')),
-    tx_mark=Tag(),watermark_key=None,dial_hz=None,draft=None,contacts=[],directory=Path('.'),
+    send_mode='voice',tune_radio=None,tx_mark=Tag(),watermark_key=None,dial_hz=None,draft=None,contacts=[],directory=Path('.'),
     finish_playback=lambda **k:None)
 drafts=[]
 session.make_draft=lambda kind,text:drafts.append((kind,text))
@@ -193,3 +195,64 @@ Path(sys.argv[1]).write_text(json.dumps(drafts))
             process.kill()
             process.wait(timeout=2)
         os.close(master)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='needs a pseudo-terminal')
+def test_pasted_text_never_acts_as_keys():
+    """Pasted through a real terminal: a Space would key the microphone and Enter would send."""
+    script = textwrap.dedent("""
+        import curses, json, os
+        from hfmodem.contact.terminal import Terminal
+        ui = Terminal.__new__(Terminal)
+        seen = []
+        def main(screen):
+            screen.keypad(True)
+            curses.set_escdelay(25)
+            screen.timeout(3000)
+            os.write(2, b'ready')
+            while len(seen) < 6:
+                seen.append(ui.read(screen))
+                screen.timeout(3000)
+        curses.wrapper(main)
+        os.write(2, json.dumps(seen).encode())
+    """)
+    master, slave = pty.openpty()
+    child = subprocess.Popen([sys.executable, '-c', script], stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                             env=dict(os.environ, TERM='xterm-256color'))
+    os.close(slave)
+    drain = threading.Thread(target=lambda: [None for _ in iter(lambda: _read(master), b'')], daemon=True)
+    drain.start()
+    try:
+        assert child.stderr.read(5) == b'ready'
+        os.write(master, b'c\x1b[200~name run\n q\x1b[201~k')
+        time.sleep(.3)
+        os.write(master, b'\x1b')
+        time.sleep(.3)
+        os.write(master, b'\x1bOAz')
+        seen = json.loads(child.stderr.read())
+    finally:
+        child.kill()
+        child.wait()
+        os.close(master)
+    assert seen == ['c', ['paste', 'name run\n q'], 'k', '\x1b', curses.KEY_UP, 'z']
+
+
+def _read(fd):
+    try:
+        return os.read(fd, 4096)
+    except OSError:
+        return b''
+
+
+def test_paste_goes_only_into_an_open_line():
+    ui = Terminal.__new__(Terminal)
+    ui.keyboard = ui.editor = None
+    ui.paste('this is\nnot a command')
+    assert 'ignored' in ui.notice
+    ui.editor = dict(value='ab', cursor=1)
+    ui.paste(' one\ntwo ')
+    assert ui.editor == dict(value='aone twob', cursor=8)
+    lines = []
+    ui.keyboard = SimpleNamespace(waiting='hi ', edit=lines.append)
+    ui.paste('there\n')
+    assert lines == ['hi there']

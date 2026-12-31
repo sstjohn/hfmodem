@@ -11,7 +11,7 @@ from hfmodem.contact.pchat import Transmissions
 from hfmodem.core.identification import id_label
 from hfmodem.shrike import compress, pactor1, unproto
 from hfmodem.shrike.arq import State
-from hfmodem.tests.contact.test_air import Desk
+from hfmodem.tests.contact.test_air import Desk, unwrapped
 from hfmodem.tests.shrike.test_p1_link_rate_0923 import _packet, irs_at_200
 from hfmodem.tests.shrike.test_p4_self_pair_1215 import connected_pair
 from hfmodem.tests.shrike.test_staged_runtime import Pair
@@ -65,7 +65,7 @@ def test_the_arbiter_and_the_ptc_report_one_unproto_id_on_the_air():
     record = dict(label=id_label('N0CALL', unproto_copies=unproto.COPIES), outcome='sent', ptt_s=4.)
     desk.air.pactor(record, str)
     desk.settle()
-    assert desk.said == ['08:00:01 > slot 1  PACTOR unproto ID N0CALL, 4.0 s']
+    assert desk.said == ['SENT     08:00:01 slot 1  PACTOR unproto ID N0CALL, 4.0 s']
 
 
 @pytest.mark.parametrize('copies, text', [(unproto.COPIES, 'PACTOR unproto ID N0CALL'), (None, 'station ID N0CALL')])
@@ -84,15 +84,20 @@ def test_a_pactor_3_sender_sees_each_acknowledgement_and_the_one_request():
     pair.command(0, 'data', bytes(range(256)) * 16)
     pair.until(lambda: all(s.ptc.protocol.value == 'PACTOR-3' for s in pair.stations))
     records = listen(pair, 0)
-    pair.until(lambda: len(records) >= 6)
-    good = len(records)
+    def word_count():
+        return sum('word' in record for _, record in records)
+
+    pair.until(lambda: word_count() >= 6)
+    good = word_count()
     before = len(pair.transmissions[0])
     pair.muted.add(0)
     pair.until(lambda: len(pair.transmissions[0]) > before
                and pair.sample > pair.transmissions[0][-1].end_sample + pair.delay)
     pair.muted.discard(0)
-    pair.until(lambda: len(records) >= good + 5)
+    pair.until(lambda: word_count() >= good + 5)
     words = [record['word'] for _, record in records if 'word' in record]
+    totals = [r['confirmed'] for _, r in records if 'confirmed' in r]
+    assert totals == sorted(totals) and totals[-1] > 0
     assert 1 not in words[:good - 1] and 1 in words[good - 1:]
     said = [burst['what'] for burst in shown(records)]
     assert set(said[:good - 1]) <= {'acknowledged', 'speed change', 'cycle change'}
@@ -190,6 +195,6 @@ def test_a_packet_that_keeps_coming_is_said_to_be_sent_again():
         assert not records
         desk.air.pactor(dict(outcome='sent', label='acknowledge (P1 CS1)', ptt_s=.16), str)
     desk.settle()
-    assert [line.partition(': ')[2] for line in desk.said if ' < ' in line] == [
+    assert [unwrapped(line).partition(': ')[2] for line in desk.said if line.startswith('HEARD ')] == [
         'data 20 bytes, 1.0 s, +20 dB: de K1ABC',
         *['sent again, 1.0 s, +20 dB; our answer did not arrive'] * 3]

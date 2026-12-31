@@ -488,7 +488,7 @@ def test_a_cq_our_own_receiver_heard_is_answered_on_the_dial_it_was_heard_on(tmp
         listener.clock = desk.host.client.clock
         desk.host.client.bridge = None
         monkeypatch.setattr(Listener, 'dial_hz', heard_on, raising=False)
-        assert listener._fec(b'CQFRAME N9ABC 500').observation.dial_hz == heard_on
+        assert listener._fec(mode, b'CQFRAME N9ABC 500').observation.dial_hz == heard_on
     else:
         raw = envelope('2', 'N9ABC').hex()
         record = dict(monitor=dict(unproto=True, event='envelope', raw=raw, first_heard=1, last_heard=1, source='ptc'))

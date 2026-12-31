@@ -517,6 +517,7 @@ class Service:
                     self.station.sessions.authorize(command)
                     self._result(command, 'running')
                 if kind == 'own':
+                    self.station.starts_rigctld = True
                     result = self.station.own(receive=args.get('receive', False), stops=stops)
                 elif kind == 'release':
                     result = self.station.release(resume_after=args.get('resume_after'), stops=stops)

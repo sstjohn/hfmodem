@@ -12,7 +12,7 @@ from hfmodem.station.bbs import StationBBS
 
 def owner(tmp_path):
     path = tmp_path / 'bbs.toml'
-    path.write_text(f'[bbs]\nid = "fixture"\nstate_root = "{tmp_path / "state"}"\n')
+    path.write_text(f'[bbs]\nid = "fixture"\nstate_root = "{(tmp_path / "state").as_posix()}"\n')
     return StationBBS(path)
 
 

@@ -36,6 +36,21 @@ PLAIN = (
 )
 
 
+class CallAnswer(str):
+    """A warning from a matching reply to our call before the link came up."""
+
+    def report(self):
+        print(f'  call answered: {self}', flush=True)
+
+
+def mail_end(ended, *, complete=None):
+    if isinstance(ended, CallAnswer):
+        ended = 'no link'
+    elif complete is not None:
+        print('mail: exchange complete — closing' if complete else 'mail: exchange failed — ' + ended, flush=True)
+    print(f'session ended: {ended}', flush=True)
+
+
 def ended_badly(reason):
     reason = str(reason or '').lower()
     return not any(reason.startswith(clean) for clean in CLEAN)

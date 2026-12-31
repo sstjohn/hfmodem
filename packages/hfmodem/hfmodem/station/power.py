@@ -8,7 +8,7 @@ from contextlib import contextmanager
 import math
 import time
 
-from hfmodem.core import volume
+from hfmodem.core import audio_endpoints, volume
 from hfmodem.core.cat import RigctldCat, power_scale
 from hfmodem.core.config import LowPower, clamp_power, spell_power
 from hfmodem.core.rig import RigError
@@ -104,6 +104,8 @@ def hold(rig, cfg, watts: float | None = None, *, say=print) -> float | None:
             watts, warning = clamp_power(watts, clamp, '--power')
             if warning:
                 say(warning)
+            if read(rig, cfg) == watts:
+                return watts
         return _write(rig, cfg, watts, say)
 
 
@@ -128,6 +130,9 @@ def measured(cfg, watts: float, band_m: int | None) -> LowPower:
         raise RigError(f'{asked} needs quieter audio than VOX keys on; the lowest here is {lowest}')
     row = next((row for row in cfg.low_power if row.band_m == band_m and row.output == cfg.audio.output), None)
     if row is None:
+        if (cfg.audio.output or '').startswith(audio_endpoints.PREFIX):
+            raise RigError(f'{asked} is below the lowest radio setting of {lowest}. '
+                           'hfmodem cannot measure low power on Windows.')
         raise RigError(f"this radio's own power setting is used down to {lowest}. To send {asked}, the audio has to be "
                        f'measured first: put the radio on {f"{band_m} m" if band_m else "the band"} and run '
                        f'`hfmodem console rig drive --low-power`')

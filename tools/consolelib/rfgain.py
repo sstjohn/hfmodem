@@ -58,10 +58,11 @@ class Raw:
         self.selection, self.descriptor = selection, descriptor
 
     def write(self, word):
-        return station.cat('w', word, joined=True, selection=self.selection, descriptor=self.descriptor)
+        return station.cat('send_raw', '0', word, joined=True, selection=self.selection, descriptor=self.descriptor)
 
     def read(self, word, prefix):
-        answer = re.search(rf'{prefix}(\d+);', self.write(word) or '')
+        reply = station.cat('w', word, joined=True, selection=self.selection, descriptor=self.descriptor)
+        answer = re.search(rf'{prefix}(\d+);', reply or '')
         if not answer:
             raise ValueError(f'no answer to {word}')
         return answer[1]
@@ -134,6 +135,7 @@ def prepare(plan, mode, descriptor):
         return
     gain = rfgain.Gain(file, run=group)
     if gain.pending and gain.data.get('run') != group:
+        plan.pop('_prepared', None)
         restore(gain, selection, descriptor)
         if gain.pending or gain.stopped:
             return

@@ -14,6 +14,7 @@ import json
 import sys
 import time
 from collections import deque
+from contextlib import suppress
 
 import numpy as np
 
@@ -26,6 +27,12 @@ def record(t, protocol, kind, *, text=None, detail='', grade='tentative', **kw):
     return dict(t=float(t), modem=protocol.lower(), protocol=protocol,
                 kind=kind, grade=grade, detail=detail,
                 **({'text': text} if text is not None else {}), **kw)
+
+
+def gateway(mode, notice, sn=None):
+    if notice:
+        return dict(mailgate=mode, body=notice.text().encode().hex(), sn=sn)
+    return {}
 
 
 def readable(data):
@@ -98,6 +105,71 @@ class Serial:
         return out
 
 
+class Modem73:
+    def __init__(self):
+        from hfmodem.ax25.kiss import AirChecksums
+        from hfmodem.modem73 import Modem
+        self.rx = Modem('NOCALL')
+        self._checksums = AirChecksums()
+        self.mail = None
+        with suppress(ModuleNotFoundError):  # cryptography comes with hfmodem[operator]
+            from hfmodem.lxmf import Monitor
+            from hfmodem.lxmf.interface import unframe
+            self.mail, self.unframe = Monitor(), unframe
+
+    def push(self, x):
+        rows = []
+        for packet in self.rx.feed(x):
+            rows.append(row := self.record(packet))
+            if self.mail and row['kind'] in ('PACKET', 'AX.25'):
+                self.mail.feed(self.unframe(self._checksums.strip(packet.payload))[0])
+                rows += self.letters(row)
+        return rows
+
+    def letters(self, row):
+        """Reticulum mail that this packet made readable, after the packet itself."""
+        heard, self.mail.received = self.mail.received, []
+        for msg in heard:
+            letter = dict(contact=msg.mode, source=msg.source.hex(), target=msg.dest.hex(), signed=msg.verified,
+                          title=msg.title.decode('utf-8', 'replace'), text=msg.content.decode('utf-8', 'replace'))
+            row['sent']['detail'].setdefault('mail', []).append(letter)
+            title = ''.join(c for c in letter['title'] if c.isprintable())
+            text = ''.join(c for c in letter['text'] if c.isprintable() or c == '\n')
+            yield record(row['t'], 'MODEM73', 'MAIL', grade='confirmed' if msg.verified else 'tentative',
+                         detail=f"{msg.mode.capitalize()}  lx:{letter['source']} to lx:{letter['target']}",
+                         text=f'{title}\n{text}' if title else text)
+
+    def flush(self):
+        return []
+
+    def record(self, packet):
+        from hfmodem.ax25 import heard
+        from hfmodem.modem73 import MODES
+        raw = self._checksums.strip(packet.payload)
+        key = packet.format
+        sender = packet.call
+        end = round(packet.time * FS)
+        detail = dict(format=key)
+        sent = dict(check=True, start_is='first_symbol', end_sample=end, detail=detail, snr_db=packet.snr)
+        try:
+            one = heard.read(raw)
+        except ValueError:
+            kind = 'PROBE' if packet.probe else 'TEXT' if raw.startswith(b'M73:') else 'PACKET'
+            text = readable(raw)
+            sent['payload_hex'] = raw.hex()
+            if packet.probe:
+                detail.update(probe=packet.probe, report_db=packet.report)
+        else:
+            sender, kind, text = one.sender, 'AX.25', one.words()
+            detail.update(frame_hex=raw.hex(), path=one.path, pid=one.frame.pid)
+            sent.update(target=one.to, frame_type=one.frame.control, payload_hex=one.frame.info.hex())
+        start = max(0, end - MODES[key].samples)
+        return record(start / FS, 'MODEM73', kind, grade='confirmed', centre_hz=1500,
+                      station=sender or '', role='sender' if sender else '', text=text,
+                      detail=f'{key}  {packet.snr:+.1f} dB SNR', sent=sent,
+                      monitor=dict(format=key, snr_db=packet.snr, duration=(end-start)/FS))
+
+
 class Packet:
     def __init__(self, protocol, centre=None):
         from hfmodem.core.resample import FirDecimator
@@ -116,6 +188,9 @@ class Packet:
             from functools import partial
             from hfmodem.bateleur.dsc import fsk
             Receiver, self.rate = partial(fsk.Receiver, centre or fsk.CENTRE_HZ), fsk.FS
+        elif protocol == 'flsu':
+            from hfmodem.bateleur.flsu.bw5 import FS as rate, Receiver
+            self.rate = rate
         elif protocol == 'hfdl':
             from functools import partial
             from hfmodem.peregrine import pdu, phy
@@ -134,7 +209,9 @@ class Packet:
     def frame(self, at, raw, **more):
         """An AX.25 frame as an event: the frame itself, and any APRS report in it."""
         from hfmodem.ax25 import heard
+        from hfmodem.contact.mail_carriers import ui
         one = heard.read(raw)
+        more.update(gateway(self.protocol, ui(one.frame, one.sender, one.to)))
         return one, dict(raw=raw.hex(), repeat=self.repeats(raw, at), **one.facts(), **more)
 
     def at(self, sample):
@@ -178,6 +255,14 @@ class Packet:
                              grade='confirmed' if c.check_ok else 'tentative', offset_hz=r.freq_hz,
                              sent=dict(end_sample=self.at(r.end), start_is='first_symbol', check=bool(c.check_ok),
                                         target=c.to if isinstance(c.to, str) and c.to else None))
+            elif self.protocol == 'flsu':
+                from hfmodem.bateleur.flsu.host import describe
+                p = r.pdu
+                yield record(r.start / self.rate, 'FLSU', 'CALL' if p else 'BURST',
+                             station=str(p.frm) if p else None, role='sender', detail=describe(p, r.bits),
+                             grade='confirmed' if p else 'tentative', offset_hz=r.freq_hz,
+                             sent=dict(end_sample=self.at(r.end), start_is='leader', check=p is not None,
+                                        target=str(p.to) if p else None, detail=dict(bits=r.bits)))
             elif self.protocol == 'hfdl':
                 from hfmodem.peregrine import host, pdu
                 try:
@@ -361,11 +446,13 @@ class Aether:
         self.rx = Receiver(FS)
 
     def records(self, frames):
+        from hfmodem.contact.mail_carriers import datagram
         from hfmodem.kite import draft, link
         for f in frames:
-            station, sent = '', {}
+            station, sent, report = '', {}, None
             try:
                 c = link.read(f)
+                report = datagram(c)
                 sent = dict(caller=c.fields.get('caller'), target=c.fields.get('called'),
                             session=c.session or None)
                 if c.kind in ('DATA', 'DATAGRAM'):
@@ -380,6 +467,7 @@ class Aether:
             except ValueError:
                 kind, detail = 'FRAME', f'{len(f.payload)} bytes, hex {f.payload.hex()}'
             yield record(max(0, f.start) / draft.RATE, 'AETHER', kind, station=station,
+                         **(dict(monitor=gateway('aether', report, f.snr_db)) if report else {}),
                          role='sender' if station else '', grade='confirmed', offset_hz=f.offset_hz,
                          detail=f'{f.kind} {f.snr_db:+.1f} dB {detail}'.rstrip(),
                          sent=dict(end_sample=round(f.end * FS / draft.RATE), start_is='leader',
@@ -466,7 +554,14 @@ class Sabir:
         self.segmenter, self.decoder = monitor.Segmenter(), LinkModem(ArqConfig())
 
     def records(self, bursts):
+        from hfmodem.contact.mailgate import parse
+        from hfmodem.sabir.sounding import hear_block
         for start, burst in bursts:
+            found = hear_block(burst)
+            if found and isinstance(found[0], bytes) and (report := parse('', found[0])):
+                yield record(start / FS, 'SABIR', 'GATEWAY', station=report.call, text=report.text(),
+                             grade='confirmed', monitor=gateway('sabir', report, found[1].snr_db))
+                continue
             for e in self.monitor.decode_burst(self.decoder, start, burst):
                 yield record(e.t, 'SABIR', e.kind, detail=e.text,
                              grade='tentative' if e.kind == 'DETECT' else 'confirmed')
@@ -612,7 +707,12 @@ class Slots(SlotClock):
         known = dict(target=h.to or None, snr_db=h.snr_db, check=None if h.mode == 'wspr' else True)
         if mode.clocked:
             return dict(start_is='slot', detail=dict(late_s=h.dt_s), **known)
-        return dict(kind=h.mode.upper(), start_is='first_symbol',
+        from hfmodem.harrier.ohfd_message import kind, ssid
+        schema, sub = kind(h.bits)
+        detail = dict(schema_id=schema, ssid=ssid(h.bits), frame_hex=f'{h.bits:030X}')
+        if sub is not None:
+            detail['sub_id'] = sub
+        return dict(kind=h.mode.upper(), start_is='first_symbol', detail=detail,
                     end_sample=round((start + mode.duration_s) * FS), **known)
 
     def records(self, heard, begun):
@@ -625,7 +725,9 @@ class Slots(SlotClock):
                          detail=f'{h.snr_db:+.0f} dB{late}{drift}',
                          grade='confirmed' if h.sure else 'tentative', centre_hz=h.offset_hz,
                          monitor=dict(slot=h.slot, grid=h.grid, snr_db=h.snr_db, dt_s=h.dt_s, drift_hz=h.drift_hz,
-                                      power_dbm=h.power_dbm, timed=h.timed), sent=self.sent(h, start))
+                                      power_dbm=h.power_dbm, timed=h.timed,
+                                      **(dict(bits=h.bits) if h.mode.startswith('ohfd') else {})),
+                         sent=self.sent(h, start))
 
     def listen(self, audio, begun, now):
         heard = self.listener.push(audio, now)
@@ -674,9 +776,12 @@ class Js8(SlotClock):
                 messages += parts.expire(at)
             if final:
                 messages += parts.expire(float('inf'))
+            from hfmodem.contact.mail_carriers import group
             for m in messages:
+                report = group(m)
                 out.append(record(max(0, m.begun - begun), 'JS8', 'MESSAGE',
                                   station=m.call, role='sender' if m.call else '',
+                                  **(dict(monitor=gateway('js8', report, m.snr_db)) if report else {}),
                                   text=str(m).removeprefix(f'{m.call}: '), centre_hz=m.hz,
                                   detail=f'{speed.name} {m.snr_db:+.0f} dB',
                                   grade='confirmed' if m.whole else 'tentative'))
@@ -702,7 +807,7 @@ def parser():
 def receiver(args):
     if args.standard:
         return Serial(args)
-    if args.protocol in ('rpr', 'ale', 'selcall', 'hfdl', 'air-selcal', 'selcal'):
+    if args.protocol in ('rpr', 'ale', 'selcall', 'flsu', 'hfdl', 'air-selcal', 'selcal'):
         return Packet(args.protocol)
     if args.protocol in ('dsc', 'packet'):
         return Packet(args.protocol, args.audio_centre)
@@ -714,6 +819,11 @@ def receiver(args):
         return Aether()
     if args.protocol == 'ion':
         return Ion()
+    if args.protocol == 'modem73':
+        return Modem73()
+    if args.protocol == 'ohf2800':
+        from hfmodem.contact.ohf2800_monitor import Monitor
+        return Monitor()
     if args.protocol == 'js8':
         return Js8(args.origin)
     if args.protocol == 'sabir':

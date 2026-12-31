@@ -3,7 +3,7 @@
 
 """Transport-level conformance for the PTC emulation: framing and mode re-entry.
 
-Covers the two creance acceptance items that the session test does not reach:
+Covers two cases outside the session test:
 a payload spanning many 256-byte chunks and containing every byte value (so the
 0xAA header byte must survive stuffing), and JHOST0/JHOST4 round-tripping so a
 client that reconnects does not need the process restarted.

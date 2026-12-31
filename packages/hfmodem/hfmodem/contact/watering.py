@@ -13,6 +13,8 @@ from .chat_channels import JS8_HZ
 from .pchat import CALLING_HZ as PACTOR_CALLING_HZ
 from .vchat import CALLING_HZ as VARA_CALLING_HZ
 
+#: USB dials for RADE V2.
+RADEV2_HZ = {40: 7_178_500, 20: 14_236_000}
 #: WSJT-X's dials for FT4.
 FT4_HZ = (3_575_000, 7_047_500, 10_140_000, 14_080_000, 18_104_000, 21_140_000, 24_919_000, 28_180_000)
 #: What an upper-sideband receiver passes above its dial, and the space kept on both sides of it.
@@ -24,7 +26,8 @@ STEP_HZ = 500
 def _spans():
     dials = {mode.name.rstrip("0123456789") if mode.name.startswith("ohfd") else mode.name: mode.dials
              for mode in MODES.values()}
-    dials |= {"ft4": FT4_HZ, "js8": JS8_HZ.values(), "VARA calling": VARA_CALLING_HZ.values(),
+    dials |= {"RADE V2 calling": (7_177_000, *RADEV2_HZ.values()), "ft4": FT4_HZ, "js8": JS8_HZ.values(),
+              "VARA calling": VARA_CALLING_HZ.values(),
               "PACTOR calling": PACTOR_CALLING_HZ.values()}
     for name, each in dials.items():
         for dial in each:

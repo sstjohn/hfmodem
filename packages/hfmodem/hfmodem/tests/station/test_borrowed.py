@@ -20,7 +20,6 @@ LSB = dict(zip(('FA;', 'MD0;', 'PC;'), ('FA003700000;', 'MD01;', 'PC085;')))
 
 @pytest.fixture
 def radio(monkeypatch):
-    monkeypatch.setattr(borrowed, 'SETTLE_S', 0)
     fake = FakeYaesu(replies=dict(LSB))
     rig = Rig(model='ft891', cat=YaesuCat(fake.port, 'ft891', serial_factory=PtySerial), ptt=None,
               profile=BENCH, control=Control.LOCAL, transmit=False)

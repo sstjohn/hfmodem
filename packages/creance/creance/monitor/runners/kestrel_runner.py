@@ -196,6 +196,10 @@ def main(argv: list[str] | None = None) -> int:
     # the scanner runs unconditionally rather than under --deep: it costs ~9 s per
     # 546 s of audio against 340 candidate callsigns, which is 60x real time and
     # nowhere near backing a live stream up.
+    from hfmodem.kestrel.rx.cq_stream import CQDetector
+    from hfmodem.kestrel.ui import UIFrame
+    from hfmodem.contact.mailgate import parse
+    chat = CQDetector(FS)
     scan = vm.HandshakeScanner(calls)
     # A track's centroid is the modem's centre only when the track holds that one
     # emission. A BW500 request 900 Hz up the 2026-07-26 tape shares its track
@@ -233,6 +237,13 @@ def main(argv: list[str] | None = None) -> int:
         """Every tile's handshakes, each once, the nearest tile's reading kept.
         ``x`` is the input, ``own`` the channel's output of it."""
         out = []
+        for frame in chat.feed(own):
+            if (isinstance(frame, UIFrame) and frame.destination == 'ALL'
+                    and (frame.control, frame.pid) == (3, 0xf0) and (notice := parse(frame.source, frame.info))):
+                record = normalize(frame.sample / FS, 'broadcast', notice.text(), 'CRC ok')
+                record.update(station=frame.source, grade=CONFIRMED,
+                              monitor=dict(mailgate='vara', body=frame.info.hex(), sn=frame.sn))
+                _emit(record)
         for moved, tile, scanner in tiles:
             heard = own if tile is None else tile.flush() if flush else tile.push(x)
             for start, r in scanner.push(heard):

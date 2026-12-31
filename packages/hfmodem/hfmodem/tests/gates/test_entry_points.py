@@ -910,8 +910,18 @@ def test_lanner_acknowledges_both_devices(monkeypatch, failed_open):
     monkeypatch.setattr(audio, "StationAudio", lambda **kw: SimpleNamespace(
         open=lambda: opened("audio"), close=lambda: events.append("audio closed")))
     monkeypatch.setattr(qsolog, "QsoLog", lambda *a, **kw: None)
-    monkeypatch.setattr(qso, "Session", lambda *a, **kw: SimpleNamespace(
-        close=lambda: None, finish=lambda: []))
+
+    class Session(qso.Session):
+        def __init__(self, *a, **kw):
+            pass
+
+        def close(self):
+            pass
+
+        def finish(self):
+            return []
+
+    monkeypatch.setattr(qso, "Session", Session)
 
     def run(session):
         assert not admission.held
@@ -949,10 +959,17 @@ def test_sabir_acknowledges_line_capture_and_playback(monkeypatch, failed_open):
         if failed_open == kind:
             raise OSError(f"fake {kind} failed")
 
-    tuned = []
+    def qsy(dial):
+        rig.dial = dial
+        return dial
+
+    def set_mode(mode, passband):
+        rig.readback = SimpleNamespace(mode=mode, passband_hz=passband)
+
     rig = SimpleNamespace(identify=lambda: "fake", transmitting=lambda: False,
-                          qsy=lambda dial: tuned.append(dial) or dial, get_freq=lambda: tuned[-1],
-                          set_mode=lambda: None, mode="PKTUSB", arm=lambda: opened("line"),
+                          dial=None, qsy=qsy, get_freq=lambda: rig.dial,
+                          readback=None, get_mode=lambda: rig.readback, set_mode=set_mode,
+                          mode="PKTUSB", arm=lambda: opened("line"),
                           hand_back=lambda: events.append("line closed"))
     def make_rig(*args, descriptor, **kwargs):
         assert descriptor is admission.claim and admission.held

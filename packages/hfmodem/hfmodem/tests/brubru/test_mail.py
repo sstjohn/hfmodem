@@ -107,6 +107,20 @@ def test_mail_failure_timeout_link_loss_and_stop(mode, expected, capsys):
         runtime.stop()
 
 
+def test_a_packet_refusal_is_an_answer(capsys):
+    air = InstantAir()
+    air.peer.listen = False
+    runtime = air.start()
+    try:
+        assert run_exchange(runtime, B2FSession('W9SSJ', target='N0CALL'), 'N0CALL', timeout=2) == 1
+        out = capsys.readouterr().out
+        assert 'call answered: N0CALL refused the call' in out
+        assert out.count('N0CALL refused the call') == 1
+        assert 'session ended: no link\n' in out and 'nothing answered' not in out
+    finally:
+        runtime.stop()
+
+
 def test_a_slow_exchange_outlasts_the_mail_limit(capsys):
     """Each frame waits its turn on a slow channel: the call takes several times the limit."""
     air = InstantAir()
@@ -146,7 +160,7 @@ def test_mail_protocol_failure_is_never_exchange_complete(capsys):
         runtime.stop()
 
 
-def test_clean_session_with_declined_outbound_is_nonzero():
+def test_clean_session_with_declined_outbound_is_nonzero(capsys):
     message = compose('W9SSJ', 'N0CALL', 'duplicate', b'already held', mid='OWN000000001')
     air = InstantAir()
     air.session.inbox.append(message)
@@ -158,6 +172,7 @@ def test_clean_session_with_declined_outbound_is_nonzero():
         # Class B (7a6be00c2): a message the peer already holds is answered
         # as a persistent-inbox duplicate, distinct from a rejection.
         assert session.proposals[0].status == 'duplicate'
+        assert 'session ended: not sent: OWN000000001' in capsys.readouterr().out
     finally:
         runtime.stop()
 

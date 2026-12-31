@@ -61,7 +61,10 @@ def read(path: Path) -> np.ndarray:
 
 def overs(recording: Recording, seed: int) -> np.ndarray:
     """Whole overs, each at a loudness of its own, as 16 bits hold them."""
-    sound = read(recording.path)
+    if recording.path.suffix == '.pcm':
+        sound = np.fromfile(recording.path, '<i2') / 32768
+    else:
+        sound = read(recording.path)
     sound = sound[:len(sound) // SAMPLES * SAMPLES].reshape(-1, SAMPLES)
     draw = np.random.default_rng([seed, recording.key])
     loudness = 10 ** (draw.uniform(-34, -14, (len(sound), 1)) / 20)

@@ -93,28 +93,68 @@ spaces and ``/-+.?!:#@*=_()[]<>,;^$%&'"~``.
 
 ## Messages
 
-A message is a callsign, then whatever else there is to say:
+A message starts with the callsign. For example, this balloon reports a live GPS fix
+at second 46 of the UTC minute.
 
-| Part | Example | |
+```
+K1ABC-11 FN42AB 10dBm #7 balloon gps=46 sub=47 alt=12360 temp=-52 volts=3.42 speed=84
+```
+
+The monitor prints the readings with their units.
+
+```
+K1ABC-11 FN42AB 10dBm #7 balloon GPS 46 s UTC grid +47 12360 m -52 °C 3.42 V 84 kt
+```
+
+| Part | Example | What to enter |
 |---|---|---|
-| Callsign | `K1ABC`, `K1ABC-7`, `VP2E/W1AB/P` | up to 11 characters, and -1 to -15 if you like |
-| Locator | `FN42AB` | four characters are sent as the middle of the square, `MM` |
-| Power | `23dBm` | -30 to 60; the nearest step ending in 0, 3 or 7 is sent |
+| Callsign | `K1ABC`, `K1ABC-7`, `VP2E/W1AB/P` | Up to 11 characters, optionally followed by -1 to -15 |
+| Locator | `FN42AB` | Four characters are sent as the middle of the square, `MM` |
+| Power | `23dBm` | -30 to 60 dBm, rounded to the nearest step ending in 0, 3 or 7 |
 | Count | `#3` | 0 to 7 |
-| Payload | below | one kind in a message |
+| Payload | `balloon` | One kind per message |
 
-| Payload | Fields |
-|---|---|
-| beacon, when none is named | `caps=` any of `QRP,POTA,SOTA,IGATE,BBS,WINLINK,WIDE,SPOTTER`; `tag=` up to 5 characters, last |
-| `text=` | up to 6 characters, last; `category=` 0 to 3 |
-| `balloon` | `sub=` seventh and eighth digits of the locator, `alt=` m, `temp=` °C, `volts=`, `speed=` knots, `fix=1`, `status=` 0 to 3 |
-| `weather` | `volts=`, `temp=` °C, `hpa=`, `humidity=` %, `wind=` knots, `alarm=` 0 to 63 |
-| `telemetry` | `a=`, `b=`, `c=`, `d=` 0 to 255; `bits=` 0 to 63 |
-| `position` | `lat=`, `lon=` 0 to 127 within the locator, `course=` degrees, `speed=` knots, `volts=`, `temp=` °C |
-| `raw` | `bits=` ten hexadecimal digits |
+### What you can send
 
-A callsign longer than eight characters takes the payload's place, and leaves room for `caps=` and
-`aux=`, 0 to 16383. Numbers go out in the nearest step the format has.
+| Type | Payload | Fields |
+|---|---|---|
+| 0 | beacon, the default | `caps=` any of `QRP,POTA,SOTA,IGATE,BBS,WINLINK,WIDE,SPOTTER` and `tag=` up to 5 characters, last |
+| 1 | `balloon` | `gps=` even second 0 to 58 or `stale`, `sub=` last two digits of an eight-character locator, `alt=` 0 to 42640 m, `temp=` -70 to 54 °C, `volts=` 1.8 to 5.52, `speed=` 0 to 168 knots |
+| 2 | `weather` | `volts=` 0 to 25.2, `temp=` -45 to 82 °C, `hpa=` 930 to 1056, `humidity=` 0 to 100%, `wind=` 0 to 60 knots, `alarm=` 0 to 31 |
+| 3 | `telemetry` | `a=`, `b=`, `c=`, `d=` 0 to 255 and `bits=` 0 to 63 |
+| 4 | `text=` | Up to 6 characters, last. Put `category=` before it for a spot comment (1), net or emergency message (2) or custom text (3). General text is 0. |
+| 6 | `position` | `lat=` and `lon=` 0 to 127 within the locator, `course=` 0 to 348 degrees, `speed=` 0 to 60 knots, `volts=` 0 to 15, `temp=` -40 to 80 °C, `status=` 0 to 8 |
+| 7.2 | callsign of 9 to 11 characters | The rest of the call goes here automatically. There is room for `caps=` and `aux=` 0 to 2047. |
+| 7.7 | `raw` | `bits=` up to 35 bits of clear text in hexadecimal, 0 to `7FFFFFFFF` |
+
+Measurements go out in the nearest step. Leave out `gps=` for no fix. Balloon altitude goes
+up by 20 m to 16000 m, then by 120 m. Balloon temperature goes by 2 °C and speed by 12 knots.
+Weather temperature goes by half a degree. Position reports use 12 degrees for course, 2 knots
+for speed, half a volt for voltage and 4 °C for temperature.
+
+For a check-in, `position status=1` means OK. The other codes are 0 for no report, 2 camped,
+3 moving, 4 delayed, 5 low battery, 6 waiting for weather, 7 needs help and 8 SOS.
+
+### What else you can hear
+
+```
+NT7S/P CN85KC 37dBm #1 spot 14062.3 kHz CW POTA US-3186
+K7ACK CN85KB 37dBm #1 page to NT7S spot accepted
+W7EM-1 CN85KC 30dBm #2 emergency level 2 power out, medical help headcount code 4 12 V net 146520.0 kHz FM
+```
+
+A self-spot (5) tells you where to call. Its frequency can be on another band. Look for
+a separate spot comment (4, category 1) when the mode or activity refers to text.
+A page or acknowledgement (7.0) names its destination. An emergency report (7.1) gives
+the severity, needs, headcount code, battery voltage and net. The headcount code stands
+for a range. OHF-002 leaves the ranges unspecified.
+
+Self-spots, pages, acknowledgements and emergency reports are receive only, even with
+`harrier encode --bits`. Hearing one never keys the radio. A question mark in a reading
+means the value is unknown.
+
+The signal carries no version number. harrier reads the layouts in OHF-002 at
+`6c12e65b`, so older recordings can give different readings.
 
 ## Messages to WAV files and back
 
@@ -151,6 +191,8 @@ of its end. `send` does the same while it listens between transmissions.
 The site has no way to sign off. When you stop, it shows your station as online for up to 15 minutes more,
 then as stale and later as offline, and takes it off the list after a week.
 
+Reports give the frequency heard. A spot or net frequency goes with the message's other
+readings. The directory gets the whole callsign or, if it cannot take that call, no report.
 Nothing is sent to APRS-IS or SondeHub.
 
 ### Who heard you
@@ -231,4 +273,4 @@ first can be missed. The monitor takes about 3% of one core of a 2.3 GHz server,
 | Parity checks | Measured from 600 transmissions of open-hf-2800 v0.6.2-beta.3, read from their audio. Exactly 288 relations of five coded bits or fewer hold in all of them, and they are the checks. |
 | Sync arrays | The first three Costas arrays of seven tones, in order, that share no more than two tones at any shift. |
 | Whitening, interleaving, powers | The rules in the specification. |
-| Transmissions in the tests | harrier's own messages, sent by open-hf-2800. |
+| Transmissions in the tests | OHF-002 test vectors and beacons, text and telemetry sent by open-hf-2800. |

@@ -9,6 +9,7 @@ import time
 
 from ..model import BusyError, Presentation
 from ..policy import ConnectionLease
+from ..room import RadioTurn
 
 GOODBYE_S = 30
 TOO_LONG = 'Command is too long or contains control characters.'
@@ -43,9 +44,10 @@ class Drain:
 
 
 class StreamPump:
-    def __init__(self, core, transport, *, floor=256):
+    def __init__(self, core, transport, *, floor=256, link_busy=lambda: False):
         """``floor`` is the smallest wire page this transport may negotiate."""
         self.core, self.transport, self.floor = core, transport, floor
+        self.link_busy = link_busy
         self.token = None
         self.event = None
         self.pending = b''
@@ -79,6 +81,7 @@ class StreamPump:
         self.core.session.output_utf8 = self.encoding == 'utf-8'
         self.core.transfer_supported = False
         self.token = Token(entrance, epoch, sid)
+        self.room_turn = RadioTurn()
         self.drain_sequence = 0
         self.rejected = False
         self.goodbye = None
@@ -93,6 +96,8 @@ class StreamPump:
     def receive(self, token, data):
         if token != self.token or token is None:
             return False
+        if data:
+            self.room_turn.defer(self.core.clock())
         for byte in data:
             if byte == 10 and self.after_cr:
                 self.after_cr = False
@@ -186,6 +191,7 @@ class StreamPump:
             return True
         if not self.core.output_done(token.session_id, output_id, 'complete'):
             return False
+        self.room_turn.drained(self.core.clock())
         self.drain_sequence = evidence.sequence
         self.event, self.pending, self.offset = None, b'', 0
         return True
@@ -202,11 +208,17 @@ class StreamPump:
         if self.goodbye is not None and time.monotonic() >= self.goodbye:
             self.down(token, 'goodbye deadline expired')
             return
+        busy = s.state == 'room' and self.link_busy()
+        if busy:
+            self.room_turn.defer(self.core.clock())
         if self.event is not None:
             if self.goodbye is None and s.outstanding != self.event:
                 self.down(token, 'output identity invalidated')
                 return
             if self.offset < len(self.pending):
+                if not self.offset and self.event.kind == 'room-idle' and (
+                        busy or self.partial_started or not self.lines and self.core.clock() < self.room_turn.after):
+                    return
                 try:
                     n = self.transport.write(token, self.event.output_id, self.pending[self.offset:])
                 except BlockingIOError:
@@ -217,13 +229,22 @@ class StreamPump:
                 if type(n) is not int or not 0 <= n <= len(self.pending) - self.offset:
                     self.down(token, 'invalid writer progress')
                     return
+                if n and not self.offset and s.state == 'room':
+                    self.room_turn.start(self.core.clock())
                 self.offset += n
             if self.offset == len(self.pending):
                 evidence = self.transport.drain(token, self.event.output_id)
                 if evidence is not None:
                     self.drained(token, self.event.output_id, evidence)
             return
-        events = self.core.poll(token.session_id)
+        if s.state == 'room' and self.partial_started:
+            return
+        if busy and s.pending and s.pending[0].kind == 'room-idle':
+            return
+        # RTTY passes the turn explicitly with K.
+        idle = (s.state == 'room' and token.entrance != 'rtty' and not self.lines and not busy
+                and self.room_turn.ready(self.core))
+        events = self.core.poll(token.session_id, room_turn=idle)
         if events:
             event = events[0]
             if event.kind in ('close', 'exit'):
@@ -262,7 +283,7 @@ class StreamPump:
                 self._reject(STALE_INPUT)
                 return
         if (s.state not in ('loading', 'probing', 'starting', 'admitting', 'stopping')
-                and not self.core.message_ui.busy and not s.waiting_save
+                and not self.core.message_ui.busy and not self.core.mail.busy and not s.waiting_save
                 and (s.adapter is None or s.ready or s.door_pause or control)):
             self.lines.popleft()
             self.serial += 1
@@ -317,7 +338,7 @@ class Entrance:
 
     def _drive(self):
         try:
-            self.pump = StreamPump(self.owner.borrow().core, self)
+            self.pump = StreamPump(self.owner.borrow().core, self, link_busy=self.link_busy)
         except BaseException as error:
             self.failure = error
             self.ready.set()
@@ -340,6 +361,9 @@ class Entrance:
 
     def _run(self):
         raise NotImplementedError
+
+    def link_busy(self):
+        return not self.events.empty() or not self.commands.empty()
 
     def begin(self, token, output_id, size):
         # A page begins only after the previous one drained or its epoch ended.

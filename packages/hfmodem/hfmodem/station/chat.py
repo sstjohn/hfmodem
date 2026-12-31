@@ -16,7 +16,8 @@ from types import SimpleNamespace
 
 from hfmodem.contact import chat_state as s
 from hfmodem.contact.chat_session import SessionAdapter
-from hfmodem.contact.vchat import Client, Flow, HostError, Identification, Mailbox, Session, CALLING_HZ
+from hfmodem.mailroom.chat import ChatRows
+from hfmodem.contact.vchat import Client, Flow, HostError, Identification, Session, CALLING_HZ
 from hfmodem.core.contactlog import mark_game
 from hfhost.waits import join, wait_until
 from hfmodem.kestrel.host.server import ReportingSession
@@ -69,10 +70,16 @@ class ReceiveSink:
         except queue.Full:
             self.failed = True
 
-    def drain(self, client):
+    def drain(self, client, unread=lambda: False):
+        """Hand the queued frames to ``client`` behind the host lines written
+        ahead of them: a beacon's SN line goes out before the beacon, and
+        while ``unread`` says lines wait the frames wait with them."""
         if self.failed:
             raise HostError('private receive bridge overflow')
-        while not self._queue.empty():
+        queued = self._queue.qsize()
+        if not queued or unread():
+            return
+        for _ in range(queued):
             client.receive_frame(*self._queue.get_nowait())
 
     def close(self):
@@ -169,7 +176,8 @@ class Attachment:
             if note := self.capture.overflow_notice():
                 self._say(note)
         if self.client is not None:
-            self.sink.drain(self.client)
+            self.sink.drain(self.client, lambda: bool(
+                select.select([self.client.command_socket], [], [], 0)[0]))
         if self.session is not None:
             if self.lost_audio is not None and (note := self.lost_audio.notice()):
                 self.session.say(note)
@@ -247,7 +255,7 @@ class Attachment:
             dial = self.station.rig.dial()
             band = next((m for lo, hi, m in AMATEUR_HF_BANDS if lo * 1e6 <= dial <= hi * 1e6), None)
             if band not in CALLING_HZ:
-                raise Refused('chat-band', 'current station band has no VARA chat calling frequency')
+                raise Refused('chat-band', 'this band has no narrow CHAT calling frequency')
             slots = SlotWatch(dial, CALLING_HZ[band], mycall=config.station.mycall,
                               passband=config.rig.filter_hz)
             slots.engaged = lambda: self.station.arbiter.contact is not None
@@ -289,7 +297,7 @@ class Attachment:
                         profile={'NAME': config.station.name, 'QTH': config.station.qth, 'LOC': config.station.grid})
             flow.dial = dial
             self.session = Session(self.client, flow, say=self._say, emit=self._emit,
-                arm=self.arm, line_state=self.line_state, mailbox=Mailbox(vmail),
+                arm=self.arm, line_state=self.line_state, mailbox=ChatRows(vmail, data=root, station=self.station.station_file),
                 slots=slots, band_tuner=self.tune, identify=self.identify,
                 idcall=config.station.idcall or config.station.mycall,
                 id_interval_s=config.station.id_interval_s, id_reminder=config.station.id_reminder,
@@ -305,6 +313,7 @@ class Attachment:
             if self.station.arbiter.identity is not None:
                 # The station counts every VARA burst as unidentified; the session knows
                 # which named us, and the station's PTC keys nothing while an ID is owed.
+                self.session.beacon_identity = self.station.arbiter.identity
                 self.session.station_identified = self.station.arbiter.identity.note_sent
             from hfmodem.contact.chat_session import received_retune_adapter
             flow.received_retune_steps = received_retune_adapter(
@@ -430,7 +439,7 @@ class Attachment:
                     return
                 request = TxRequest(ERRAND, -1, protocol='ident', audio=identity.burst(),
                     emission=centred(self.station.rig.dial(), cwid.BANDWIDTH_HZ,
-                        centre_hz=cwid.TONE_HZ, power_w=self.station.cfg.declared_power_w),
+                        centre_hz=identity.tone_hz, power_w=self.station.cfg.declared_power_w),
                     authority=self._authority, control_fence=self.host._modem.control_fence,
                     state=state, settle_s=self.station.cfg.rig.ptt.settle_s)
                 result = arbiter.submit_result(request)

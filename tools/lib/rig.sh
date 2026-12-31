@@ -5,89 +5,8 @@
 # on the channel, and ask what the receiver is delivering on it. Sourced after
 # lib/ports.sh, whose `die` and `$VENV` these use.
 
-# The codec's WHOLE name. `core.devices.find_device` refuses an ambiguous one,
-# and `KT USB Audio` -- the rig-monitor witness tap -- contains the substring
-# `USB Audio`.
-
-
-# THE DIAL, THROUGH WHICHEVER DOOR IS OPEN, AND READ BACK. rigctld owns the CAT
-# port for as long as it runs, and a second opener of a serial device gets a
-# garbled conversation rather than a refusal; `RPRT 0` says the command was
 tune() {
-  local dial="$1" got tol reply rc=0 daemon=0 package commands width roof shift
-  if [ "${RIG_CAT_PTT:-0}" = 1 ]; then
-    cat_owner tune "$dial"
-    return
-  fi
-  if [ "$RIG_NAME" = ftdx10 ]; then
-    package="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}/packages/hfmodem"
-    # The dial goes first: on another band the band stack brings back that band's own
-    # mode and filters. Then the mode, then the filters, which belong to it.
-    if nc -z -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null; then
-      daemon=1
-      reply=$(PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 batch "$dial" \
-              | nc -w 5 127.0.0.1 "$RIGCTLD_PORT" 2>&1 | tr '\000' '\n'; exit "${PIPESTATUS[1]}") || rc=$?
-    else
-      commands=$(PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 commands)
-      read -r roof width shift <<< "$commands"
-      # rigctl waits out its 2 s serial timeout after each of the four raw setters, which
-      # the rig does not answer, so this batch has 8 s more than another command.
-      reply=$(CLAIM_NATIVE_S=18; claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} -o \
-              V VFOA F VFOA "$dial" f VFOA w 'MD0C;' \
-              L VFOA AGC 0 l VFOA AGC L VFOA PREAMP 0 l VFOA PREAMP \
-              w "$roof" w "$width" w "$shift" v 2>&1 \
-              | tr '\000' '\n'; exit "${PIPESTATUS[0]}") || rc=$?
-    fi
-    got=$(printf '%s\n' "$reply" | PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" \
-          "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 dial "$rc" "$daemon")
-  else
-    if ! printf '+\\set_freq %d\nq\n' "$dial" \
-         | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null | grep -q '^RPRT 0'; then
-      claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} F "$dial" >/dev/null 2>&1 || true
-    fi
-    got=$(printf '+\\get_freq\nq\n' | nc -w 5 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null \
-          | sed -n 's/^Frequency: //p' | sed -n 1p)
-    [ -n "$got" ] || got=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} f 2>/dev/null | sed -n 1p)
-  fi
-  case "$got" in
-    ''|*[!0-9]*) die "DIAL UNVERIFIED -- the rig reported no frequency, so the
-   channel this would key on is unknown. Ask the operator what the display reads." ;;
-  esac
-  # The one definition, read from the package rather than typed here again.
-  tol=0
-  [ "$got" -eq "$dial" ] || tol=$("${HFMODEM_PYTHON:-$VENV/python}" -c 'from hfmodem.core.band import QSY_TOLERANCE_HZ as t; print(t)')
-  if [ "$(( got > dial ? got - dial : dial - got ))" -gt "$tol" ]; then
-    die "DIAL MISMATCH -- asked $dial, rig reads $got (over $tol Hz). The rig is
-   not where this would transmit. Ask the operator what the display reads."
-  fi
-  printf '  dial %s verified\n' "$got"
-  if [ "$RIG_NAME" = ftdx10 ]; then
-    printf '%s\n' "$reply" | PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" \
-      "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 session-report "$rc" "$daemon"
-    sleep 1
-    rig_readback
-  elif [ "$RIG_NAME" = ft891 ]; then
-    ipo_off
-  fi
-  return 0
-}
-
-# MODE, WIDTH, ROOFING AND IF SHIFT AS THE FTDX10 ANSWERS THEM, asked in a connection
-# of their own once `tune` has let them settle. A reply inside the batch that set them
-# answers before the rig has finished changing.
-rig_readback() {
-  local reply rc=0 daemon=0 package
-  package="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}/packages/hfmodem"
-  if nc -z -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null; then
-    daemon=1
-    reply=$(PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 readback-batch \
-            | nc -w 5 127.0.0.1 "$RIGCTLD_PORT" 2>&1 | tr '\000' '\n'; exit "${PIPESTATUS[1]}") || rc=$?
-  else
-    reply=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} \
-            w 'MD0;' w 'SH0;' w 'RF0;' w 'IS0;' 2>&1 | tr '\000' '\n'; exit "${PIPESTATUS[0]}") || rc=$?
-  fi
-  printf '%s\n' "$reply" | PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" \
-    "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 readback "$rc" "$daemon"
+  cat_owner tune "$1" || die "Radio setup failed. Nothing was keyed."
 }
 
 # The passband a hamlib set_mode asks for: no change where the profile owns the width.
@@ -96,99 +15,6 @@ mode_passband() {
     "${HFMODEM_PYTHON:-$VENV/python}" -c 'import sys
 from hfmodem.core.rigs import RIGS, mode_passband
 print(mode_passband(RIGS[sys.argv[1]], int(sys.argv[2])))' "${RIG_NAME:-ft891}" "$1"
-}
-
-ipo_off() {
-  local reply reading error rc=0 daemon=0
-  if nc -z -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null; then
-    daemon=1
-    reply=$(printf '+\\set_level PREAMP 0\n+\\get_level PREAMP\nq\n' \
-            | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>&1) || rc=$?
-    # Up to the get_level's own status: the closing q answers RPRT 0 as well.
-    reply=$(printf '%s\n' "$reply" | awk 'n < 2 { print } /^RPRT / { n++ }')
-  else
-    reply=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} \
-            L PREAMP 0 l PREAMP 2>&1) || rc=$?
-  fi
-  error=$(printf '%s\n' "$reply" | grep -E 'error =|^RPRT -[0-9]+' | head -1) || true
-  reading=$(printf '%s\n' "$reply" | grep -E '^-?[0-9]+$' | head -1) || true
-  if [ -z "$error" ] && [ "$daemon" -eq 1 ] \
-     && [ "$(printf '%s\n' "$reply" | grep -c '^RPRT 0$')" -ne 2 ]; then
-    error='incomplete rigctld reply'
-  fi
-  if [ -n "$error" ] || [ "$rc" -ne 0 ] || [ -z "$reading" ]; then
-    if [ -z "$error" ]; then
-      error=$(printf '%s\n' "$reply" | sed '/^$/d' | sed -n 1p)
-      error="${error:-no PREAMP reading (exit $rc)}"
-    fi
-    printf '  !! IPO unverified (rigctl: %s)\n' "$error"
-  elif [ "$reading" = 0 ]; then
-    printf '  IPO verified\n'
-  else
-    printf '  !! PREAMP reads %s (not IPO)\n' "$reading"
-  fi
-  return 0
-}
-
-# The FTDX10 recalls AGC per band and mode, so a retune can quietly turn it back
-# on. The station runs AGC off by design; say so when it would not stay off.
-agc_off() {
-  [ "$RIG_NAME" = ftdx10 ] || return 0
-  local reading reply part level rc=0 error daemon=0
-  if [ "${1:-}" = --rigctld ] \
-     || { [ "$#" -eq 0 ] && nc -z -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null; }; then
-    daemon=1
-    reply=$(printf '+\\set_level AGC 0\n+\\get_level AGC\n+\\set_level PREAMP 0\n+\\get_level PREAMP\nq\n' \
-            | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>&1) || rc=$?
-  elif [ "$#" -gt 0 ]; then
-    reply="$1" rc="${2:-0}"
-  else
-    reply=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} \
-            L AGC 0 l AGC L PREAMP 0 l PREAMP 2>&1) || rc=$?
-  fi
-  for level in AGC PREAMP; do
-    if [ "$daemon" -eq 1 ]; then
-      part=$(printf '%s\n' "$reply" | awk -v level="$level" '
-        /^set_level: / { active = ($2 == level); n = 0 }
-        active { print; if (/^RPRT / && ++n == 2) active = 0 }
-      ')
-      if ! printf '%s\n' "$reply" | grep -q '^set_level: '; then
-        part="$reply"
-      fi
-    else
-      part=$(printf '%s\n' "$reply" | awk -v level="$level" '
-        (level == "AGC" && !seen) || (level == "PREAMP" && seen) { print }
-        /^-?[0-9]+$/ { seen = 1 }
-      ')
-    fi
-    error=$(printf '%s\n' "$part" | grep -E 'error =|^RPRT -[0-9]+' | head -1) || true
-    reading=$(printf '%s\n' "$part" | grep -E '^-?[0-9]+$' | head -1) || true
-    if [ -z "$error" ] && [ "$daemon" -eq 1 ] \
-       && [ "$(printf '%s\n' "$part" | grep -c '^RPRT 0$')" -ne 2 ]; then
-      error='incomplete rigctld reply'
-    fi
-    if [ -n "$error" ] || [ "$rc" -ne 0 ] || [ -z "$reading" ]; then
-      if [ -z "$error" ]; then
-        error=$(printf '%s\n' "$part" | sed '/^$/d' | sed -n 1p)
-        error="${error:-no $level reading (exit $rc)}"
-      fi
-      if [ "$level" = AGC ]; then
-        printf '  !! AGC unverified (rigctl: %s)\n' "$error"
-      else
-        printf '  !! IPO unverified (rigctl: %s)\n' "$error"
-      fi
-    elif [ "$reading" = 0 ]; then
-      if [ "$level" = AGC ]; then
-        printf '  AGC off verified\n'
-      else
-        printf '  IPO verified\n'
-      fi
-    elif [ "$level" = AGC ]; then
-      printf '  !! AGC reads %s (not off)\n' "$reading"
-    else
-      printf '  !! PREAMP reads %s (not IPO)\n' "$reading"
-    fi
-  done
 }
 
 # Is anyone already using this frequency? shrike and besra have no occupancy
@@ -304,6 +130,14 @@ rx_level() {
     claim_worker "${HFMODEM_PYTHON:-$VENV/python}" -m consolelib.sense rx-level
 }
 
+radio_serving() {
+  [ "${HFMODEM_MULTI_RADIO:-}" = 1 ] || return 0
+  "${HFMODEM_PYTHON:-$VENV/python}" -c '
+import sys
+from hfmodem.core.radio_slots import serving
+sys.exit(not serving(*map(int, sys.argv[1:])))' "$@"
+}
+
 claim_daemon_start() {
   [ "${RIG_CAT_PTT:-0}" != 1 ] || return 0
   local log="$1" result pid started reply deadline owner_started
@@ -327,6 +161,7 @@ claim_daemon_start() {
   deadline=$((SECONDS + 12))
   while [ "$SECONDS" -lt "$deadline" ]; do
     claim_processes alive "$pid" || break
+    radio_serving "$pid" "$RIGCTLD_PORT" || { sleep 0.1; continue; }
     reply=$(printf '\\get_conf ptt_type\nq\n' | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null) || reply=
     case "$reply" in *ptt_type=None*|None) return 0 ;; esac
     sleep 0.1

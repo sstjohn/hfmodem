@@ -10,7 +10,7 @@ from hfmodem.kestrel.arq import phy
 from hfmodem.kestrel.tx.varahf2300_tx import VB6Rnd
 from hfmodem.kestrel.vara import vara_arq as VA
 from .test_resend_ladders_1020 import (
-    _Clock, clock as clock, render as render, receiver, rx_nak, sender, tx_nak,
+    _Clock, _connected, clock as clock, render as render, receiver, rx_nak, sender, tx_nak,
 )
 
 
@@ -67,6 +67,20 @@ def test_observed_receiver_climbs(bw, climb, kinds, expected):
     hs._rx_window.event('G')
     assert tuple(rx_nak(hs, kind) for kind in kinds) == expected
     assert hs._rx_climb == (0, None)
+
+
+def test_a_level_a_close_names_is_not_a_climb(render):
+    """NS0A, 2026-12-30: 12 named behind our 5, and only the sixth resend read."""
+    hs, _ = _connected(bw='2750')
+    hs._link_high_speed = True
+    hs._start_at(5)
+    hs._tx_climb = (1, 5)
+    hs._note_close_level([phy.vara_body(b'FS Y', hs.called, tail=0, level=12,
+                                        body_len=phy.body_size('2750', 104))])
+    hs.turn = VA._TURN_OURS
+    hs.send(bytes(207))
+    assert phy.host_level('2750', hs._tx_pending[2]) == 12
+    assert tuple(tx_nak(hs, kind) for kind in 'NMMMMM') == (11, 8, 6, 4, 2, 1)
 
 
 @pytest.mark.parametrize('role', ['sender', 'receiver'])

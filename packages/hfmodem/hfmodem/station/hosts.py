@@ -329,7 +329,7 @@ def _build_one(name: str, p, station=None) -> Served:
         return Served(name, s, ("control_port", "data_port"),
                       keys=link is not None and station.rig is not None
                       and station.arbiter is not None)
-    if name in ("aether", "ion"):
+    if name in ("aether", "ion", "ohf2800", "modem73"):
         from hfmodem.kestrel.host.server import VaraServer
         link = station.lanes.get(name) if station is not None else None
         if link is None:
@@ -364,7 +364,7 @@ def _build_one(name: str, p, station=None) -> Served:
         from hfmodem.sabir.host.hostlink import HostLinkServer
         s = HostLinkServer(_factory, port=p.port)
         return Served(name, s, ("port",), keys=air is not None)
-    if name in ("bateleur", "ale", "selcall", "dsc", "hfdl", "air-selcal", "sitor"):
+    if name in ("bateleur", "ale", "selcall", "dsc", "flsu", "hfdl", "air-selcal", "sitor"):
         link = station.lanes.get(name) if station else None
         if link is None:
             raise RuntimeError(f"{name} needs its lane: the modem runs there")
@@ -385,6 +385,9 @@ def _build_one(name: str, p, station=None) -> Served:
         elif name == "dsc":
             from hfmodem.bateleur.dsc.host import DscHost
             server = DscHost(link.modem, port=p.port)
+        elif name == "flsu":
+            from hfmodem.bateleur.flsu.host import FlsuHost
+            server = FlsuHost(link.modem, port=p.port)
         elif name == "hfdl":
             from hfmodem.peregrine.host import HfdlHost
             server = HfdlHost(link.modem, port=p.port, channel_names=link.names)

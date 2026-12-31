@@ -20,11 +20,13 @@ import struct
 import sys
 import threading
 import time
+from types import SimpleNamespace as NS
 import wave
 
 import pytest
 
 from hfhost.audio import FS, AudioSource
+from hfhost.testing.clock_steps import step_forward
 
 from creance.monitor import default_specs
 from creance.monitor.activity import CONFIRMED, Detection, format_detection
@@ -634,3 +636,28 @@ def test_a_whole_band_detection_held_for_its_twin_holds_the_ones_after_it():
     merge.held = []
     order.take([_at(107.94)])
     assert [d.t for d in order.release()] == [107.94, 108.06]
+
+
+def test_monitor_stop_waits_out_its_reader_through_a_forward_step(monkeypatch):
+    def lingering():
+        thread = threading.Thread(target=time.sleep, args=(0.1,), daemon=True)
+        thread.start()
+        return thread
+
+    monitor = object.__new__(ModemMonitor)
+    monitor.alive, monitor._closing, monitor._cv = True, False, threading.Condition()
+    monitor.proc = NS(wait=lambda timeout: 0)
+    monitor._writer, monitor._reader = lingering(), lingering()
+    step_forward(monkeypatch, joins=True)
+    assert monitor.stop(grace=5.0)
+    assert not monitor._writer.is_alive() and not monitor._reader.is_alive()
+
+
+@pytest.mark.realtime
+def test_realtime_failures_report_contention(request):
+    attaches = [p for p in request.config.pluginmanager.get_plugins()
+                if hasattr(p, "_contention")]
+    assert attaches, (
+        "no loaded conftest attaches the contention note to a realtime failure, "
+        "so a failure of this suite cannot be told from a busy machine without "
+        "re-running it alone")

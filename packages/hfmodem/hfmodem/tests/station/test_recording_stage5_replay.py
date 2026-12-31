@@ -78,6 +78,7 @@ def test_voice_cw_heard_replay_respects_available_selected_spans(tmp_path, wavef
     owner = object.__new__(Session)
     owner.latest = {'audio': np.arange(32, dtype=np.float32) / 32768, 'rate': RATE,
                     'recording': selected['recording']}
+    owner.speakers = None
     owner.playing = None
     owner.draft = None
     owner.waveform = SimpleNamespace(name=waveform)

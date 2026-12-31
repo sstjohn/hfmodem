@@ -13,12 +13,13 @@ from hfmodem.besra.burst import discovery, waveform, wire
 from hfmodem.besra.burst.acquire import HeadingFinder, _Columns
 from hfmodem.besra.burst.code import discovery_code, interleaver, stream_code
 from hfmodem.besra.burst.demod import analytic
-from hfmodem.besra.burst.formats import (CALL, CALL_SLOW, CARRIERS, SAMPLE_RATE, SYMBOL,
+from hfmodem.besra.burst.formats import (BODY, CALL, CALL_SLOW, CARRIERS, SAMPLE_RATE, SYMBOL,
                                          format_at, format_ids, synced_ids)
 from hfmodem.besra.burst.link import BurstLink
 from hfmodem.besra.burst.receiver import BurstReceiver
-from hfmodem.besra.burst.stream import Stream
+from hfmodem.besra.burst.stream import Stream, reads_at
 from hfmodem.besra.burst.waveform import render
+from hfmodem.core import mark
 from hfmodem.core.wav import read_pcm
 from hfmodem.tests.evidence import require_input
 from hfmodem.tests.float_reference import assert_fingerprint, fingerprint
@@ -337,6 +338,59 @@ def test_long_blocks_never_reach_back_past_the_audio_kept(monkeypatch):
     assert early and not any(early)
 
 
+def limited(fid, width, shape):
+    fmt = format_at(fid, width)
+    rng = np.random.default_rng(fid)
+    raw = [wire.pack_control(rng.bytes(18), 77)] if fmt.control else [
+        wire.pack_data(fmt, wire.DataWord(i * fmt.payload, rng.bytes(fmt.payload), 3, i, 3), 77)
+        for i in range(3)]
+    plain, audio = (render(fmt, 77, 0, [wire.word_bits(r) for r in raw], shape=how)
+                    for how in (False, shape))
+    sent, cells = (np.fft.rfft(x.reshape(-1, SYMBOL)[:, 60:]) for x in (plain, audio))
+    gain = np.vdot(sent, cells) / np.vdot(sent, sent)
+    error = np.mean(np.abs(cells / gain - sent) ** 2) / np.mean(np.abs(sent) ** 2)
+    first = 64 - fmt.data_carriers // 2
+    inside = cells[:-1, first:first + fmt.data_carriers]
+    outside = 1 - np.sum(np.abs(inside) ** 2) / np.sum(np.abs(cells[:-1]) ** 2)
+    return np.abs(analytic(audio)).max() / np.std(audio), error, outside
+
+
+@pytest.mark.parametrize('width', [2000, 2400])
+@pytest.mark.parametrize('fid', [16, 18, 23, 0, 5, 7, 10, 13])
+def test_a_wide_frame_gains_average_power_under_the_same_envelope_peak(monkeypatch, fid, width):
+    fmt = format_at(fid, width)
+    peak, error, outside = limited(fid, width, True)
+    monkeypatch.setattr(waveform, 'envelope_limited', lambda fmt: False)
+    before, was, _ = limited(fid, width, True)
+    assert 20 * np.log10(before / peak) > (1. if fmt.bits == 2 else .3)
+    assert error < was and outside < 1e-12
+
+
+@pytest.mark.parametrize('fid,width', [(23, 500), (7, 500), (13, 1000), (0, 1000), (42, 2000)])
+def test_a_narrow_frame_and_a_frame_of_tones_are_limited_by_their_samples(fid, width):
+    assert not waveform.envelope_limited(format_at(fid, width))
+
+
+@pytest.mark.parametrize('fid,width', [(23, 2000), (13, 2400), (23, 500)])
+def test_a_frame_is_keyed_to_the_same_peak_whatever_it_carries(fid, width):
+    fmt = format_at(fid, width)
+    _, samples = a_frame(fid, width, 2, 77, np.random.default_rng(fid))
+    out = BurstLink._shape(samples, waveform.envelope_limited(fmt)).astype(float)
+    if width == 500:
+        assert np.abs(out).max() == 30000
+    else:
+        assert abs(np.abs(analytic(out)).max() - 32700) < 2 and np.abs(out).max() <= 32700
+
+
+@pytest.mark.parametrize('fid', [20, 21])
+def test_a_marked_call_keeps_its_envelope_peak(fid):
+    _, samples = a_frame(fid, 2000, 1, wire.CALLING, np.random.default_rng(fid))
+    plain = BurstLink._shape(samples, True)
+    marked = BurstLink._shape(mark.put(plain, SAMPLE_RATE), True).astype(float)
+    assert abs(np.abs(analytic(marked)).max() - 32700) < 3 and np.abs(marked).max() <= 32700
+    assert abs(20 * np.log10(np.std(marked) / np.std(plain))) < .01
+
+
 @pytest.mark.parametrize('fid,width,words,ratio', [
     (4, 1000, 3, 1.3), (6, 500, 2, 1.5), (6, 1000, 6, 1.7), (7, 2000, 6, 2.1)])
 def test_a_senders_own_clipping_is_not_reported_as_noise(monkeypatch, fid, width, words, ratio):
@@ -371,6 +425,59 @@ def test_lost_words_leave_the_reported_noise_alone():
     frame, = [f for what, f, _ in events if what == 'end']
     assert frame.fmt.id == 4 and [w.body for w in frame.words] == [None]
     assert not frame.good and frame.path_snr == frame.snr
+
+
+@pytest.mark.parametrize('width,fid', [
+    (500, 42), (1000, 24), (2000, 1), (1000, 5), (2000, 10), (2400, 13),
+    (2000, 31), (2400, 57), (2000, 62), (2000, 63)])
+def test_a_step_in_signal_level_preserves_the_words_and_both_reports(width, fid):
+    fmt = format_at(fid, width)
+    rng = np.random.default_rng([628, width, fid])
+    raw, samples = a_frame(fid, width, fmt.group, 77, rng)
+    first = fmt.head_symbols * SYMBOL
+    low = max(8, round(reads_at(fmt)) + 4)
+    power = np.mean(samples[first:] ** 2)
+    noise = rng.normal(size=len(samples)) * np.sqrt(
+        power * BODY / (2 * fmt.data_carriers) * 10 ** (-low / 10))
+    reports = []
+    observer = SimpleNamespace(modem_speed=lambda _: None, modem_sn=reports.append)
+    link = BurstLink(SimpleNamespace(_observer=observer))
+    for fraction in (.2, .5, .8):
+        at = first + round(fraction * (len(samples) - first))
+        for strong in (slice(None, at), slice(at, None)):
+            sent = samples.copy()
+            sent[strong] *= 10 ** (12 / 20)
+            receiver = BurstReceiver(width, 77, formats={fid}, synced=())
+            events = read(receiver, np.pad(sent + noise, (2400, 8000)), step=9600)
+            frame, = [f for what, f, _ in events if what == 'end']
+            assert [word.body for word in frame.words] == raw
+            assert low - 2 < frame.path_snr < low + 13
+            link._report(frame)
+            assert reports.pop() == pytest.approx(fmt.sn_3k(frame.path_snr))
+            peer = Stream(width, 77, bytearray(), caller=False, snr=None, deliver=lambda _: None,
+                          confirm=None)
+            peer.begins(frame)
+            peer.words(frame, frame.words)
+            peer.over(frame, 0.)
+            answer = wire.Control.unpack(peer.next(0.)[0][2][0][:18])
+            band = 10 * np.log10(fmt.data_carriers / fmt.carriers)
+            assert answer.measured and answer.snr == round(frame.path_snr + band)
+
+
+@pytest.mark.parametrize('width,fid,high,drop', [(1000, 5, 16, 12), (2000, 1, 9, 24)])
+def test_the_strong_half_still_counts_when_the_other_falls_into_noise(width, fid, high, drop):
+    fmt = format_at(fid, width)
+    rng = np.random.default_rng([44, width, fid])
+    raw, samples = a_frame(fid, width, fmt.group, 77, rng)
+    start = fmt.head_symbols * SYMBOL
+    power = np.mean(samples[start:] ** 2)
+    noise = rng.normal(size=len(samples)) * np.sqrt(
+        power * BODY / (2 * fmt.data_carriers) * 10 ** (-high / 10))
+    samples[(start + len(samples)) // 2:] *= 10 ** (-drop / 20)
+    events = read(BurstReceiver(width, 77), np.pad(samples + noise, (2400, 8000)))
+    frame, = [f for what, f, _ in events if what == 'end']
+    assert [w.body for w in frame.words] == raw
+    assert high - 7 < frame.path_snr < high
 
 
 def test_a_group_that_arrives_late_is_read_as_it_comes_in():
@@ -544,6 +651,47 @@ def test_a_frame_that_fades_and_comes_back_is_read_to_its_end():
     assert len(frame.words) == 9 and all(w.body for w in (*frame.words[:3], *frame.words[6:]))
 
 
+@pytest.mark.parametrize('step', [120, 1200])
+def test_faded_short_close_needs_a_checked_word(step):
+    session = 0xf7f2
+    fmt = format_at(16, 500)
+    closed = wire.Control(wire.CLOSED, 0, in_order=2048, finished=True, snr=-2,
+                          sent_digest=bytes.fromhex('e3b0c442'),
+                          received_digest=bytes.fromhex('252da9ee'))
+    raw = wire.pack_control(closed.pack(), session)
+    samples = render(fmt, session, fmt.id, [wire.word_bits(raw)], shape=True)
+    samples[:fmt.head_symbols * SYMBOL] *= .2
+    audio = np.pad(samples, (1200, 2436))
+    audio += np.random.default_rng(1).normal(0, .5, len(audio))
+    assert SAMPLE_RATE == 12000 and len(audio) == 19080
+    events = read(BurstReceiver(500, session), audio, step)
+    assert [what for what, _, _ in events] == ['begin', 'words', 'end', 'over']
+    _, frame, (word,) = events[1]
+    assert frame.fmt.id == 16 and frame.good == 1
+    assert frame.faint
+    assert word.body == bytes.fromhex('243e000000e3b0c442252da9ee0008000000bb6a6b7d')
+    reply = wire.Control.unpack(word.body[:18])
+    assert (reply.kind, reply.in_order) == (wire.CLOSED, 2048)
+
+    assert not read(BurstReceiver(500, session ^ 1), audio, step)
+    missing = audio.copy()
+    missing[round(frame.start) + 4 * SYMBOL:] = 0
+    assert not any(words or what == 'over'
+                   for what, _, words in read(BurstReceiver(500, session), missing, step))
+
+
+@pytest.mark.parametrize('fid', [16, 17, 18, 20, 22])
+@pytest.mark.parametrize('count', [2, 3, 64])
+def test_a_multiword_control_heading_leaves_the_next_frame_free(fid, count):
+    fmt = format_at(fid, 500)
+    false = waveform.symbols(waveform.heading(fmt, 77, fid | (count - 1) << 5))
+    raw, good = a_frame(16, 500, 1, 77, np.random.default_rng(7))
+    samples = np.r_[np.zeros(2400), false, np.zeros(1200), good, np.zeros(7200)]
+    events = read(BurstReceiver(500, 77), samples)
+    assert [f.value for what, f, _ in events if what == 'begin'] == [16]
+    assert [w.body for _, _, words in events for w in words] == raw
+
+
 def test_receiver_ignores_noise_and_frames_keyed_to_others():
     rng = np.random.default_rng(3)
     assert not read(BurstReceiver(1000, 0x3a71), rng.normal(0, 3000, 40 * SAMPLE_RATE))
@@ -585,8 +733,9 @@ def test_a_heading_is_clipped_as_hard_as_its_words(fid):
     fmt = format_at(fid, 2000)
     _, samples = a_frame(fid, 2000, 3, 77, np.random.default_rng(fid))
     head = fmt.head_symbols * 572
-    crest = [np.abs(x).max() / np.std(x) for x in (samples[:head], samples[head:])]
-    assert crest[0] < 1.1 * crest[1] and max(crest) < 1.35 * waveform.crest_ratio(fmt)
+    crest = [np.abs(analytic(x)).max() / np.std(x) for x in (samples[:head], samples[head:])]
+    assert crest[0] < 1.1 * crest[1]
+    assert max(crest) < 1.35 * waveform._ENVELOPE * waveform.crest_ratio(fmt)
 
 
 @pytest.mark.parametrize('snr', [40, 24])

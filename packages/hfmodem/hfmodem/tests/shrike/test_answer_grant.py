@@ -19,10 +19,11 @@ import dataclasses
 import pytest
 
 from hfmodem.shrike import onair, p2rx, pactor1, pactor2, placement, rxfront, spec
-from hfmodem.shrike.arq import IRS, State
+from hfmodem.shrike.arq import CS_ACK, IRS, State
 from hfmodem.shrike.completion import Completion
 from hfmodem.shrike.ptc import GRANT_BUDGET, P4_GRANT_BUDGET, PtcHost
 from hfmodem.shrike.spec import Protocol
+from hfmodem.tests.shrike.p3_arq_support import linked
 from hfmodem.tests.shrike.test_qso import AudioLink, AudioSide, rx_of
 
 pytestmark = pytest.mark.filterwarnings("ignore")
@@ -574,3 +575,58 @@ def test_our_answerer_grants_pactor2_and_our_pactor2_caller_follows():
     assert link.a_io.sent[2].startswith("P2 SL1"), link.a_io.sent
     assert link.b.protocol is Protocol.PACTOR2, link.b.log_lines[-10:]
     assert MESSAGE[:300] in rx_of(link.b), (link.a_io.sent[-6:], link.b_io.sent[-6:])
+
+
+@pytest.mark.parametrize('remembered', [False, True])
+def test_a_caller_that_took_none_of_our_pactor3_is_granted_pactor2(remembered):
+    link = GrantLink("K7ABC", "W9SSJ", verbose=False)
+    link.a.p2_grant_6a9 = True
+    asked = []
+    link.b.p2_callers = lambda call: asked.append(call) or remembered
+    link.a.arq.on_host_connect("K7ABC", "W9SSJ")
+    link.exchange(2)
+    link.a.arq.on_host_data(MESSAGE[:200])
+    link.exchange(30)
+    granted, other = ("0x6A9", "0x59A") if remembered else ("0x59A", "0x6A9")
+    assert granted in link.b_io.sent and other not in link.b_io.sent
+    assert link.b.protocol is (Protocol.PACTOR2 if remembered else Protocol.PACTOR3), link.b.log_lines[-10:]
+    assert MESSAGE[:200] in rx_of(link.b)
+    assert set(asked) == {"K7ABC"}
+
+
+@pytest.mark.parametrize('taken', [False, True])
+def test_break_ins_in_pactor3_count_as_keyed_and_only_an_answered_one_as_taken(taken):
+    """NC3Z on 2026-12-29 read every PACTOR-3 word of ours and took none of 27 break-ins."""
+    a, io = linked()
+    io.protocol = Protocol.PACTOR3
+    a.on_host_data(b'hello')
+    a.on_host_breakin()
+    a.on_rx_packet(1, b'text', 0, True, protocol=Protocol.PACTOR3)
+    a.on_cycle()
+    assert io.packets and io.packets[-1][3], io.logs
+    assert (a.p3_keyed, a.p3_taken) == (len(io.packets), 0), io.packets
+    if taken:
+        a.on_rx_cs(CS_ACK)
+        a.on_cycle()
+    assert a.p3_taken == taken and a.p3_keyed >= 1
+
+
+def test_untaken_pactor3_is_remembered_for_a_day_and_cleared_by_one_packet(tmp_path):
+    from hfmodem.shrike.untaken import KEPT_S, TRIES, UntakenP3
+    now = [1_000.]
+    calls = UntakenP3(tmp_path / 'untaken.json', clock=lambda: now[0])
+    calls.settle('NC3Z', called=True, keyed=TRIES - 1, taken=0)
+    calls.settle('NC3Z', called=False, keyed=60, taken=0)
+    calls.settle('NC3Z', called=True, keyed=60, taken=1)
+    assert not calls.holds('NC3Z') and not calls.path.exists()
+    calls.settle('NC3Z', called=True, keyed=TRIES, taken=0)
+    assert UntakenP3(calls.path, clock=lambda: now[0]).holds('nc3z') and not calls.holds('KJ5XF')
+    now[0] += KEPT_S - 1
+    assert calls.holds('NC3Z')
+    calls.settle('NC3Z', called=False, keyed=4, taken=1)
+    assert not calls.holds('NC3Z')
+    calls.settle('NC3Z', called=True, keyed=TRIES, taken=0)
+    now[0] += KEPT_S
+    assert not calls.holds('NC3Z')
+    calls.path.write_text('not json')
+    assert not calls.holds('NC3Z')

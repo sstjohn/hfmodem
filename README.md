@@ -29,16 +29,18 @@ Mail and chat:
 
 Other digital modes, voice and CW:
 
+- **modem73**: MODEM73 HF packets and AX.25 contacts
 - **harrier**: FT8, WSPR, OHFD and JS8
 - **lanner**: RTTY, SITOR and NAVTEX
 - **bateleur**: MIL-STD-188-110, STANAG waveforms, 2G ALE, HF selcall and maritime DSC
 - **peregrine**: HFDL and aviation SELCAL
 - **melierax**: WWV and WWVH time signals, and the NCDXF beacons
 - **macagua**: voice
-- **caracara**: voice over FreeDV (RADE V2)
+- **caracara**: [FreeDV's RADE V2, NORA V2 and PACE V1](docs/CONSOLE.md#digital-voice)
 - **merlin**: CW
 
 The [documentation index](docs/README.md) has a guide and the status of each mode.
+Check [which modems hfmodem works with on the air](docs/COMPATIBILITY.md) by mode and version.
 
 ## Get on the air
 
@@ -66,12 +68,11 @@ Then:
 | Find a station and talk with it | `hfmodem console talk` |
 | Chat in every mode at once | `hfmodem console chat --band 40` |
 | Call a bulletin board | `hfmodem console bbs` |
-| Send and receive Winlink mail | `hfmodem wl mail` |
-| Send and receive RadioPost mail | `hfmodem rp mail` |
+| [Read and send mail](docs/MAIL.md) | `hfmodem mail` |
 | Make FT8 contacts | `hfmodem console ft8 qso --band 40` |
 
-Add `--dry-run` to a command that transmits to see its plan first. The
-[operator guide](docs/CONSOLE.md) covers each of these.
+Use `hfmodem mail plan` to check routes without calling. For other
+commands, see the [operator guide](docs/CONSOLE.md).
 
 ## Without a radio
 
@@ -86,6 +87,12 @@ The first looks for every mode, the second for one. From a checkout,
 `hfmodem station examples/replay.toml` runs the whole station on a recording, with the
 transmitter disabled.
 
+## Test modems against each other
+
+[hfinterop](https://github.com/sstjohn/hfinterop) runs contacts between hfmodem and other
+modems over a simulated HF channel, without a radio. Use it for conformance and
+performance tests.
+
 ## Developer setup
 
 ```sh
@@ -97,12 +104,11 @@ python3 -m pip install -e packages/hfhost -e "packages/hfmodem[dev,radio,operato
 The heaviest decoders have Rust kernels, which released wheels carry for macOS on Apple
 Silicon, Windows on x86-64, and Linux on x86-64 and arm64. A checkout builds them with
 Rust installed and `HFMODEM_NATIVE=1` set; live operation needs them.
-[hfinterop](https://github.com/sstjohn/hfinterop) tests hfmodem against other modems.
 
     packages/hfmodem     modems, the shared core, and the station
     packages/hfhost      host-protocol clients, standard library only
-    packages/creance     the conformance bench
-    packages/hfcaracara  the trained nets of FreeDV voice
+    packages/creance     receive-only monitors and the creance monitor command
+    packages/hfcaracara  the trained nets of RADE V2, NORA V2 and PACE V1
     docs/                operator guides, protocols and implementation notes
     examples/            station files for a radio and for a recording
 

@@ -50,6 +50,7 @@ def reconcile(extracted, candidates, own_call, word_probability=1.0, text=''):
     Even agreement is a candidate until the operator confirms the first copy.
     """
     from hfmodem.macagua.phonetics import locator
+    called = own_call in candidates or not text
     candidates = list(dict.fromkeys(c for c in candidates if c not in own_call))
     review = []
     model_call = str(extracted.get('de', '')).upper().strip()
@@ -89,6 +90,6 @@ def reconcile(extracted, candidates, own_call, word_probability=1.0, text=''):
                 fields['free'] = re.sub(r'\s*\bover\b[.!?\s]*$', '', text, flags=re.I).strip()
             if end == 'clear':
                 end = 'over' if re.search(r'\bover\b', text, re.I) else 'none'
-    return Over(to=own_call if own_call in str(extracted.get('to', '') or '').upper() else '',
+    return Over(to=own_call if called and own_call in str(extracted.get('to', '') or '').upper() else '',
                 de=de, **fields, end=end, review=tuple(review),
                 confidence={key: word_probability for key in ('de', *fields)})

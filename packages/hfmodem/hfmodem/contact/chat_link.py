@@ -7,7 +7,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from .data_writer import WriterUnavailable
-from .wire_profile import VaraWireProfile
+from .chat_channels import MODES
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,12 @@ class Capabilities:
     identify: bool = False
     retune: bool = False
     retire: bool = False
+    connected: bool = False
+    typed: bool = False
+    width_hz: int | None = None
+    confirmed_bytes: int | None = None
+    gateway: bool = False
+    connect_s: int = 90
     unconnected_kinds: tuple[str, ...] = ('cq', 'beacon', 'broadcast')
 
 
@@ -79,20 +85,29 @@ class ChatLink(Protocol):
 
 class VChatLink:
     @property
+    def carrier(self):
+        return MODES[self.profile.protocol]
+
+    @property
     def capabilities(self):
         writer = self.client.data_writer
         blocked = self.fenced or self.retired or self.recovery_required or self.client.closed or not self.valid()
         reason = ('attachment admission is fenced' if blocked
                   else 'owner retirement hook unavailable' if self.owner_retire is None else '')
-        return Capabilities(receive=not self.client.closed and not self.retired,
-                            connected_tx=not blocked, unconnected_tx=not blocked,
+        kinds = self.carrier.kinds
+        return Capabilities(connected=self.client.connected, typed=self.carrier.typed, width_hz=self.client.width,
+                            confirmed_bytes=self.confirmed(), verified_profile=self.profile.name,
+                            gateway=bool(self.carrier.announcements), connect_s=self.carrier.connect_s,
+                            unconnected_kinds=kinds, receive=not self.client.closed and not self.retired,
+                            connected_tx=not blocked, unconnected_tx=bool(kinds) and not blocked,
                             max_bytes=getattr(writer, 'max_bytes', 262144),
                             max_records=getattr(writer, 'max_frames', 64), unavailable_reason=reason,
                             identify=self.session is not None, retune=self.owner_retune is not None,
                             retire=self.owner_retire is not None)
 
     def __init__(self, client, channel, *, profile=None, valid=lambda: True):
-        self.profile = profile or VaraWireProfile()
+        self.confirmed = lambda: None
+        self.profile = profile or client.wire_profile
         if channel.profile_for(self.profile.protocol) != self.profile.name:
             raise ValueError('wire profile does not belong to transmit protocol')
         self.client, self.channel = client, channel
@@ -271,9 +286,13 @@ class VChatLink:
         return ident
 
     def configure(self, scope, *, listening):
-        return self._start(scope, 'configure', self._command('LISTEN CQ' if listening else 'LISTEN OFF'))
+        steps = self._control(self.client.set_listening, on=listening)
+        return self._start(scope, 'configure', steps)
 
     def connect(self, scope, peer):
+        if self.carrier.mount:
+            timeout = self.carrier.connect_s
+            return self._start(scope, 'connect', self.client.connect_steps(peer, timeout=timeout), timeout=timeout)
         return self._start(scope, 'connect', self.client.connect_steps(peer))
 
     def send_unconnected(self, scope, record):
@@ -300,17 +319,15 @@ class VChatLink:
                 broadcast.cancel()
 
     def disconnect_link(self, scope):
-        return self._start(scope, 'disconnect', self._command('DISCONNECT'))
+        return self._start(scope, 'disconnect', self._control(self.client.end_link))
 
     def abort(self, scope):
-        return self._start(scope, 'abort', self._command('ABORT'))
+        return self._start(scope, 'abort', self._control(self.client.end_link, abort=True))
 
-    def _command(self, command):
-        after = self.client.send_command(command)
-        while 'OK' not in self.client.since(after):
-            if any(line.startswith('WRONG') for line in self.client.since(after)):
-                raise ValueError('host rejected ' + command)
-            yield
+    def _control(self, change, **options):
+        after = change(wait=False, **options)
+        if after is not None:
+            yield from self.client.confirm_steps(after)
 
     def identify(self, scope):
         return self._start(scope, 'identify', self._identify(), exclusive=True)
@@ -379,7 +396,7 @@ class VChatLink:
         return self._start(scope, 'retire', self._retire(scope), exclusive=True)
 
     def _stop_listening(self):
-        yield from self._command('LISTEN OFF')
+        yield from self._control(self.client.set_listening, on=False)
         if self.session is not None:
             self.session.auto = False
 

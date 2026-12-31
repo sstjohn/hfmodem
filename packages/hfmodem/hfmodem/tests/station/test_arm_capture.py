@@ -327,7 +327,7 @@ def test_closing_identity_finishes_before_station_devices_close(
     station.ownership_preflight = not launcher
     monkeypatch.setattr(station, 'build_arbiter', lambda: process.Station.build_arbiter(station))
     audio = cwid.audio
-    tone = 1500 if launcher else cwid.TONE_HZ
+    tone = 1500
     def cw(call, **kw):
         station.calls.append(('cw', call))
         return audio(call, **kw)

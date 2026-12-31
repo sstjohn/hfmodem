@@ -134,14 +134,18 @@ const ago = s => s < 90 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
 export function headline(state, mine, lost) {
   if (lost) return ['The station console does not answer', mine ? ['the over ends by itself'] : []];
   const s = state, facts = [];
-  if (s.dial_hz) facts.push(`mark ${kHz(s.dial_hz + s.centre_hz + s.shift / 2)} kHz`, `dial ${kHz(s.dial_hz)} kHz`);
+  if (s.mode === 'cw') {
+    if (s.dial_hz) facts.push(`signal ${kHz(s.mark_hz)} kHz`, `dial ${kHz(s.dial_hz)} kHz`);
+    facts.push(`${s.settings.wpm} WPM at ${s.settings.tone} Hz`, `reading ${s.read_wpm} WPM`,
+      `drive ${s.drive.toFixed(3)}`, `squelch ${Math.round(s.squelch * 100)}%`);
+  } else if (s.dial_hz) facts.push(`mark ${kHz(s.dial_hz + s.centre_hz + s.shift / 2)} kHz`, `dial ${kHz(s.dial_hz)} kHz`);
   else facts.push('dial not read');
   if (s.reverse) facts.push('reading reverse');
   facts.push(s.identified == null ? 'not identified yet' : `identified ${ago(s.identified)}`);
   if (s.contest) facts.push(`${s.contest} serial ${String(s.serial).padStart(3, '0')}`);
   const left = s.over && (s.state === 'turnover' ? `finishing, ${s.over.left} characters left` : `${s.over.seconds} s`);
   return [s.unconfirmed ? 'TRANSMITTER NOT CONFIRMED OFF' : s.state === 'rx' ? 'Receiving'
-    : mine ? 'Sending' : 'Sending, from another page', [left, ...facts, ...s.warnings, s.recording].filter(Boolean)];
+    : s.paused ? 'Listening with over open' : mine ? 'Sending' : 'Sending, from another page', [left, ...facts, ...s.warnings, s.recording].filter(Boolean)];
 }
 
 /** `ask`, but a network that went away without a word is an answer too. */
@@ -167,7 +171,8 @@ export function textBox(longest) {
 }
 
 export function mountLive(root, setup) {
-  const [mode] = setup.modes, paper = new Paper(), nodes = new Map();
+  let [mode] = setup.modes;
+  const paper = new Paper(), nodes = new Map();
   let state = null, log = null, after = 0, clock = null, over = null, shown = false, turning = false;
   let lost = false, starting = false, buttons = mode.buttons, chain = Promise.resolve(), told = null;
 
@@ -184,14 +189,18 @@ export function mountLive(root, setup) {
   const box = textBox(setup.longest);
   // The over that this page held before it was loaded again: what it sent since is taken out of the box.
   let past = null;
+  const draft = () => mode.mode === 'rtty' ? 'live.draft' : `live.draft.${mode.mode}`;
   const keep = () => {
-    try { sessionStorage.setItem('live.draft', JSON.stringify({text: box.value, over: over ?? past})); } catch {}
+    try { sessionStorage.setItem(draft(), JSON.stringify({text: box.value, over: over ?? past})); } catch {}
   };
-  try {
-    const {text, over: kept} = JSON.parse(sessionStorage.getItem('live.draft')) ?? {};
-    box.value = text ?? '';
-    if (kept) { past = Over.from(kept); past.edit(box.value); }
-  } catch {}
+  function restore() {
+    box.value = ''; past = null;
+    try {
+      const {text, over: kept} = JSON.parse(sessionStorage.getItem(draft())) ?? {};
+      box.value = text ?? '';
+      if (kept) { past = Over.from(kept); past.edit(box.value); }
+    } catch {}
+  }
   const put = value => {
     if (value === box.value) return;
     // The text goes away in front of the cursor, which stays where it is in what is left.
@@ -277,16 +286,17 @@ export function mountLive(root, setup) {
       freq_hz: parseFloat(on.value) * 1000, sent: sent.value.trim(), received: received.value.trim(), srx: srx.value.trim()};
   }, () => { edited.clear(); srx.value = ''; }));
   const theirs = field('Their serial', srx);
+  const modeName = el('span');
   const contact = el('div', {className: 'row'}, field('Other station', call), known, save,
     el('details', {}, el('summary', {textContent: 'Time, frequency, reports'}), el('div', {className: 'row'},
-      field('UTC', began), field('kHz', on), el('span', {textContent: `Mode ${mode.name}`}),
+      field('UTC', began), field('kHz', on), modeName,
       field('Sent', sent), field('Received', received), theirs)));
 
   // -- the usual exchanges
   const exchanges = el('div', {className: 'row exchanges'});
   const editor = el('textarea', {rows: 8, spellcheck: false, ariaLabel: 'Buttons, one on a line: name = text'});
   const saveButtons = list => reach('live/buttons', {mode: mode.mode, buttons: list}).then(
-    a => { buttons = a.buttons; paintButtons(); editing.open = false; tell(''); }, e => tell(e.message));
+    a => { mode.buttons = buttons = a.buttons; paintButtons(); editing.open = false; tell(''); }, e => tell(e.message));
   const editing = el('details', {className: 'editing'}, el('summary', {textContent: 'Edit the buttons'}),
     el('small', {textContent: 'One on a line: name = text. {CALL} is the other station, {MYCALL} and {GRID} are ours, {RST} the report, {SERIAL} the contest serial.'}),
     editor, el('div', {className: 'row'},
@@ -311,11 +321,18 @@ export function mountLive(root, setup) {
   const centre = el('input', {type: 'number', step: 10, min: setup.audio_hz[0], max: setup.audio_hz[1]});
   const tune = (hz, snap = false) => act({do: 'tune', hz, snap});
   centre.addEventListener('change', () => { if (centre.value) tune(+centre.value); });
-  const settings = mode.settings.map(({name, label, options}) => {
+  const controls = el('div', {className: 'row'}), summary = el('summary');
+  let settings;
+  function setting({name, label, options, minimum, maximum}) {
+    if (!options) {
+      const select = el('input', {type: 'number', min: minimum, max: maximum});
+      select.addEventListener('change', () => act({do: 'set', name, value: +select.value}));
+      return {name, select, node: field(label, select)};
+    }
     const select = el('select', {}, ...options.map(([value, said]) => el('option', {value, textContent: said})));
     select.addEventListener('change', () => act({do: 'set', name, value: options[select.selectedIndex][0]}));
     return {name, select, options, node: field(label, select)};
-  });
+  }
   const where = el('small');
   const scope = new Waterfall({span: WIDE, height: matchMedia(NARROW).matches ? 48 : 90, onTune: (hz, {step}) => tune(hz, !step)});
   let near = false, marked = '';
@@ -334,9 +351,29 @@ export function mountLive(root, setup) {
   // -- starting
   const dial = text({size: 10, inputMode: 'decimal', placeholder: 'as it is'});
   const contest = text({size: 16, placeholder: 'none'});
+  const choice = el('select', {}, ...setup.modes.map(m => el('option', {value: m.mode, textContent: m.name})));
+  const open = el('button'), frequency = el('span');
+  function selectMode(next) {
+    mode = next; choice.value = mode.mode; buttons = mode.buttons;
+    const cw = mode.mode === 'cw';
+    restore();
+    dial.value = '';
+    frequency.textContent = cw ? 'Signal, kHz ' : 'Dial, kHz ';
+    open.textContent = `Open ${mode.name}`;
+    modeName.textContent = `Mode ${mode.name}`;
+    summary.textContent = cw ? 'Speed, tone, transmit, drive and squelch' : 'Speed, shift, reverse, transmit';
+    settings = mode.settings.map(setting);
+    controls.replaceChildren(...settings.map(s => s.node));
+    if (cw) for (const name of ['drive', 'squelch']) for (const value of [-1, 1])
+      controls.append(button(`${name} ${value > 0 ? '+' : '−'}`, () => act({do: 'set', name, value})));
+    marked = '';
+    paintButtons();
+  }
+  selectMode(mode);
+  choice.addEventListener('change', () => selectMode(setup.modes[choice.selectedIndex]));
   const starter = el('form', {className: 'start'},
-    el('div', {textContent: `${mode.name} is live text on a frequency, for everyone who hears it. Opening it listens; you start and end each over.`}),
-    el('div', {className: 'row'}, field('Dial, kHz', dial), field('Contest id', contest), el('button', {textContent: `Open ${mode.name}`})));
+    el('div', {textContent: 'Opening a frequency starts reception. Start sending when you are ready.'}),
+    el('div', {className: 'row'}, field('Mode', choice), el('label', {}, frequency, dial), field('Contest id', contest), open));
   starter.addEventListener('submit', e => {
     e.preventDefault();
     const at = parseFloat(dial.value);
@@ -351,8 +388,8 @@ export function mountLive(root, setup) {
     exchanges, el('div', {className: 'say'}, box, missing, el('div', {className: 'row'}, start, end, stop,
       el('small', {className: 'hint'}, ending, el('span', {className: 'keys', textContent: 'Ctrl+Enter starts and ends an over; Esc stops. '}),
         el('span', {textContent: `If this page closes, its over stops within ${setup.hold_s} s.`})))),
-    el('div', {className: 'more'}, contact, el('details', {}, el('summary', {textContent: 'Speed, shift, reverse, transmit'}),
-      el('div', {className: 'row'}, ...settings.map(s => s.node),
+    el('div', {className: 'more'}, contact, el('details', {}, summary, controls,
+      el('div', {className: 'row'},
         field('Receive centre, Hz of audio', centre), button('Find signal here', () => tune(+centre.value, true)))), editing));
   root.replaceChildren(said, starter, command.root, session);
   document.addEventListener('keydown', e => {
@@ -398,6 +435,7 @@ export function mountLive(root, setup) {
     starting = false;
     const before = state;
     state = seen.state; clock = seen.clock;
+    if (state.mode && state.mode !== mode.mode) selectMode(setup.modes.find(m => m.mode === state.mode));
     const mine = over ?? past;
     if (mine && state.over?.id === mine.id) {
       delete mine.unsure;
@@ -477,7 +515,8 @@ export function mountLive(root, setup) {
     if (follow) paperNode.scrollTop = paperNode.scrollHeight;
 
     show(centre, Math.round(state.centre_hz));
-    const half = state.shift / 2, marks = [state.centre_hz, state.next_hz, state.shift].join();
+    const cw = state.mode === 'cw';
+    const half = cw ? 0 : state.shift / 2, marks = [state.centre_hz, state.next_hz, state.shift].join();
     if (marks !== marked) {
       marked = marks;
       scope.hz = state.centre_hz;
@@ -485,16 +524,20 @@ export function mountLive(root, setup) {
       const span = near ? [middle - CLOSE, middle + CLOSE] : WIDE;
       if (span.join() !== scope.span.join()) scope.span = span;
       const apart = Math.abs(state.next_hz - state.centre_hz) > 5;
-      scope.tones = [...apart ? [{hz: state.next_hz + half, label: 'm', faint: true}, {hz: state.next_hz - half, label: 's', faint: true}] : [],
+      scope.tones = cw ? [...apart ? [{hz: state.next_hz, label: 't', faint: true}] : [],
+        {hz: state.centre_hz, label: 'R'}] : [...apart ? [{hz: state.next_hz + half, label: 'm', faint: true}, {hz: state.next_hz - half, label: 's', faint: true}] : [],
         {hz: state.centre_hz + half, label: 'M'}, {hz: state.centre_hz - half, label: 'S'}];
     }
-    const next = state.next_hz + state.shift / 2;
-    where.textContent = [`Receive mark ${Math.round(state.centre_hz + state.shift / 2)}, space ${Math.round(state.centre_hz - state.shift / 2)} Hz.`,
+    const next = state.next_hz + half;
+    where.textContent = cw ? `Receive ${state.centre_hz} Hz. Transmit ${next} Hz. Prosigns: ( KN, ! AR, * SK, = BT.`
+      : [`Receive mark ${Math.round(state.centre_hz + state.shift / 2)}, space ${Math.round(state.centre_hz - state.shift / 2)} Hz.`,
       state.follows ? 'Transmit follows receive:' : 'Transmit does not follow receive:',
       `the next over has its mark on ${state.dial_hz ? `${kHz(state.dial_hz + next)} kHz` : `${Math.round(next)} Hz`}.`,
       state.reverse ? 'Reverse changes how we read; we always send mark high.' : ''].join(' ');
-    for (const {name, select, options} of settings) if (document.activeElement !== select)
-      select.selectedIndex = options.findIndex(([value]) => value === state.settings[name]);
+    for (const {name, select, options} of settings) if (document.activeElement !== select) {
+      if (options) select.selectedIndex = options.findIndex(([value]) => value === state.settings[name]);
+      else select.value = state.settings[name];
+    }
     show(call, state.qso?.call ?? '');
     fields();
     theirs.hidden = !state.contest;

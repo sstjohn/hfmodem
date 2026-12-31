@@ -176,6 +176,7 @@ def test_recorded_tail_waits_for_ff_which_confirms_it_and_sends_fq(
     assert peer.supervisor.blocks == []
     control(host, 1 + a._inflight.seq % 2)
     assert host.sent_total == len(original) + 3
+    assert a.payload_ledger.reached == a.payload_ledger.in_order == host.sent_total
     assert a.tx_acked_bytes == len(field) + 3
     assert a.payload_ledger.unconfirmed == b''
     assert a.state == arq.State.CONNECTED
@@ -363,6 +364,7 @@ def test_held_originals_cannot_be_credited_by_later_write_including_escapes():
     with pytest.raises(ValueError):
         ledger.settle(4)
     assert ledger.settle(3) == b'FQ\r'
+    assert ledger.in_order == 0 and ledger.confirmed == 3
     assert ledger.unconfirmed == b'first\x1c\x1esecond\x7d'
     assert ledger.pending == len(ledger.unconfirmed)
     ledger.retire()

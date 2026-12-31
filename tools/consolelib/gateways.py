@@ -64,7 +64,7 @@ TIMEOUT_S = 60
 LARGEST = 32_000_000
 #: The mode names of the winlink.org page, which begin the mode of every row.
 NAMES = {'pactor': 'Pactor', 'vara': 'VARA', 'ardop': 'ARDOP', 'rpr': 'Robust Packet',
-         'mercury': 'Mercury', 'data2g': 'Data2G', 'aether': 'Aether HF', 'ion': 'Ion HF'}
+         'mercury': 'Mercury', 'data2g': 'Data2G', 'aether': 'Aether HF', 'ion': 'Ion HF', 'ohf2800': 'OHF 2800', 'modem73': 'MODEM73', 'sabir': 'Sabir'}
 #: The service codes of the modes Winlink lists under another's name.
 CODES = {'mercury': 'MERCURY', 'data2g': 'DATA2G', 'aether': 'AETHER', 'ion': 'IONHF'}
 LISTED = ('advertised_mode', 'bw_hz', 'hours', 'grid', 'qth')
@@ -85,6 +85,12 @@ def width(mode, advertised):
     gateway is listed as VARA 2750 and a plain one does not answer a 2750 call."""
     if mode == 'rpr':
         return 500
+    if mode == 'sabir':
+        return next((bw for bw in operator.WIDTHS[mode] if advertised.upper() == f'SABIR {bw}'), None)
+    if mode == 'ohf2800':
+        return 500 if advertised.endswith(' 500') else 2800
+    if mode == 'modem73':
+        return 2400 if advertised.upper() in ('MODEM73', 'MODEM73 HF', 'MODEM73 2400') else None
     if mode == 'ion':
         return 2450
     if mode in CODES:
@@ -109,6 +115,12 @@ def channel(mode, call, centre, advertised, *, hours='', grid='', qth='', report
         return None
     if mode != 'pactor' and (bw := width(mode, advertised)) is None:
         return None
+    if mode == 'modem73':
+        from hfmodem.ax25.frame import address, callsign
+        try:
+            call = callsign(address(call))
+        except ValueError:
+            return None
     peer = dict(id=ident(call, band, centre, bw), call=call, band_m=band, centre_hz=centre,
                 dial_hz=centre - DIAL_OFFSET_HZ, advertised_mode=advertised,
                 hours=hours.strip(), grid=grid.strip(), qth=qth.strip())
@@ -117,6 +129,27 @@ def channel(mode, call, centre, advertised, *, hours='', grid='', qth='', report
     if reported:
         peer['reported_utc'] = reported.isoformat(timespec='seconds')
     return peer
+
+
+def direct(call, dial, width=None, band=None, *, mode):
+    if not call:
+        raise ValueError('Give the station callsign with --dial.')
+    if mode == 'modem73':
+        from hfmodem.ax25.frame import address, callsign
+        call = callsign(address(call.upper()))
+        if width not in (None, 2400):
+            raise ValueError('MODEM73 takes 2400 Hz')
+        advertised = 'MODEM73 2400'
+    else:
+        from hfmodem.aplomado.frames import address
+        address(call.upper())
+        if width not in (None, 500, 2800):
+            raise ValueError('OHF 2800 takes 500 or 2800 Hz')
+        advertised = f'OHF 2800 {width or 2800}'
+    peer = channel(mode, call, dial + DIAL_OFFSET_HZ, advertised)
+    if not peer or band and peer['band_m'] != band:
+        raise ValueError('Check the call, band and USB dial in Hz.')
+    return dict(peer, manual=True)
 
 
 def moment(text, form):
@@ -156,7 +189,7 @@ def from_radiopost(text):
     try:
         for station in json.loads(text)['gateways']:
             for row in station['channels']:
-                mode = row['modem']
+                mode = 'vara' if row['modem'] == 'vara-hf' else row['modem']
                 if mode not in rows or row.get('mode', 'USB') != 'USB':
                     continue
                 bw, dial = row.get('bandwidth_hz'), row['dial_hz']
@@ -391,20 +424,24 @@ def mark_boards(peers, boards):
             del peer['bbs']
 
 
-def chat_station(call, hz, when, *, grid='', source):
+def chat_station(call, hz, when, *, grid='', source, carrier=None, beacon=False):
     """The mode and the channel of a chat station, or None away from the chat frequencies.
 
-    The channel is the calling frequency of the band it was heard on.
+    A local CHAT beacon names its own listening dial, including a saved channel.
     """
     from hfmodem.contact import chat_channels, pchat, vchat
-    call = call.upper().removesuffix('-9')
+    call = call.upper() if carrier == 'sabir' else call.upper().removesuffix('-9')
     mode, dial = next(((mode, dial) for mode, dials, within in (
         ('vara', vchat.CALLING_HZ, SLOTS_HZ), ('pactor', pchat.CALLING_HZ, 0), ('js8', chat_channels.JS8_HZ, 0))
         for dial in dials.values() if abs(hz - dial) <= within), (None, None))
+    if beacon and source == OWN and carrier in chat_channels.MODES:
+        dial = hz
     centre = dial and dial + DIAL_OFFSET_HZ
-    if dial is None or band_for(centre) is None or not re.fullmatch(r'(?=.*\d)[A-Z0-9]{3,8}(?:-\d{1,2})?', call):
+    if dial is None or band_for(centre) is None or not re.fullmatch(r'(?=.*\d)[A-Z0-9]{3,9}(?:-\d{1,2})?', call):
         return None
-    band, bw = band_for(centre), {'bw_hz': 500} if mode == 'vara' else {}
+    if carrier in chat_channels.MODES:
+        mode = carrier
+    band, bw = band_for(centre), {'bw_hz': 500} if mode in ('vara', 'sabir') else {}
     return mode, dict(id=f'{ident(call, band, centre, bw.get("bw_hz"))}-chat', call=call, kind='chat', band_m=band,
                       centre_hz=centre, dial_hz=dial, **bw, grid=grid, sources=[source],
                       reported_utc=when.astimezone(timezone.utc).isoformat(timespec='seconds'))
@@ -448,7 +485,8 @@ def from_own_chat(since=None):
                     if not directory and record['kind'] != 'heard':
                         continue
                     one = chat_station(record['peer' if directory else 'call'], record['dial_hz'],
-                                       datetime.fromisoformat(record['utc']), grid=record.get('grid') or '', source=OWN)
+                                       datetime.fromisoformat(record['utc']), grid=record.get('grid') or '',
+                                       carrier=record.get('mode'), source=OWN, beacon=record.get('beacon', False))
                 except (AttributeError, KeyError, TypeError, ValueError):
                     continue
                 if one:
@@ -526,6 +564,9 @@ def reason(error):
 
 def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
     """Bring the named modes' lists up to date and say what moved, one line a mode."""
+    names = [name for name in names if name != 'ohf2800']
+    if not names:
+        return ['OHF 2800 has no public gateway list. Give a call and --dial HZ.']
     station = config.load(operator.station_file()).station if operator.station_file().is_file() else None
     now = datetime.now(timezone.utc)
     if csv_path:
@@ -550,7 +591,7 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
             if names and not csv_path else None)
     boards = (extra(HUBS, 'tprfn-hubs.html', get_hubs, from_hubs, HUBS_CACHE_S)
               if {'vara', 'ardop'} & set(names) and not csv_path else None)
-    heard, own_boards = from_own_chat() if {'vara', 'pactor'} & set(names) and not csv_path else ([], set())
+    heard, own_boards = from_own_chat() if names and not csv_path else ([], set())
     if spots and 'vara' in names and not csv_path:
         heard += extra(SPOTS, 'pskreporter-chat.xml', get_spots, from_spots) or []
     for mode in names:
@@ -607,7 +648,7 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
                     said['gone'].append(peer['call'])
         if boards and mode in ('vara', 'ardop'):
             mark_boards(peers, boards)
-        if mode in ('vara', 'pactor'):
+        if mode in ('vara', 'pactor') or any(its == mode for its, _ in heard):
             peers = merge_chat(peers, [one for its, one in heard if its == mode], own_boards, now)
         describe(mode, peers, station)
         saved.pop('copied_from', None)

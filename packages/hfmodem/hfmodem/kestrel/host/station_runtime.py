@@ -32,6 +32,9 @@ ECHO_GUARD = 4800
 # past it ages VARA frames: the freshness limits were proven with a healthy
 # host's lag inside them.
 LAG_NOTICE = RATE // 10
+# While a link or its setup is up, the delay past LAG_NOTICE goes to the
+# session record as its largest figure, no more often than this.
+LATE_REPORT_S = 1.
 
 
 class CaptureFault(ConnectionAbortedError):
@@ -86,6 +89,7 @@ class StationTransport(VaraIO):
         self._freshness = (0, 0)
         self._seen_flush = 0
         self._lagging = False
+        self._late, self._late_said = 0, float('-inf')
         self.burst_backlog = 0
         self.messages = deque(maxlen=128)
 
@@ -261,6 +265,8 @@ class StationTransport(VaraIO):
             self._sent = False
 
     def tx_metadata(self, **details):
+        if details.get('packet_kind') == 'data' and self.hs is not None and 'payload_bytes' in details:
+            details['payload'] = self.hs.payload_ledger.unconfirmed[:details['payload_bytes']]
         self._metadata = details
 
     def tx(self, samples, *, marks=None):
@@ -398,12 +404,20 @@ class StationTransport(VaraIO):
         lag = self.delivery_lag(end)
         return lag, max(0, lag - LAG_NOTICE)
 
-    def _note_lag(self, lag):
+    def _note_lag(self, lag, hs=None):
         lagging = lag > LAG_NOTICE
         if lagging != self._lagging:
             self._lagging = lagging
             self.log(f"receive backlog {lag / RATE:.3f} s" if lagging
                      else f"receive backlog cleared, {lag / RATE:.3f} s")
+        modem = getattr(getattr(hs, 'io', None), 'modem', None)
+        if lagging and modem is not None and modem.link_engaged():
+            self._late = max(self._late, lag)
+        now = time.monotonic()
+        if self._late and now - self._late_said >= LATE_REPORT_S:
+            self.diagnostic('receive_late', authority=getattr(self._claimant, 'authority', None),
+                            delay_ms=round(self._late / RATE * 1e3))
+            self._late, self._late_said = 0, now
 
     def next_rx_burst(self, timeout, hs=None):
         self.burst_start = None
@@ -482,7 +496,7 @@ class StationTransport(VaraIO):
                 context.feed(samples, at, sink=self.cq_sink)
             if hasattr(hs, 'rx_gap'):
                 lag, backlog = self._backlog(at + len(samples))
-                self._note_lag(lag)
+                self._note_lag(lag, hs)
                 hs.on_rx_stream(samples, sample_start=at, backlog=backlog)
             else:
                 hs.on_rx_stream(samples)

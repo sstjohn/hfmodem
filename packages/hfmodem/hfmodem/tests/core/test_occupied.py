@@ -405,3 +405,32 @@ def test_the_aether_rows_cover_every_frame_kind_of_each_width(width):
         low, high = _mean_density_span(_below_full_scale([
             transmit.audio([transmit.Frame(kind, rng.bytes(kind.payload), 0, on)], 48000) for _ in range(4)]))
         assert lo <= low and high <= hi, (kind.name, low, high)
+
+
+def test_sabir_pinned_forms_hold_control_and_data_skirts():
+    from hfmodem.sabir.arq.profiles import PROFILES
+    from hfmodem.sabir.floor.mfsk import FLOOR_GEARS, FloorModem
+    from hfmodem.sabir.phy import GEARS, Phy
+
+    for profile in PROFILES.values():
+        lo, hi = keyed_hz('sabir', str(profile.bandwidth))
+        for seed in range(8):
+            rng = np.random.default_rng(seed)
+            if profile.floor:
+                modem = FloorModem(FLOOR_GEARS[profile.floor])
+                burst = modem.transmit(rng.bytes(22))
+            else:
+                modem = Phy(GEARS[profile.name])
+                burst = modem.transmit(rng.integers(0, 2, modem.capacity(8)).astype(np.uint8))
+            low, high = _minus_26db_span(Phy.to_audio(burst).real)
+            assert lo <= low < high <= hi, (profile, seed, low, high)
+
+
+@pytest.mark.parametrize('key', ['R2', 'R1', 'R10', 'R0', 'O17', 'O144'])
+def test_modem73_filtered_burst(key):
+    from hfmodem.ax25.frame import ui_frame
+    from hfmodem.modem73.session import Burst
+    raw = ui_frame('W1AW', 'CQ', b'CQ' if key == 'O144' else bytes(range(256)))
+    low, high = _minus_26db_span(Burst(((key, raw),), 73).samples())
+    bottom, top = occupied_hz('modem73', '2400')
+    assert bottom <= low < high <= top

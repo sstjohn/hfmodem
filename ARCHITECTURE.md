@@ -10,19 +10,16 @@ mistake for accidents, so they do not get undone.
     packages/hfmodem     the station and its protocol implementations, in Python
                          with Rust kernels under native/
     packages/hfhost      host-protocol clients — stdlib only, forever
-    packages/creance     the conformance bench
-    packages/hfcaracara  the trained nets of FreeDV voice
+    packages/creance     receive-only monitors and the creance monitor command
+    packages/hfcaracara  the trained nets of RADE V2, NORA V2 and PACE V1
 
-`hfhost` has to run beside a commercial modem on a machine with no numpy, and its
-independence from these implementations is what makes creance's grading mean
-anything: a client written from the same source as the server grades nothing.
-Both halves of that are enforced — `tests/gates/test_import_direction.py` against
-the tree, `test_packaging.py` against the built wheel.
+`hfhost` runs beside a modem using only the standard library.
+The import gate checks the source tree and the packaging gate checks the
+built wheel.
 
-`creance` imports no modem, with one named exception: `creance/monitor/runners/`
-holds decode adapters spawned as subprocesses. They are not on the grading path,
-which goes through `hfhost.Link` over a socket. An unnamed exception would be
-indistinguishable from a rule nobody enforces.
+`creance monitor` feeds one audio stream to separate decoder processes and
+merges their detections. Only the adapters in `creance/monitor/runners/`
+import the modem implementations.
 
 ## Import layers
 
@@ -32,7 +29,7 @@ imports. Within hfmodem, dependencies point down these layers:
 
 1. `core`, `ax25`
 2. Modem families: `bateleur`, `besra`, `brubru`, `caracara`, `goshawk`, `harrier`, `kestrel`, `kite`, `lanner`,
-   `macagua`, `melierax`, `merlin`, `osprey`, `peregrine`, `sabir`, `shrike`. Families do not import each other.
+   `macagua`, `melierax`, `merlin`, `modem73`, `osprey`, `peregrine`, `sabir`, `shrike`. Families do not import each other.
 3. Family `host/` packages and `station_io`/`station_runtime` adapters, `station`,
    `monitor`
 4. `contact`, `radiopost`, `winlink`
@@ -70,7 +67,7 @@ Not shared, each for its own reason:
   protocol implementations. hfhost retains its independent stdlib CRC;
   common known-answer vectors check agreement without a modem dependency.
 - **No unified virtual air.** besra's `StepAir` is a synchronous test substrate;
-  sabir's `LiveAir` is a threaded realtime backend creance drives over TCP. They
+  sabir's `LiveAir` is a threaded realtime backend. They
   share a channel-function signature and a sample-rate contract, nothing else.
 - **Each mode keeps its own sample rate.** ARDOP's 12 kHz is normative to ARDOP;
   the sound card is the only shared boundary. Resampling happens at the edges.

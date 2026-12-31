@@ -95,3 +95,12 @@ test('the state bar says who sends and what is not certain', () => {
   assert.equal(headline({...state, unconfirmed: true}, null, false)[0], 'TRANSMITTER NOT CONFIRMED OFF');
   assert.deepEqual(headline(state, {}, true), ['The station console does not answer', ['the over ends by itself']]);
 });
+
+test('the open CW over distinguishes listening from sending', () => {
+  const state = {mode: 'cw', state: 'tx', dial_hz: 7054300, mark_hz: 7055000, warnings: [],
+    settings: {wpm: 20, tone: 700}, read_wpm: 18, drive: .5, squelch: .8, over: {seconds: 3}};
+  const [sending, facts] = headline(state, true, false);
+  assert.equal(sending, 'Sending');
+  assert.equal(headline({...state, paused: true}, true, false)[0], 'Listening with over open');
+  assert.match(facts.join(' '), /signal 7055(\.000)? kHz dial 7054.300 kHz 20 WPM at 700 Hz reading 18 WPM/);
+});

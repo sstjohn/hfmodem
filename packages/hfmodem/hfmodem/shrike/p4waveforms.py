@@ -246,15 +246,34 @@ def announced_key(machine):
                          p.repeat, p.chirp_slot, p.level)
 
 
+def _chirp_successors(machine):
+    # WS8EOC 12-30 45.059 and 56.309: the next chirp and the T27
+    # step to SL2 have only a word's tail to spare after the answer.
+    packet = machine._data_packet
+    if packet is None or packet.kind != Kind.CHIRP:
+        return ()
+    counter = (packet.status + 1) % 4
+    slot = machine._chirp_slot(machine._own_slot())
+    chirp, more = machine.outbox.ahead(22)
+    status = counter | (0x60 if more or machine.app_done else 0x40)
+    level = machine.step_up(packet)
+    field, more = machine.outbox.ahead(LONG_BYTES[level])
+    return (cache_key(Kind.CHIRP, payload=chirp, status=status, chirp_slot=slot),
+            cache_key(Kind.LONG, payload=field, status=machine.long_status(counter, more), level=level),
+            cache_key(Kind.CHIRP, payload=packet.payload, status=packet.status,
+                      chirp_slot=slot, repeat=True))
+
+
 def unprepared(cache, machine, *, keep=None):
     """Prune what the machine can no longer reach; the reachable keys still
-    to render, cheapest first."""
+    to render, imminent chirp replies first, then cheapest first."""
     keys = reachable_keys(machine)
     for key in list(cache):
         if key[4] and key != keep and key not in keys:
             del cache[key]
-    return sorted((key for key in keys if key not in cache),
-                  key=lambda key: (_ORDER[key[0]], repr(key)))
+    first = [key for key in _chirp_successors(machine) if key in keys and key not in cache]
+    return first + sorted((key for key in keys if key not in cache and key not in first),
+                          key=lambda key: (_ORDER[key[0]], repr(key)))
 
 
 def sealed(cipher, kind, field, status, level):

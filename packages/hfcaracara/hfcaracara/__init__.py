@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The trained nets of caracara, hfmodem's FreeDV voice mode."""
+"""The trained nets of caracara for RADE V2, NORA V2 and PACE V1."""
 from pathlib import Path
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 
 def path() -> Path:

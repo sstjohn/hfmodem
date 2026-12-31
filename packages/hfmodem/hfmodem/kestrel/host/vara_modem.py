@@ -63,6 +63,8 @@ class PayloadBoundary:
 
 
 class _HostIO:
+    listen_only = False
+
     def __init__(self, modem, transport):
         self.modem = modem
         self.transport = transport
@@ -77,7 +79,7 @@ class _HostIO:
         return accept is None or accept(caller, called) is not False
 
     def key(self, on):
-        if on and self.modem._stopping:
+        if on and (self.modem._stopping or self.listen_only):
             self._refused = True
             return
         self.modem._keyed_clean = self.modem.station.clean_verdict if on else None
@@ -119,7 +121,7 @@ class _HostIO:
             self.modem._broadcast_keyed = False
 
     def tx(self, samples, *, marks=None):
-        self._refused = self.modem._stopping
+        self._refused = self.modem._stopping or self.listen_only
         if not self._refused:
             if marks is None:
                 return self.transport.tx(samples)
@@ -349,6 +351,11 @@ class VaraHostModem(ModemCore):
         return self.station.bw
 
     @property
+    def channel_busy(self):
+        """Whether the channel is held busy, through dips shorter than the hold."""
+        return bool(self._channel_busy)
+
+    @property
     def connect_retry_quiet_seconds(self):
         # Explicit host profile: conservative quiet intervals after actual
         # unkey, beyond the observed VARA HF timing. These are not
@@ -415,6 +422,7 @@ class VaraHostModem(ModemCore):
                     accepted=ledger.accepted, confirmed=ledger.confirmed,
                     discarded=ledger.discarded, unconfirmed=original))
         self.station = self._new_station(calling=calling)
+        self.station.read_on(old)
         if not preserve_data:
             confirmed, discarded, _ = self._payload_totals
             self._payload_totals = (confirmed + ledger.confirmed, discarded + ledger.discarded,

@@ -30,11 +30,14 @@ The optional `[protocols.rpr.options]` table accepts:
 | `drive_reference_mv` | `3000` | Full-scale reference for the Tracker, AGWPE and mail hosts' drive settings, 30 to 10000 |
 
 KISS TXDELAY and SlotTime use 10 ms units. Persistence uses the byte as sent.
-FullDuplex and SetHardware are accepted without changing station behavior. Other
-KISS ports are ignored. Frames over 2048 bytes and malformed escape sequences are
-dropped until the next frame delimiter. The outbound queue holds 32 frames; it
-drops the oldest unsent frame when full. A send that cannot finish within two
-seconds drops the client. [T: host transport tests]
+FullDuplex and SetHardware are accepted without changing station behavior.
+The server strips valid checksums from SMACK (`0x80`) and FlexNet (`0x20`)
+data frames. It drops and counts frames with bad checksums. It sends plain
+KISS on port zero and ignores other ports. Payloads over 2048 bytes and
+malformed escape sequences are dropped until the next frame delimiter.
+The outbound queue holds 32 frames and drops the oldest unsent frame when
+full. A send that cannot finish within two seconds drops the client.
+[T: host transport tests]
 
 The inbound queue holds at most 16 outstanding requests. One worker submits them
 in order. Disconnect drops requests still queued, and one waiting 60 seconds

@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 import pytest
 
+from hfmodem.mailroom.chat import ChatRows
 from hfmodem.contact import chat_state as s
 from hfmodem.contact import vchat as v
 from hfmodem.contact.bbs_download import STALL_SECONDS
@@ -489,7 +490,7 @@ def test_vmail_release_size_limit_is_a_pure_typed_refusal():
 def test_all_read_actions_use_real_session_sources_without_mutation(tmp_path):
     from hfmodem.contact.chat_controller import Controller
     from hfmodem.tests.contact.test_chat_fake import READ_ACTIONS
-    mailbox = v.Mailbox(tmp_path)
+    mailbox = ChatRows(tmp_path)
     mailbox.store('in', 'N0XYZ', 'W9SSJ', v.VMail('saved', 'body'), dial_hz=14105000, snr=None)
     owner = {}
 
@@ -536,7 +537,8 @@ def test_real_bbs_reload_applies_or_refuses_on_owner_poll(failure):
         if failure == 'apply':
             raise ValueError('invalid replacement policy')
         return 17
-    desk.session.bbs.core = SimpleNamespace(tick=lambda: None, reload_policy=reload_policy)
+    desk.session.bbs.core = SimpleNamespace(tick=lambda: None, reload_policy=reload_policy,
+                                             config=SimpleNamespace(title="Test"))
     desk.session.bbs.reload = lambda: future
     req, result = execute(port, s.BBSReload())
     assert result.state == 'running' and applied == []

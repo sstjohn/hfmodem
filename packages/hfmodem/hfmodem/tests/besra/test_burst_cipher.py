@@ -287,12 +287,13 @@ def test_the_host_is_not_closed_on_while_its_bytes_wait_for_the_cipher(install):
 
 
 #: What two stations key for this script with no provider.
-BEFORE = 'b3bb7c936c8bfb3092326f146d4523b57ac9f9bfe995e7da9763937e74b36586'
+BEFORE = '40bd177389ee22c62e126821c8480d5ed5b549ef94caaca7bd62bbdd1478b862'
 
 
 def scripted():
     a, b = end(True, outbound=payload(3000, 1)), end(False, outbound=payload(2000, 2))
     now = talk(a, b, lose=lambda count, frame: count % 5 == 3)
+    assert a.got == payload(2000, 2) and b.got == payload(3000, 1)
     a.finished = b.finished = True
     now = now + talk(a, b)
     digest = hashlib.sha256()

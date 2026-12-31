@@ -29,10 +29,16 @@ class PayloadLedger:
         self.accepted = self.confirmed = self.discarded = 0
         self.wire_pending = 0
         self._passed = self._behind = 0
+        self._gap = None
 
     @property
     def pending(self):
         return self.accepted - self.confirmed - self.discarded
+
+    @property
+    def in_order(self):
+        """The acknowledged prefix, stopping at the first unanswered turn."""
+        return self.confirmed if self._gap is None else self._gap
 
     @property
     def reached(self):
@@ -52,7 +58,10 @@ class PayloadLedger:
         delivery remains ambiguous. None of that turn may be sent under the
         next turn's counters, or settled by acknowledgements of later writes.
         """
-        self._behind += sum(len(span.original) for span in self.spans)
+        size = sum(len(span.original) for span in self.spans)
+        if size and self._gap is None:
+            self._gap = self.confirmed
+        self._behind += size
         self.held.extend(self.spans)
         self.spans.clear()
         self.wire_pending = 0
@@ -61,7 +70,9 @@ class PayloadLedger:
         """Credit every held turn."""
         out = b"".join(span.original for span in self.held)
         self.held.clear()
+        self._passed = self._behind = 0
         self.confirmed += len(out)
+        self._gap = None
         return out
 
     def accept(self, original: bytes):

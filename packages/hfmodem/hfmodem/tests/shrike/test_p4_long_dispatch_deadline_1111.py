@@ -153,3 +153,28 @@ def test_long_frontend_requires_completion_reserve(monkeypatch, family, prepared
         monkeypatch.setattr(rx, name, forbidden)
     monkeypatch.setattr(rx, '_bursts', lambda *a, **kw: [])
     assert rx._packet(np.zeros(round(4.4*FS)), 0) is None
+
+
+@pytest.mark.parametrize('overlap', [False, True])
+def test_normal_long_retry_needs_only_the_samples_it_used(monkeypatch, overlap):
+    from hfmodem.shrike import p4longtx
+
+    rx = prepared_receiver(monkeypatch)
+    data = bytes(range(203))
+    audio = np.zeros(ONSET+round(3.300*FS))
+    packet = p4longtx.long_packet(data, 0x41, fs=FS)
+    audio[ONSET:ONSET+len(packet)] = packet
+    with monkeypatch.context() as before_key:
+        before_key.setattr(rx, '_advance_long', lambda job: None)
+        rx.read_window(audio, 0, whole=True, prepared='normal')
+    assert rx._long_jobs and not any(o.frame for o in rx.observations)
+    # VE3KPG 70.379. Capture stops 37 ms after the fitted normal window.
+    rx.note_gap(len(audio)-1 if overlap else len(audio)+round(.037*FS), len(audio)+FS)
+    rx.refine()
+    frames = [o for o in rx.observations if o.frame]
+    if overlap:
+        assert not frames
+    else:
+        recovered, = frames
+        assert recovered.late_decode
+        assert (recovered.frame.status.byte, recovered.frame.data) == (0x41, data)

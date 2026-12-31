@@ -13,7 +13,7 @@ from typing import Callable, Iterable
 import numpy as np
 
 from hfmodem.besra.host.server import MAX_AUX_CALLS
-from hfmodem.contact.chat_channels import MODES as CARRIED
+from hfmodem.contact.chat_channels import MODES
 from hfmodem.contact.chat_geometry import AUDIO_CENTRE_HZ, FORMS, audio_span, modem_caps, placement
 from hfmodem.contact.chat_heard import MonitorHeard, fec_heard
 from hfmodem.contact.chat_state import Observation
@@ -25,23 +25,21 @@ from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.regulatory import Emission
 from hfmodem.core.session_transcript import one_line
 from hfmodem.shrike.pactor1 import CALL_B_CHARS as PACTOR_CALL_CHARS
-from .arbiter import ERRAND, Refused, TxRequest
+from .arbiter import ERRAND, MissedIndex, Refused, TxRequest
 from .tuning import tune
 
-MODES = tuple(CARRIED)
 #: Modes whose host speaks VARA's commands.
-VARA_HOSTS = ('vara', 'mercury', 'data2g', 'aether', 'ion', 'rpr', 'packet')
+VARA_HOSTS = tuple(m for m, c in MODES.items() if c.vara_host)
 #: Modes that carry AX.25, whose calls go out under the primary MYCALL.
-PACKET = ('rpr', 'packet')
+PACKET = tuple(m for m, c in MODES.items() if c.packet)
 #: How long a caller of the plain call has to speak before the station does. A
 #: caller seen to hold the turn with nothing to send is greeted at once; these
 #: cover the one who is not, and the longest frame one can be in the middle of.
-ANSWER_WAIT_S = {'vara': 6., 'pactor': 4., 'ardop': 6., 'mercury': 8., 'data2g': 6., 'aether': 6., 'ion': 10., 'js8': 60.,
-                 'rpr': 4., 'packet': 4., 'sitor': 10.}
+ANSWER_WAIT_S = {m: c.wait_s for m, c in MODES.items()}
 #: How much longer than the others a mode's link may be quiet: a JS8 answer is minutes away.
 PATIENCE = {'js8': 4}
 #: Modes that carry typed characters alone, so no mail.
-TYPED = ('js8', 'sitor')
+TYPED = tuple(m for m, c in MODES.items() if c.typed)
 #: How long a repeated packet beacon is taken for a digipeater's copy of the first.
 BEACON_COPY_S = 60.
 _LINE_MAX = 512
@@ -123,6 +121,9 @@ class Host:
     routed: Callable[[str], None] = lambda service: None
     #: Original bytes accepted less discards (including host queues), and peer-confirmed.
     payload_counts: Callable[[], tuple[int, int]] | None = None
+    #: A separate mail stream for the introduction to a silent caller.
+    mail_banner: Callable[[bytes], None] | None = None
+    collective: Callable | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,9 @@ class Burst:
     rate: int
     #: What it is, for the display of bursts.
     what: str = ''
+    at: int | None = None
+    identifies: bool = False
+    settle_s: float = 0.
 
 
 @dataclass(frozen=True)
@@ -174,6 +178,8 @@ class Service:
     opened: Callable[[bytes], bool | None] = lambda data: False
     #: Read on every poll, per mode: while False, that modem answers no call for this client.
     answers: Callable[[str], bool] = lambda mode: True
+    accepts_call: Callable[[str], bool] = lambda call: True
+    busy: Callable[[], bool] = lambda: False
 
 
 @dataclass
@@ -231,12 +237,17 @@ class Incoming:
         return (self.host.reply or self.host.write)(bytes(data))
 
 
+def mounted_lane(name):
+    carrier = MODES.get(name)
+    return carrier.lane if carrier and carrier.mount else None
+
+
 class Listener:
     def __init__(self, station, hosts: dict[str, Host], *, mycall, warn=print,
                  clock=time.monotonic, authority=None, fence=None, vara_bandwidth=None,
                  log=lambda contact: None, starting=()):
         self.station, self.hosts = station, dict(hosts)
-        if not self.hosts or not self.hosts.keys() <= station.lanes.keys() or not self.hosts.keys() <= set(MODES):
+        if not self.hosts or not self.hosts.keys() <= station.lanes.keys() or not self.hosts.keys() <= MODES.keys():
             raise ValueError('listener needs a live lane behind every host, and one host at least')
         self.warn, self.clock = warn, clock
         for mode in MODES:
@@ -258,18 +269,24 @@ class Listener:
         self.failed = {}
         #: Modes the operator has stopped answering in; they still receive.
         self.off = set()
+        self.suspended = self.away = False
+        self.expected = None
+        self.pending = set()
+        self.mail_lock = None
         self._targets = {}
         self._armed_calls = {}
         #: Whether each modem was last told to answer.
         self._armed = {}
         self._unarmable = {}
         self._refused = {}
+        self._too_wide = set()
         self.channel = self.dial_hz = None
         #: When the dial came to rest there, in Unix time.
         self.dialled_at = 0.0
         self.heard = []
         self.caps = {}
         self._monitor = MonitorHeard()
+        self.broadcast = None
         self._monitor_book = SimpleNamespace(heard=self.heard, client=self,
                                              say=lambda text: None, listing=lambda entry: entry.call)
         #: When each unconnected packet frame was last heard, by call and text.
@@ -284,6 +301,7 @@ class Listener:
         """A host that stopped: its mode leaves the listener, whose others carry on."""
         with self._lock:
             self.hosts.pop(mode, None)
+            self.pending.discard(mode)
             for book in (self._armed_calls, self._armed, self._targets, self.caps):
                 book.pop(mode, None)
             self._ended(mode, 'the modem stopped')
@@ -312,9 +330,12 @@ class Listener:
             with (hold() if hold is not None else self.station.arbiter.try_hold()) as held:
                 if not held:
                     raise Refused('station is busy; retune deferred')
-                tune(self.station, dial, deadline=time.monotonic() + 8,
-                     bandwidth=width, say=self.warn, retuned=self._retuned,
-                     lane=self.station.lanes.get(lane))
+                self.verified, self.passband_hz = False, None
+                readback = tune(self.station, dial, deadline=time.monotonic() + 8,
+                                bandwidth=width, say=self.warn, retuned=self._retuned,
+                                lane=self.station.lanes.get(lane),
+                                report_filter=lambda width: setattr(self, 'passband_hz', width))
+                self.verified = bool(readback and readback['verified'])
         if at_owner or 'vara' not in self.hosts:
             move()
         else:
@@ -338,6 +359,8 @@ class Listener:
             self.channel = channel
             self.caps = {}
             warnings = self._ceilings(channel, tuple(self.hosts))
+            if self.config.answer_bw is not None:
+                self._answer_calls()
             self._warnings(warnings)
             return tuple(warnings)
 
@@ -346,23 +369,30 @@ class Listener:
         ardop = getattr(self.station.cfg, 'protocols', {}).get('ardop')
         limit = getattr(ardop, 'arqbw', '') or '2000MAX'
         caps = modem_caps(channel, vara_bandwidth=self.vara_bandwidth,
+                          answer_bw=self.config.answer_bw, protocols=getattr(self.station.cfg, 'protocols', {}),
                           ardop_bandwidth=int(limit.removesuffix('MAX').removesuffix('FORCED')))
         for mode, cap in caps.items():
             if mode not in modes:
                 continue
-            if mode == 'vara':
+            if MODES[mode].split_width:
                 self.set_vara_width(int((cap or 'BW500')[2:]), warnings.append)
                 self.caps[mode] = f'BW{self.vara_call_width}'
                 continue
-            if mode in TYPED or mode == 'ion':
+            if cap is None and self.config.answer_bw is not None:
+                if mode not in self._too_wide:
+                    self._too_wide.add(mode)
+                    warnings.append(f'{MODES[mode].name} cannot fit on {channel.id}. It will not answer.')
+                self.caps[mode] = None
+                continue
+            self._too_wide.discard(mode)
+            if MODES[mode].fixed_width:
                 self.caps[mode] = cap       # the one width there is; no host ceiling to set
                 continue
             if cap is None:
                 warnings.append(f'{mode}: no host ceiling for {cap!r} on {channel.id}; setting unchanged')
                 self.caps[mode] = None
                 continue
-            command = (cap if mode in VARA_HOSTS else f'ARQBW {cap}' if mode == 'ardop'
-                       else f'MYLEVEL {cap}')
+            command = MODES[mode].cap_command.format(cap)
             self.hosts[mode].command(command)
             self.caps[mode] = cap
         return warnings
@@ -371,12 +401,16 @@ class Listener:
         limit = vara_answer_limit(self.station.cfg, self.dial_hz)
         if retune and limit == self.vara_answer_max:
             return
-        self.vara_call_width = vara_width(self.hosts['vara'].command, call, limit, warn or self.warn)
+        self.vara_call_width = vara_width(self.hosts['vara'].command, call, limit, warn or self.warn,
+                                          cfg=self.station.cfg)
         self._vara_call, self.vara_answer_max = call, limit
 
     def _capture_audio(self):
         for chunk in self._capture.poll():
-            if chunk.at != self._sample_end or chunk.faults:
+            gap = chunk.at != self._sample_end or chunk.faults
+            if (host := self.hosts.get('sitor')) and host.collective:
+                host.collective(chunk.at, chunk.samples, gap)
+            if gap:
                 self._samples = np.zeros(0, np.float32)
             self._samples = np.concatenate((self._samples, chunk.samples))[-int(
                 busy.POUNCE_WINDOW_S * CARD_RATE_HZ):]
@@ -449,13 +483,29 @@ class Listener:
                 if admit is not None:
                     admit()
 
-            request = TxRequest(ERRAND, 0, protocol=form.protocol,
-                audio=np.asarray(payload.samples), rate=payload.rate,
+            ptt = None
+            if form.protocol == 'js8' and payload.at is not None:
+                due = time.time() + (payload.at - self.station.audio.sample_now()) / CARD_RATE_HZ
+
+                def ptt(on):
+                    if on:
+                        self.station.slot_key(payload.at, due)
+
+            request = TxRequest(ERRAND, 0, protocol=form.protocol, connectionless=True,
+                audio=np.asarray(payload.samples), rate=payload.rate, at=payload.at,
+                identifies=payload.identifies, settle_s=payload.settle_s,
+                on_ptt=ptt,
                 emission=Emission(dial, *extent, technique=form.protocol,
                                   power_w=self.station.cfg.declared_power_w),
                 authority=self.authority, control_fence=self.fence, admit=ready,
                 about=dict(packet_kind=payload.what) if payload.what else None)
-            return SendResult(self.station.arbiter.submit(request), tuple(warnings))
+            try:
+                return SendResult(self.station.arbiter.submit(request), tuple(warnings))
+            except MissedIndex as exc:
+                if form.protocol != 'js8':
+                    raise
+                raise MissedIndex(f"JS8 computer too late by {1000 * exc.shortfall / CARD_RATE_HZ:.0f} ms",
+                                  exc.shortfall) from exc
 
     def hear(self, mode, entry):
         if self.channel is None:
@@ -474,13 +524,18 @@ class Listener:
         return entry
 
     def receive(self, mode, kind, payload):
-        self._expire()
-        if mode == 'ardop' and kind == 'fec':
-            return self._fec(bytes(payload))
         if kind == 'data':
             return self._data(mode, bytes(payload))
+        self._expire()
+        if kind == 'fec' and MODES[mode].heard:
+            return self._fec(mode, bytes(payload))
         if kind == 'idle':
             return self._idle(mode)
+        if kind == 'beacon':
+            entry = self.hear(mode, Heard(0, **payload))
+            if entry is not None:
+                entry.observation = replace(entry.observation, actionable=True, validation='frame decoded')
+            return entry
         if kind == 'heard':
             return self.hear(mode, payload if isinstance(payload, Heard) else Heard(0, **payload))
         if kind == 'ui':
@@ -494,11 +549,13 @@ class Listener:
         if kind == 'line':
             return self._line(mode, payload)
 
-    def _fec(self, payload):
-        entry = fec_heard(payload, self.clock())
+    def _fec(self, mode, payload):
+        entry = fec_heard(payload, self.clock(), source=mode)
         if not isinstance(entry, Heard):
+            if entry is not None and self.broadcast:
+                self.broadcast(mode, entry)
             return
-        entry = self.hear('ardop', entry)
+        entry = self.hear(mode, entry)
         if entry is not None:
             entry.observation = replace(entry.observation, actionable=True,
                                         validation='FEC decoded', evidence=payload.hex())
@@ -521,7 +578,8 @@ class Listener:
     def _listening(self, mode, on):
         # A PTC answers in standby whatever LISTEN says, and LISTEN 0 stops the
         # heard text; CONType 0 is the setting that takes no calls.
-        self.hosts[mode].command(f'CONTYPE {3 if on else 0}' if mode == 'pactor' else
+        self.hosts[mode].command(f'CONTYPE {3 if on else 0}' if MODES[mode].levels else
+                                 'LISTEN CQ' if mode == 'ohf2800' and on else
                                  f'LISTEN {"ON" if on else "OFF"}' if mode in VARA_HOSTS else
                                  f'LISTEN {str(on).upper()}')
         self._armed[mode] = on
@@ -530,11 +588,12 @@ class Listener:
     def calls(self):
         """The calls whose service is running, the plain one first."""
         return [call for call, service in self.table.items()
-                if service in self.services or service == 'sense' and self.services]
+                if (service in self.services and self.services[service].accepts_call(call)
+                    or service == 'sense' and self.services)]
 
     def _calls(self, mode):
         """The calls `mode` answers now. A caller to the plain one is the operator's, wherever a chat runs."""
-        if mode in self.off:
+        if mode in self.off or (MODES[mode].mount or self.config.answer_bw is not None) and not self.caps.get(mode):
             return []
         taking = {name for name, service in self.services.items() if service.answers(mode)}
         return [call for call in self.calls
@@ -560,14 +619,14 @@ class Listener:
     def answer(self, on, *modes):
         """Answer callers in `modes`, or in every one, or stop. A contact already up goes on."""
         with self._lock:
-            modes = modes or MODES
+            modes = modes or tuple(MODES)
             self.off = self.off.difference(modes) if on else self.off.union(modes)
             self.refresh()
 
     def answering(self):
         """Each mode's part in the station now, for a display on any thread."""
         contact, state = self.station.arbiter.contact_protocol, {}
-        for mode in MODES:
+        for mode in dict.fromkeys((*MODES, *self.hosts, *self.failed)):
             link = self.incoming.get(mode)
             state[mode] = dict(
                 state='contact' if link is not None or contact == mode else 'failed' if mode in self.failed else
@@ -578,7 +637,7 @@ class Listener:
                 state[mode]['reason'] = str(self.failed[mode])
             if link is not None:
                 state[mode].update(caller=link.caller, called=link.called, service=link.service,
-                                   last=link.tail.decode('utf-8', 'replace'))
+                                   last='' if link.service == 'radiopost' else link.tail.decode('utf-8', 'replace'))
         return state
 
     def _answer_calls(self):
@@ -587,13 +646,19 @@ class Listener:
 
     def _arm(self, mode):
         """Tell `mode`'s modem which calls it answers now. One with a contact is told once that is over."""
+        if self.suspended:
+            return
         answered = self._calls(mode)
         # With nothing answered the modem keeps its identity, for the calls we place.
         calls = answered or ([self.mycall] if self.services else [])
-        if mode == 'pactor':
-            unarmable = [call for call in calls if len(call) > PACTOR_CALL_CHARS]
+        if MODES[mode].levels or mode == 'sabir':
+            limit = PACTOR_CALL_CHARS
+            if mode == 'sabir':
+                from ..sabir.arq.wire import STATION_BYTES
+                limit = STATION_BYTES
+            unarmable = [call for call in calls if len(call) > limit]
             calls = [call for call in calls if call not in unarmable]
-            reason = f'callsigns are at most {PACTOR_CALL_CHARS} characters'
+            reason = f'callsigns are at most {limit} characters'
         elif mode in TYPED:
             calls, unarmable, reason = calls[:1], calls[1:], 'one callsign, without an SSID'
         else:
@@ -614,7 +679,7 @@ class Listener:
             if on:
                 self._listening(mode, True)
             return
-        if mode in VARA_HOSTS:
+        if mode in VARA_HOSTS or MODES[mode].mount:
             self.hosts[mode].command('MYCALL ' + ' '.join(calls))
         else:
             self.hosts[mode].command('MYCALL ' + calls[0])
@@ -622,6 +687,51 @@ class Listener:
         if on:
             self._listening(mode, True)
         self._armed_calls[mode] = tuple(calls)
+
+    def suspend(self, busy):
+        """Give a scheduled scan the dial only after draining calls across LISTEN OFF."""
+        def occupied():
+            return (self.incoming or self.pending or busy() or any(s.busy() for s in self.services.values())
+                    or self.station.arbiter.contact_protocol
+                    or any(host.engaged() or host.receiving() or not host.drained()
+                           or self.station.lanes[mode].active or self.station.lanes[mode].hearing
+                           for mode, host in self.hosts.items()))
+
+        with self._lock:
+            self.poll()
+            if occupied():
+                return False
+            self.suspended = True
+            try:
+                for mode in self.hosts:
+                    if self._armed.get(mode):
+                        self._listening(mode, False)
+                self.poll()
+                if not occupied():
+                    arbiter = self.station.arbiter
+                    lease = arbiter.acquire_scan_hold('ale', eligible=lambda: not any(
+                        self.station.lanes[m].hearing for m in self.hosts))
+                    if lease is not None:
+                        try:
+                            for mode in self.hosts:
+                                arbiter.park(mode)
+                        finally:
+                            arbiter.release_scan_hold(lease)
+                        self.away = True
+                        return True
+            except BaseException:
+                self.resume()
+                raise
+            self.resume()
+            return False
+
+    def resume(self):
+        with self._lock:
+            if self.away:
+                for mode in self.hosts:
+                    self.station.arbiter.unpark(mode)
+            self.suspended = self.away = False
+            self.refresh()
 
     def refresh(self):
         """Apply what the clients answer now; a modem that refuses is asked again on the next poll."""
@@ -671,7 +781,7 @@ class Listener:
         return link
 
     def accepted_width(self, mode, bandwidth):
-        if mode not in ('vara', 'pactor') and (width := getattr(self.station, 'rx_width', None)):
+        if not (MODES[mode].split_width or MODES[mode].levels) and (width := getattr(self.station, 'rx_width', None)):
             width.connected(mode, bandwidth)
 
     def _connected(self, mode, caller, called, bandwidth=None):
@@ -702,13 +812,13 @@ class Listener:
         if len(offered) < 2:
             return self.route(link, offered[0].name if offered else next(iter(self.services)))
         wait = self.config.answer_wait_s
-        link.deadline = self.clock() + (ANSWER_WAIT_S[mode] if wait is None else wait)
+        link.deadline = self.clock() + (ANSWER_WAIT_S.get(mode, 30.) if wait is None else wait)
         self.warn(f'{mode}: {one_line(link.caller)} called {called}; listening for what they want')
         self._expire()
         return link
 
     def _ended(self, mode, line):
-        if mode != 'vara' and (width := getattr(self.station, 'rx_width', None)):
+        if not MODES[mode].split_width and (width := getattr(self.station, 'rx_width', None)):
             width.restore(mode)
         link = self.incoming.pop(mode, None)
         if link is not None:
@@ -740,7 +850,7 @@ class Listener:
         if link.service is not None:
             return self._reconsider(link, data)
         wait = self.config.answer_wait_s
-        link.deadline = max(link.deadline, self.clock() + (ANSWER_WAIT_S[mode] if wait is None else wait))
+        link.deadline = max(link.deadline, self.clock() + (ANSWER_WAIT_S.get(mode, 30.) if wait is None else wait))
         wanted = evidence(bytes(link.data))
         if wanted == 'blank':
             link.data.clear()
@@ -751,7 +861,7 @@ class Listener:
 
     def end(self, mode):
         """Close the link on `mode` once what is queued for it has gone."""
-        self.hosts[mode].command('D' if mode == 'pactor' else 'DISCONNECT')
+        self.hosts[mode].command('D' if MODES[mode].levels else 'DISCONNECT')
 
     def _reconsider(self, link, data):
         """Move a link whose caller asks for another service than the one that has it.
@@ -782,7 +892,7 @@ class Listener:
 
     def _idle(self, mode):
         link = self.incoming.get(mode)
-        if link is not None and link.service is None and not link.data:
+        if link is not None and link.service is None and not link.data and not link.head:
             self._greet(link)
 
     def _greet(self, link):
@@ -792,7 +902,8 @@ class Listener:
         words = b''.join(service.introduce(link) for service in self.services.values() if service.sensed())
         ask = 'BBS. Type H for help.' if name == 'bbs' else 'chat. Type a line.'
         link.greeted = True
-        link.write(words + f'{self.mycall} {ask}\r{self.mycall}>\r'.encode('ascii'))
+        end = '\n' if link.host.mail_banner else '\r'
+        link.write(words + f'{self.mycall} {ask}{end}{self.mycall}>{end}'.encode('ascii'))
         self.route(link, name)
 
     def _expire(self):
@@ -803,7 +914,7 @@ class Listener:
                           f'{idle_s / 60:g} minutes; ending the link')
                 link.active = self.clock()
                 self.end(link.mode)
-            if link.service is not None or self.clock() < link.deadline or link.host.receiving():
+            if link.service is not None or link.head or self.clock() < link.deadline or link.host.receiving():
                 continue
             wanted = evidence(bytes(link.data), late=True)
             if wanted in (None, 'blank'):
@@ -815,18 +926,22 @@ class Listener:
         words = line.split()
         if not words:
             return
+        if words[0] == 'PENDING':
+            self.pending.add(mode)
+        elif words[0] in ('CANCELPENDING', 'DISCONNECTED', 'CONNECTED'):
+            self.pending.discard(mode)
         if words[0] == 'BUFFER' and mode in self.incoming:
             # A long over drains for minutes with nothing else to show for it.
             self.incoming[mode].active = self.clock()
             if len(words) == 2 and words[1].isdigit():
                 self.incoming[mode].queued = int(words[1])
-        ptc_down = mode == 'pactor' and re.match(r'\(\d+\) (?:DISCONNECTED fm|LINK FAILURE with) ', line)
+        ptc_down = MODES[mode].levels and re.match(r'\(\d+\) (?:DISCONNECTED fm|LINK FAILURE with) ', line)
         if words[0] in ('DISCONNECTED', 'CANCELPENDING') or ptc_down:
             self._targets.pop(mode, None)
             self._ended(mode, line)
-        elif mode in (*VARA_HOSTS, *TYPED, 'pactor') and words[0] == 'CONNECTED' and len(words) == 4:
+        elif words[0] == 'CONNECTED' and len(words) == 4:
             return self._connected(mode, words[1], words[2], int(words[3]))
-        elif mode == 'ardop':
+        elif MODES[mode].burst:
             if words[0] == 'BW' and len(words) == 2 and words[1].isdigit():
                 if mode in self.incoming:
                     self.incoming[mode].bandwidth = int(words[1])
@@ -837,7 +952,7 @@ class Listener:
                 target = self._targets.pop(mode, None)
                 if target is not None:
                     return self._connected(mode, words[1], target, int(words[2]))
-        elif mode == 'pactor':
+        elif MODES[mode].levels:
             match = re.fullmatch(r'\(\d+\) CONNECTED to ([A-Z0-9/-]+)(?: via ([A-Z0-9/-]+))?', line, re.I)
             if match:
                 return self._connected(mode, match[1], match[2] or (self._armed_calls.get(mode) or (self.mycall,))[0])

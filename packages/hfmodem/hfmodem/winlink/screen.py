@@ -82,10 +82,10 @@ class MailScreen:
         first, self.sent = self.sent, self.sent + len(data)
         console.defer(self._outgoing, first, data, self.client.traffic)
 
-    def delivered(self, data):
+    def delivered(self, data, incoming=()):
         """The link delivered `data`."""
         first, self.came = self.came, self.came + len(data)
-        console.defer(_incoming, first, data)
+        console.defer(_incoming, first, data, incoming)
 
     # -- the lines ---------------------------------------------------------------
 
@@ -171,8 +171,10 @@ class MailScreen:
             if self._confirmed is not None and last > first and m.confirmed < m.size:
                 if self.keyed <= first:
                     ahead = first - p.confirmed
-                    text = f'Waiting to send {which(ours, m.mid)}: {m.size} bytes, none keyed yet'
-                    return State('queued', text + (f', {ahead} bytes ahead of it' if ahead > 0 else ''), m.mid)
+                    text = amount(0, m.size, 'confirmed', separator='/') + ', none keyed yet'
+                    if ahead > 0:
+                        text += f', {ahead} bytes ahead of it'
+                    return State('queued', f'Sending {which(ours, m.mid)}: {text}', m.mid)
                 ahead = min(self.ahead(), m.size - m.confirmed)
                 note = f'confirmed in order, {ahead} arrived after a gap' if ahead else 'confirmed'
                 return self._moving('Sending', m.mid, which(ours, m.mid), m.confirmed, m.size, note, now)
@@ -222,6 +224,7 @@ class MailScreen:
         session = self.client.session
         closed = {m.mid for m in session.proposals if m.turn == 'FQ' and session.link_confirmed is None}
         queued = os.environ.get('HFMODEM_OUTBOX_MIDS') if self._stream else None
+        originals = {m.mid: m.packed.original_mid for m in session.proposals if m.packed and m.packed.original_mid}
         for m in p.outgoing:
             name, (first, last) = f'"{self.title(m.mid)}" ({one_line(m.mid)})', spans[m.mid]
             if m.state == 'delivered':
@@ -239,7 +242,8 @@ class MailScreen:
                        f'accepted, and none of its {m.size} bytes were keyed' if self.keyed <= first else
                        f'accepted, {m.confirmed} of {m.size} bytes confirmed' if m.confirmed < m.size else
                        f'all {m.size} bytes confirmed, and the link ended before the other station took it')
-                status = 'stays in the outbox' if queued is None or m.mid in queued.split() else 'not delivered'
+                original = originals.get(m.mid, m.mid)
+                status = 'stays in the outbox' if queued is None or original in queued.split() else 'not delivered'
                 lines.append(f'{status} {name}: {why}')
         for m in p.incoming:
             name = f'"{self.title(m.mid)}" ({one_line(m.mid)})'
@@ -344,5 +348,9 @@ def _text(way, first, data):
     return f'  mail stream: {way} {first}+{len(data)} hex={data.hex()}\n'
 
 
-def _incoming(first, data):
-    return _text('in', first, data)
+def _incoming(first, data, incoming=()):
+    parts = _text('in', first, data)
+    for message in reversed(incoming):
+        if message.received:
+            return f'  mail received: {first + len(data)} {message.received} of {message.size} bytes\n' + parts
+    return parts

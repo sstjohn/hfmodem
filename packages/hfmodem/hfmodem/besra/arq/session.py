@@ -390,6 +390,8 @@ class ArqSession:
         self.accepted_total = self.confirmed_total = self.discarded_total = 0
         self.heard = 0          # frames of this session from the peer, whatever they said
         self.broadcast_total = 0
+        self.received_total = 0
+        self.receipt = ''
         self.last_unconfirmed = b""
         self.retired = deque(maxlen=16)
         self._retired_totals = (0, 0, 0)
@@ -1248,6 +1250,19 @@ class ArqSession:
                  _mode_name(ladder[self._rung][0]), self._avg_quality,
                  self._naks_at_rung, held)
 
+    @property
+    def link_confirmed(self):
+        return self.confirmed_total - self._retired_totals[1]
+
+    def peer_receipt(self, frame, now):
+        if (self._sub != _Sub.ISS_DATA or not frame.ok or frame.session_id != self.expected_session
+                or not (_is_dataack(frame.type) or _is_datanak(frame.type))):
+            return ''
+        if not self._in_process and not self.link_confirmed:
+            return ''
+        advances = _is_dataack(frame.type) and self._last_data_type >= 0 and now >= self._ack_guard_until
+        return f' ack={self.link_confirmed + (self._in_process if advances else 0)}'
+
     def _advance_on_ack(self, ft: int) -> None:
         if self._last_data_type < 0:
             return
@@ -1393,8 +1408,10 @@ class ArqSession:
             if self._unrepaired == budget + 1:
                 self._obs.status(f"{head}, BUT THIS STINT HAS DELIVERED, "
                                  f"HOLDING THE LINK")
+        self.receipt = f' ack={self.received_total}'
         self._tx.send(_datanak_for(self._rx_quality if quality is None else quality),
                       b"", self._session)
+        self.receipt = ''
 
     def _dataack(self, quality: int) -> None:
         """Acknowledge — which on this link means one thing and cannot be made to
@@ -1453,6 +1470,7 @@ class ArqSession:
         if self._disconnect_due is not None:
             return
         self._progress()
+        self.received_total += len(payload)
         self._obs.data_received("ARQ", payload)
 
     def burst_confirmed(self, count: int) -> None:
@@ -1524,7 +1542,9 @@ class ArqSession:
             return
         if not ok:
             if ft == self._last_acked_type:
+                self.receipt = f' ack={self.received_total}'
                 self._dataack(self._rx_quality)              # already delivered
+                self.receipt = ''
                 return
             if ft ^ self._last_rx_type == 1:
                 self._next_payload()
@@ -1540,7 +1560,12 @@ class ArqSession:
         self._unrepaired_modes.clear()
         self._last_acked_type = ft
         self._progress()
+        held = self._rx_held if repeat else self._rx_held[self._rx_length:]
+        fresh_size = max(0, len(payload) - len(held)) if _agree(payload, held) else len(payload)
+        self.received_total += fresh_size
+        self.receipt = f' ack={self.received_total}'
         self._dataack(self._rx_quality)
+        self.receipt = ''
         fresh = self._undelivered(ft, payload, repeat)
         if fresh:
             self._stint_delivered = True
@@ -1637,8 +1662,12 @@ class ArqSession:
         """
         self._listening_out = True
         self._connect_deadline = self._now + _CONNECT_TAIL_S
-        self._obs.status(f"CALLING {self._remote} ENDED, LISTENING "
-                         f"{_CONNECT_TAIL_S:.0f} S FOR A LATE ANSWER")
+        if self._sub == _Sub.IRS_CONACK:
+            self._obs.status(f"ANSWER SENT TO {self._remote}, LISTENING "
+                             f"{_CONNECT_TAIL_S:.0f} S FOR CONFIRMATION")
+        else:
+            self._obs.status(f"CALLING {self._remote} ENDED, LISTENING "
+                             f"{_CONNECT_TAIL_S:.0f} S FOR A LATE ANSWER")
 
     def _tick_listen_out(self) -> None:
         if self._now >= self._connect_deadline:
@@ -1740,6 +1769,7 @@ class ArqSession:
         self._in_process = 0
         self._last_data_type = -1
         self._reset_stint()
+        self.received_total = 0
         self._forget_payload()               # a new link is a new stream
         self._concessions = 0
         if notify and self._state in P.CONNECTED_STATES:

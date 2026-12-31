@@ -28,7 +28,9 @@ VMail or email in either direction. Peer frames,
 controls, a greeting and an acknowledged close alone do not qualify. A proposal, FS
 acceptance, prepared body or locally printed upgrade does not establish a
 completed transfer. `import_logbook.py` and `recover_logbook.py` apply this
-rule. Contacts published under the former peer-frame rule are retired and
+rule. The one other admission is a call that the called station refused
+in a reply whose check passed: its `outcome.link` is `refused`, and its page
+says that no mail moved. Contacts published under the former peer-frame rule are retired and
 forward to the logbook.
 
 Curation keeps the original verdicts and provenance. A chat review also
@@ -330,6 +332,44 @@ N5TW 2LR9PUEQDK80, 17,370 bytes (18:12:43Z). On these eight pages the speed is t
 bytes on the link over the time from keying its first byte to the acknowledgement of its
 last. The 17:32Z recording opens with another ARDOP contact, session 0x3D; its 13 frames
 keep no sender.
+
+Eight pages of December 29 follow. N5TW on 20 m (dial 14108.5 kHz) took three messages over
+ARDOP Burst: SZ7EVVEZCMJV, 9,065 bytes on the link at 2000 Hz (14:26:35Z), and at 2400 Hz,
+the first mail at that width, 0H5H06CUW6IV, 9,052 bytes (18:00:10Z), and LMHJEXU2HGYG,
+33,863 bytes (18:05:42Z). It answered FF to the second. After the first and third it had
+acknowledged every byte and offered its own message, with no FF: AXZOP57ZU6TL, 2,068 bytes on
+the link, and ZDN6LECOZW1H, 34,069 bytes, which carries 32,768 bytes of noise identical to
+the original file. Both B2F checksums pass. No destination receipt is counted. The 18:05Z
+recording also holds an ALE sounding by KM4BA2 at 779 s.
+
+KU0HN-10 on 40 m (dial 7101.3 kHz) took A2H5HKF6JXOL, 501 bytes on the link (15:37:46Z), and
+B9MXJG9PN1FI, 1,749 bytes (15:44:27Z), over Mercury at 500 Hz, then YOH6TWJ6LNIQ, 511 bytes
+(15:51:38Z), and B5CCNIEZ1KVT, 2,808 bytes (15:54:56Z), over Data2G at 2300 Hz. Each had FF
+after its body. The 15:44Z contact was stopped here with its FQ unacknowledged, so no close is
+counted; its log has no closing summary, and the message sizes come from the logged proposal.
+
+KO0OOO refused two Data2G calls on 20 m, at 2300 Hz (18:39:18Z, dial 14108.5 kHz) and at
+500 Hz (18:41:43Z, dial 14094.0 kHz), both with reason 2, not listening. They share one page.
+Its recording joins the two captures end to end on one sample clock, receive and transmit lanes
+alike, and leaves out the 135 s between them; the second call begins at sample 493,312. The
+evidence pins both original logs and recording indexes.
+
+Eight pages of December 30 follow, all on 40 m, each with one message sent. KO0OOO
+(dial 7100.0 kHz) took 9FE0NC5UTOS3, 1,707 bytes on the link, over Data2G at 2300 Hz
+(01:35:26Z) and answered FF; the close is unconfirmed and not counted. WS8EOC (dial 7100.0 kHz)
+took LW2OJV64BPXU, 484 bytes on the link, over PACTOR-3 (14:58:52Z) with FF, and BVV8CKVVFWBD,
+483 bytes, over PACTOR-4 (15:01:38Z). The second has no FF: WS8EOC acknowledged every packet and
+took the turn, and the contact was stopped here at 15:05:02Z. The message reached its destination
+mailbox, so its page counts a destination receipt and no close.
+
+VE3KPG (dial 7089.5 kHz) took 5TUDTW8Q0MKK, 211 bytes on the link, over PACTOR-4 (15:11:09Z).
+NS0A took ATK8D32YT0R3, 208 bytes, over ARDOP Burst at 2000 Hz (15:19:47Z), and VAHV82XN7E7R,
+207 bytes, over VARA at 2750 Hz (15:22:43Z). KU0HN-10 took V6SRTRTTC8LO, 209 bytes, over Data2G
+at 500 Hz (15:43:00Z), and 3NDMZR6PTPVY, 211 bytes, over Mercury at 500 Hz (15:47:33Z). Each had
+FF after its body, and all but the VARA contact have a confirmed close.
+
+The eight digits that answer the gateway's login challenge are starred in the evidence of the
+December 29 and 30 contacts, and the frames that held them carry no packet hash.
 
 `ARDOP Burst` is a mode of its own for a contact whose transcript records
 `BURST-STREAM CONNECTED`; an offer that went unanswered leaves the contact

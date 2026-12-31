@@ -158,9 +158,12 @@ class _FakeRig:
     def identify(self):
         self.calls.append("identify"); return self.reported
 
+    def get_freq(self): return getattr(self, 'dial', 0)
+    def get_mode(self): return None
     def set_mode(self, m, passband=None): self.calls.append(("mode", m))
 
     def qsy(self, f):
+        self.dial = f
         self.calls.append(("freq", f))
         return f if self.reports_freq == "echo" else self.reports_freq
 

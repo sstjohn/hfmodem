@@ -4,18 +4,15 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import sys
 import threading
 import tomllib
-import uuid
 
 from hfmodem.core import band, config
 from hfmodem.core.rig import RigError
-from . import claim, hflink, station
+from . import hflink, station
 
 HELP = """Commands:
   /call NUMBER    call a station: 4, 5 or 9 digits, or its letters
@@ -48,7 +45,7 @@ def parser():
     run.add_argument('--no-answer', action='store_true', help='call only; let calls to us go by')
     run.add_argument('--reply-ms', type=float, metavar='MS',
                      help='answer this long after a received signal; default the least the radio and card allow')
-    run.add_argument('--log-dir', type=Path, help='new session directory; default below the configured capture directory')
+    run.add_argument('--log-dir', type=Path, help='new session directory (default under captures)')
     execute = run.add_mutually_exclusive_group(required=True)
     execute.add_argument('--dry-run', action='store_true', help='show the plan; open no audio, CAT, PTT or ports')
     execute.add_argument('--execute', action='store_true', help='run; configured transmit=true is still required')
@@ -99,14 +96,19 @@ def command(line, linked):
 
 
 class Operator(hflink.Station):
+    def completions(self, words):
+        return [] if words else ['/' + word for word in (*COMMANDS, 'help', 'quit')]
+
     def __init__(self, cfg, *, output, args):
         super().__init__(cfg)
         self.output, self.args = output, args
 
     def open_rig(self, **kw):
         super().open_rig(**kw)
+        if self.replay is not None:
+            return
         try:
-            mode = self.rig.cat._field(self.rig.cat.command('m'), 'Mode')
+            mode = self.rig.cat.mode_name()
             if mode not in ('USB', 'PKTUSB'):
                 raise RigError(f'SITOR-A needs USB/PKTUSB; radio reports {mode!r}. Set USB on the rig.')
             if self.args.freq is not None:
@@ -122,7 +124,7 @@ class Operator(hflink.Station):
         self.lanes['sitor'].modem.observer = self
         self.output.line('sitor', self.host.command('STATUS'))
         self.output.line('console', 'Ready. /call NUMBER to call, /help for the rest, /quit to stop.')
-        threading.Thread(target=self.inputs, name='sitor-operator', daemon=True).start()
+        threading.Thread(target=self.read_commands, name='sitor-operator', daemon=True).start()
 
     def event(self, ev):
         for line in self.host.event(ev):
@@ -130,7 +132,7 @@ class Operator(hflink.Station):
 
     def inputs(self):
         while not self._stop.is_set():
-            line = sys.stdin.readline()
+            line = self.read_line()
             if not line:
                 self.output.line('console', 'Input closed; stopping.')
                 self._stop.set()
@@ -141,8 +143,7 @@ class Operator(hflink.Station):
                 if native is not None:
                     self.output.line('sitor', self.host.command(native))
                 elif 'help' in line.lower():
-                    with self.output.lock:
-                        print(HELP, file=self.output.stream, flush=True)
+                    self.help(HELP)
                 elif line.strip(' /\r\n'):
                     self.output.line('console', 'Stopping station.')
                     self._stop.set()
@@ -162,20 +163,4 @@ def run(argv):
     cfg.require_audio('SITOR-A station', input=True, output=True, drive=True)
     if cfg.rig.ptt.backend not in ('cat', 'vox') and not cfg.rig.ptt.port:
         raise ValueError('a SITOR-A station needs the configured [rig.ptt] port')
-    directory = args.log_dir
-    if directory is None:
-        if not cfg.audio.capture_dir:
-            raise ValueError('set [audio] capture_dir or supply --log-dir')
-        directory = Path(cfg.audio.capture_dir) / f'sitor-a-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}'
-    directory = directory.expanduser()
-    with claim.lease('sitor-a', env={config.STATION_ENV: str(args.config)}):
-        directory.mkdir(parents=True, exist_ok=False)
-        (directory / 'plan.json').write_text(json.dumps(description, indent=2) + '\n')
-        with (directory / 'events.jsonl').open('w') as journal:
-            output = hflink.Output(journal, verbose=True)
-            output.line('console', f'Full event log: {directory / "events.jsonl"}')
-            operator = Operator(cfg, output=output, args=args)
-            try:
-                return operator.run(on_ready=operator.ready)
-            finally:
-                output.line('console', 'Station closed.')
+    return hflink.run_station('sitor-a', cfg, args, description, Operator)

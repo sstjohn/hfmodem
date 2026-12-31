@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # Battleship in the chat
 
-Play Battleship with stations running hfmodem or VarAC. Connect, move off the calling
+Play Battleship with another CHAT station. Connect, move off the calling
 frequency, and open **Games** on the Chat page: invite the other station, place your ships
 and click a square to shoot. The arrow keys and Enter work too. In the terminal chat:
 
@@ -34,7 +34,6 @@ When a message doesn't fit the game, the chat shows it and waits for you:
 
 ## Limits
 
-VarAC names each game by a number. hfmodem invites with Battleship's place in VarAC's game
-list, 3, and follows the number other stations use. If yours declines or starts another
-game, the chat offers the next number. The rules for resuming are hfmodem's own reading of
-VarAC's resume message, so with VarAC compare the last shot before you go on.
+CHAT names each game by a number. hfmodem invites to Battleship as game 3 and follows the
+number the other station uses. If it declines or starts another game, the chat offers the
+next number. After a resume, compare the last shot with the other operator before you go on.

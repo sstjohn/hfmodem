@@ -204,13 +204,22 @@ def sample_station_arm(monkeypatch, *, breathe):
         assert lane.poll() is not None
 
     device = SampleCapture(monkeypatch, callback)
+
+    def reader_step():
+        device.ticks += BLOCK
+
     # Establish an ahead baseline before any overwrite; no open or real device.
     callback(0.)
     try:
         if breathe:
             sa.breathe()
         for _ in range(CYCLES):
-            device.run(samples.listening)
+            samples.listening()
+            # Charge eight block times per cycle, with a Python call at each
+            # block so the station's monitoring hook can yield to the callback.
+            for _ in range(8):
+                reader_step()
+            device.deliver()
         device.lost()  # final delivered callback accounts for trailing loss
         return device.overwritten, sa.lost, device.worst
     finally:
@@ -219,9 +228,8 @@ def sample_station_arm(monkeypatch, *, breathe):
 
 def test_the_station_loses_capture_under_the_listening_cycle_and_counts_it(monkeypatch):
     overwritten, counted, worst = sample_station_arm(monkeypatch, breathe=False)
-    # As in test_capture_loss: the size fell with the batched PACTOR scoring;
-    # what is pinned is that an unbreathed station loses and counts all of it.
-    assert overwritten > 0
+    # Only the last two blocks are still within the 3.42 ms ring.
+    assert overwritten == CYCLES * 6 * BLOCK
     assert counted == overwritten
     assert worst > RING_S
 

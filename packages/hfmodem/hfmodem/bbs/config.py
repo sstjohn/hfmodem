@@ -68,7 +68,16 @@ class BBSConfig:
     news: str = ""
     message_areas: dict = field(default_factory=lambda: {"general": "General"})
     message_posts_per_day: int = 20
-    mail_socket: Path | None = None
+    socket: Path | None = None
+    entrance: str = ""
+    ssh_host: str = ""
+    ssh_user: str = ""
+    ssh_limit: int = 4
+    room_to_radio: tuple[str, ...] = ()
+
+    @property
+    def address(self):
+        return self.socket or self.state_root / "board.sock"
 
     def __post_init__(self):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.id):
@@ -76,13 +85,32 @@ class BBSConfig:
         if not isinstance(self.limits, Limits):
             raise ValueError("limits must be Limits")
         ZoneInfo(self.quota_timezone)
+        for key in ('entrance', 'ssh_host', 'ssh_user'):
+            value = getattr(self, key)
+            if not isinstance(value, str) or value and not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}', value):
+                raise ValueError(f'invalid {key}')
+        if self.entrance.lower() in ('ssh', 'local'):
+            raise ValueError('reserved entrance name')
+        if not isinstance(self.room_to_radio, (tuple, list)) or any(
+                not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}', name)
+                for name in self.room_to_radio):
+            raise ValueError('room_to_radio must be a list of entrance names')
+        object.__setattr__(self, 'room_to_radio', tuple(self.room_to_radio))
+        if self.ssh_host and (self.socket or self.ssh_user):
+            raise ValueError('choose ssh_host or a local board')
+        if self.ssh_user and not self.socket:
+            raise ValueError('ssh_user needs a separate socket path')
+        if type(self.ssh_limit) is not int or not 1 <= self.ssh_limit <= 32:
+            raise ValueError('ssh_limit must be 1..32')
         object.__setattr__(self, "message_areas", validate_message_areas(self.message_areas))
         if type(self.message_posts_per_day) is not int or not 0 <= self.message_posts_per_day <= 1000:
             raise ValueError("message_posts_per_day must be an integer in 0..1000")
         object.__setattr__(self, "state_root", Path(self.state_root).expanduser().resolve())
-        for name in ("export_root", "mail_socket"):
+        for name in ("export_root", "socket"):
             if getattr(self, name) is not None:
                 object.__setattr__(self, name, Path(getattr(self, name)).expanduser().resolve())
+        if self.ssh_user and self.address.is_relative_to(self.state_root):
+            raise ValueError('put the SSH socket outside the private board directory')
         aliases = {}
         for source, target in self.aliases.items():
             source, target = normalize_address(source), normalize_address(target)
@@ -145,7 +173,7 @@ def load(path: str | Path) -> BBSConfig:
     limits = Limits(**{key: board.pop(key) for key in tuple(board) if key in Limits.__dataclass_fields__})
     board_id = board.get("id", "bbs")
     board.setdefault("state_root", Path.home() / ".local/share/hfmodem/bbs" / board_id)
-    for key in ("state_root", "export_root", "mail_socket"):
+    for key in ("state_root", "export_root", "socket"):
         if board.get(key) is not None:
             value = Path(board[key]).expanduser()
             board[key] = value if value.is_absolute() else path.parent / value

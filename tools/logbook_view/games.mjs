@@ -66,7 +66,7 @@ export function mountGames(send, linked) {
     invite.hidden = !peer || !!going || !!now?.next;
     invite.textContent = `Invite ${peer} to ${TITLES[shown]}`;
     greeting.hidden = !!going;
-    greeting.textContent = `Play ${TITLES[shown]} with stations running hfmodem or VarAC.`;
+    greeting.textContent = `Play ${TITLES[shown]} with another CHAT station.`;
     parts[shown].reached?.();
   }
 

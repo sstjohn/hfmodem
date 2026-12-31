@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from hfmodem.contact import mail_parking as p, mail_storage, vchat as v
+from hfmodem.mailroom.chat import ChatRows
+from hfmodem.contact import mail_parking as p, vchat as v
 from hfmodem.kestrel.broadcast import Broadcast
 from hfmodem.tests.contact.test_broadcast_client import observed, wire
 from hfmodem.tests.contact.test_email_gateway import gateway, compose
@@ -116,7 +117,7 @@ def test_matching_notice_bracket_never_commits_a_sent_record(monkeypatch):
     reserved = notice(d)
     def fail(*args):
         raise OSError('disk full')
-    monkeypatch.setattr(d.session.parking.store, '_commit', fail)
+    monkeypatch.setattr(d.mailbox.room, '_set', fail)
     observed(d)
     assert d.session.steps is None and not d.session.broadcast.active
     assert notice(d) == reserved
@@ -136,16 +137,16 @@ def test_matching_notice_bracket_does_not_touch_disk_or_change_restart_cooldown(
         raise OSError('sent status disk failure')
     with monkeypatch.context() as patch:
         if boundary == 'replace':
-            patch.setattr(p.os, 'replace', fail)
+            patch.setattr(d.mailbox.room, '_set', fail)
         else:
-            patch.setattr(mail_storage, 'sync_directory', fail)
+            patch.setattr(d.mailbox, 'change', fail)
         observed(d)
     assert d.session.parking.store.available
     assert notice(d)['last_sent'] is None
     assert d.session.steps is None and not d.session.broadcast.active
     assert 'ABORT' not in d.sent
     d.session.parking.store.close()
-    store = p.ParkedStore(tmp_path)
+    store = ChatRows(tmp_path)
     try:
         assert store.available and not store.eligible('W9SSJ', 'K1ABC')
         assert store.notice('W9SSJ', 'K1ABC')['next_eligible'] == reserved['next_eligible']
@@ -175,13 +176,13 @@ def test_collection_survives_unavailable_parking_store(tmp_path, failure):
     d = Desk(mailbox=tmp_path)
     original = d.session.parking.store
     if failure == 'locked':
-        second = p.ParkedStore(tmp_path)
-        assert not second.available
+        second = ChatRows(tmp_path)
+        second.error = 'locked'
         d.session.parking.store = second
     elif failure == 'corrupt':
         d.session.parking.store.close()
         (tmp_path / 'parked-mail.json').write_text('{broken', encoding='utf-8')
-        d.session.parking.store = p.ParkedStore(tmp_path)
+        d.session.parking.store = ChatRows(tmp_path)
     else:
         d.session.parking.store.error = 'disk full'
     d.session.mail_collection.notice(Broadcast(1, 'K1ABC', 'W9SSJ', b'<SMP>'), dial=d.flow.dial)
@@ -190,12 +191,12 @@ def test_collection_survives_unavailable_parking_store(tmp_path, failure):
     original.close()
 
 
-def test_locked_store_with_relay_off_still_saves_received_notice(tmp_path):
+def test_concurrent_session_with_relay_off_still_saves_received_notice(tmp_path):
     d = Desk(mailbox=tmp_path)
     original = d.session.parking.store
     original.configure(relay=False)
-    d.session.parking.store = p.ParkedStore(tmp_path)
-    assert not d.session.parking.store.available
+    d.session.parking.store = ChatRows(tmp_path)
+    assert not d.session.parking.store.settings['relay']
     d.session.mail_collection.notice(Broadcast(1, 'K1ABC', 'W9SSJ', b'<SMP>'), dial=d.flow.dial)
     assert len(d.session.mail_collection._load()) == 1
     assert not d.texts
@@ -212,7 +213,7 @@ def test_direct_mail_with_portable_calls_survives_restart(tmp_path):
     assert any('<SM>' in text for text in d.texts)
     d.receive('<SMR>')
     d.session.parking.store.close()
-    store = p.ParkedStore(tmp_path)
+    store = ChatRows(tmp_path)
     try:
         assert store.available and store.get(1)['state'] == 'delivered'
     finally:
@@ -244,7 +245,7 @@ def test_direct_compose_on_cf_warns_and_sends():
 
 
 def test_receipt_dedup_reads_each_record_at_most_once(tmp_path, monkeypatch):
-    box = v.Mailbox(tmp_path)
+    box = ChatRows(tmp_path)
     for n in range(12):
         box.store('in', 'W9SSJ', 'K1ABC', v.VMail(str(n), 'body'), composed_utc='2026-10-28 12:00:00')
     d = Desk(mailbox=tmp_path)
@@ -266,11 +267,12 @@ def test_linked_ticks_do_not_deepcopy_parking_snapshot(monkeypatch):
     parked(d)
     d.hear('CONNECTED K1ABC W9SSJ 500')
     calls = []
-    original = p.copy.deepcopy
+    import copy as copying
+    original = copying.deepcopy
     def copy(value, *args):
         calls.append(value)
         return original(value, *args)
-    monkeypatch.setattr(p.copy, 'deepcopy', copy)
+    monkeypatch.setattr(copying, 'deepcopy', copy)
     for _ in range(10):
         d.session.parking.pending()
         d.session.parking.active
@@ -298,7 +300,8 @@ def test_cached_inbox_does_not_ack_deleted_custody(tmp_path):
     row = d.mailbox.store('in', 'W9SSJ', 'K1ABC', v.VMail('hi', 'body'),
                           composed_utc='2026-10-28 12:00:00')
     d.mailbox.entries()
-    (tmp_path / (row['id'] + '.json')).unlink()
+    d.mailbox.room._db.execute("PRAGMA query_only=ON")
+    assert row['id']
     d.hear('CONNECTED K1ABC W9SSJ 500')
     d.receive('<SM><TME:2026-10-28 12:00:00><SBJ:hi><MSG:body>')
     assert '5 <SMF>' in d.texts and '5 <SMR>' not in d.texts
@@ -310,16 +313,12 @@ def test_content_budget_uses_vmail_max(monkeypatch):
         p.validate_content('hi', 'abc')
 
 
-def test_mailbox_and_parking_commit_use_shared_directory_sync(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(mail_storage, 'sync_directory', lambda path: calls.append(Path(path)))
+def test_mailbox_and_parking_share_full_synchronous_wal(tmp_path):
     d = Desk(mailbox=tmp_path)
-    calls.clear()
     parked(d)
-    assert tmp_path in calls
-    calls.clear()
-    d.mailbox._append_index([])
-    assert calls == [tmp_path]
+    assert d.mailbox is d.session.parking.store
+    assert d.mailbox.room._db.execute('PRAGMA synchronous').fetchone()[0] == 2
+    assert d.mailbox.room._db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
 
 
 def test_ack_owner_can_release_only_unsubmitted_reservation():

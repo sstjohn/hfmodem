@@ -40,14 +40,28 @@ class Path:
 
 def render(probe: wire.Probe) -> np.ndarray:
     """Real audio at 48 kHz."""
-    return Phy.to_audio(_FLOOR.transmit(probe.pack()))
+    return render_block(probe.pack())
+
+
+def render_block(block: bytes) -> np.ndarray:
+    if len(block) != wire.CONNECTIONLESS_BYTES:
+        raise ValueError('expected one connectionless block')
+    return Phy.to_audio(_FLOOR.transmit(block))
 
 
 def hear(audio: np.ndarray) -> tuple[wire.Probe, Path, int] | None:
     """The probe in 48 kHz audio, the path it came by, and the sample after it."""
+    found = hear_block(audio)
+    if found and isinstance(found[0], wire.Probe):
+        return found
+
+
+def hear_block(audio: np.ndarray) -> tuple[wire.Probe | bytes, Path, int] | None:
     samples = Phy.from_audio(np.asarray(audio, dtype=np.float64))
     block, stats = _FLOOR.receive(samples, wire.CONNECTIONLESS_BYTES)
-    probe = wire.Probe.unpack(block) if block is not None else None
+    if block is None:
+        return None
+    probe = block if block[0] == wire.GATEWAY else wire.Probe.unpack(block)
     if probe is None:
         return None
     start = stats["start"]

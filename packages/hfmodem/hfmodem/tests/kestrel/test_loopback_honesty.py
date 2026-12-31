@@ -5,10 +5,8 @@
 
 `LoopbackModem` exists so the host API can be smoke-tested with no radio, no
 channel and no scientific stack — it is the only kestrel target that installs and
-runs stdlib-only. The hazard is that it is also the only one creance grades, and a
-fabricated wire line is indistinguishable from a real one at the client. No
-interoperation probe can ever catch a modem that invents its own telemetry; the check
-has to happen here, where both implementations are in reach.
+runs stdlib-only. A client cannot distinguish fabricated telemetry from real
+telemetry, so the comparison needs both implementations.
 
 Parsing the ARQ bridge and the VARA host keeps this test stdlib-only. The
 VARA host reports the end of a link through the shared observer adapter.

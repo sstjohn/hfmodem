@@ -88,6 +88,7 @@ class Incoming:
 class Reader:
     def __init__(self, seed):
         self.seed = seed
+        self.delivered = 0
         self.base = 0
         self.window = {}
 
@@ -119,6 +120,7 @@ class Reader:
         while self.base in self.window and not self.window[self.base].need:
             result.extend(self.window.pop(self.base).data)
             self.base += 1
+        self.delivered += len(result)
         return bytes(result)
 
 
@@ -136,6 +138,7 @@ class Outgoing:
 class Writer:
     def __init__(self, seed, size):
         self.seed, self.size = seed, size
+        self.confirmed = 0
         self.next = 0
         self.queue = bytearray()
         self.window = {}
@@ -170,6 +173,7 @@ class Writer:
             return
         for i, block in list(self.window.items()):
             if i < base or not control.needs[i-base]:
+                self.confirmed += block.length
                 del self.window[i]
             else:
                 block.need = control.needs[i-base]

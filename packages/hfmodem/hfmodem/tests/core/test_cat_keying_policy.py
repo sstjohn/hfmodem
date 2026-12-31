@@ -550,6 +550,8 @@ def test_inflight_read_does_not_hold_rig_lock_or_overwrite_exchange_pin(radio, m
         release.wait()
         return 14285000
     monkeypatch.setattr(cat, 'freq', read)
+    writes = []
+    monkeypatch.setattr(cat, 'set_freq', writes.append)
     def ordinary():
         try:
             rig.dial() if operation == 'dial' else rig.tune(7101500)
@@ -575,6 +577,29 @@ def test_inflight_read_does_not_hold_rig_lock_or_overwrite_exchange_pin(radio, m
         release.set()
         worker.join(20)
     assert not errors
+    assert not writes
+
+
+def test_only_a_live_cat_read_can_skip_the_dial_write(radio, monkeypatch):
+    rig, cat, line, clock = radio
+    writes = []
+    monkeypatch.setattr(cat, 'set_freq', writes.append)
+    assert rig.tune(7101500) == 7100000
+    assert not writes
+    cat.no_read = True
+    assert rig.tune(7101500) == 7100000
+    assert writes == [7100000] and rig.dial_provenance == 'pinned'
+
+
+def test_key_during_dial_read_cancels_the_move(radio, monkeypatch):
+    rig, cat, line, clock = radio
+    def read():
+        rig.unkey(key(rig))
+        return 7100000
+    monkeypatch.setattr(cat, 'freq', read)
+    with pytest.raises(module.RigBusy, match='interrupted'):
+        rig.tune(14286500)
+    assert cat.frequency == rig._dial_hz == 7100000
 
 
 def test_missing_tune_read_preserves_last_successful_dial_before_configured_fallback(radio):

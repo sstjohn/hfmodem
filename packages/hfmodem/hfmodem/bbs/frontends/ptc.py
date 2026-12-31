@@ -77,6 +77,7 @@ class PtcEntrance:
         self.failure = None
         self._abort_epoch = None
         self._drain = None
+        self._link_busy = True
         self.driver = owner.submit(self._drive, self._stop)
 
     def _stop(self, deadline):
@@ -85,7 +86,7 @@ class PtcEntrance:
 
     def _drive(self):
         try:
-            self.pump = StreamPump(self.owner.borrow().core, self)
+            self.pump = StreamPump(self.owner.borrow().core, self, link_busy=self.link_busy)
         except BaseException as error:
             self.failure = error
             self.ready.set()
@@ -105,6 +106,9 @@ class PtcEntrance:
         self.pump.down(self.pump.token, str(self.failure or 'operator stop'))
         if self.failure is not None:
             raise self.failure
+
+    def link_busy(self):
+        return self._link_busy or not self.events.empty() or not self.commands.empty()
 
     def _clear(self):
         while True:
@@ -284,6 +288,7 @@ class PtcEntrance:
                                 raise PtcError('early PTC data overflow')
             link = status()
             state = link.state
+            self._link_busy = bool(state != 4 or link.link_events or link.rx_frames or link.unsent or link.unacked)
             sequence += 1
             if state == 0:
                 retire('PTC link no longer connected')

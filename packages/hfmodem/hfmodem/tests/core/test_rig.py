@@ -551,7 +551,12 @@ def test_missing_cat_field_raises():
 
 def test_tune_believes_the_readback(fake):
     r = make(fake)
-    r.tune(7_101_500)
+    fake.log.clear()
+    assert r.tune(7_101_500) == 7_100_000
+    assert fake.log == ["+f"]
+    fake.freq = 14_105_000
+    assert r.tune(7_101_500) == 7_100_000
+    assert fake.log[1:] == ["+f", "+F 7100000", "+f", "+f"]
     assert r.dial() == 7_100_000        # centre - 1500
 
 

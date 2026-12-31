@@ -38,6 +38,7 @@ IMPLEMENTED_TLV = {PAD, GEARSET, IMPL}
 # connectionless beacon/presence/CQ/sounding frame-class (§7.1, types 48-63)
 BEACON_PRESENCE = 48
 PROBE = 49
+GATEWAY = 50
 BEACON_LO, BEACON_HI = 48, 63
 ALL_CALL = 0                                # addressee: presence/CQ to anyone
 DATAGRAM = 11
@@ -163,6 +164,8 @@ class Control:
             return None
         if t == PROBE:
             return Probe.unpack(buf)
+        if t == GATEWAY:
+            return None
         if BEACON_LO <= t <= BEACON_HI:                 # connectionless: no
             return Beacon.unpack(buf)                    # session field at [1]
         if t == DATAGRAM:

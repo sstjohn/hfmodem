@@ -17,7 +17,7 @@ ANSWER = re.compile(r'M|H|S[2-5]')
 
 #: The conventions between two programs, in one place.
 ASSUMED = {
-    'number': ('3', 'the number that invites to Battleship: its place in the other program\'s list'),
+    'number': ('3', 'the CHAT invitation number for Battleship'),
     'ready': ('', 'nothing is sent when a fleet is placed; a shot waits for the fleet'),
     'first': ('inviter', 'the station that invited shoots first; if the other one does, that counts'),
     'count': ('messages', 'a resume counts every shot and answer of both stations, and ends with the latest one'),

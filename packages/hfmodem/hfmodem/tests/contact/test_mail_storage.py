@@ -2,11 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 from types import SimpleNamespace
 from unittest.mock import Mock
-from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
+from hfmodem.mailroom.chat import ChatRows
 from hfmodem.contact import mail_storage
 
 
@@ -35,103 +35,47 @@ def test_directory_sync_failure_closes_the_descriptor(monkeypatch, tmp_path):
     calls.close.assert_called_once_with(42)
 
 
-def test_windows_mailbox_orphan_recovery_syncs_without_changing_record(tmp_path, monkeypatch):
-    from hfmodem.contact import vchat
-    box = vchat.Mailbox(tmp_path)
-    record = box.store('in', 'W9SSJ', 'K1ABC', vchat.VMail('café', '73'))
-    path = tmp_path / (record['id'] + '.json')
-    before = path.read_bytes()
-    (tmp_path / 'index.jsonl').unlink()
-    original_open, fsync = Path.open, vchat.os.fsync
-    sources, synced = [], []
-
-    def opened(source, mode='r', *args, **kwargs):
-        stream = original_open(source, mode, *args, **kwargs)
-        if source == path and 'b' in mode:
-            sources.append(stream)
-        return stream
-
-    def sync(fd):
-        for stream in sources:
-            if not stream.closed and stream.fileno() == fd:
-                assert stream.writable()
-                synced.append(fd)
-        fsync(fd)
-
-    monkeypatch.setattr(Path, 'open', opened)
-    monkeypatch.setattr(vchat, 'os', SimpleNamespace(name='nt', fsync=sync))
-    assert vchat.Mailbox(tmp_path).read(1) == record
-    assert len(synced) == 1 and all(stream.closed for stream in sources)
-    assert path.read_bytes() == before
-
-
-@pytest.mark.parametrize('store', ['mailbox', 'collection'])
-@pytest.mark.parametrize('failure', [None, 'fsync', 'replace'])
-def test_atomic_mail_writes_close_before_replace_and_failure_cleanup(tmp_path, monkeypatch, store, failure):
-    from hfmodem.contact import mail_collection, vchat
-    module = vchat if store == 'mailbox' else mail_collection
-    opened = {}
-    create, replace, unlink = module.tempfile.NamedTemporaryFile, module.os.replace, Path.unlink
-    def temporary(*args, **kwargs):
-        stream = create(*args, **kwargs)
-        opened[Path(stream.name)] = stream
-        return stream
-    def move(source, destination):
-        assert opened[Path(source)].closed
-        if failure == 'replace':
-            raise OSError('replace failed')
-        return replace(source, destination)
-    def remove(path, *args, **kwargs):
-        if path in opened:
-            assert opened[path].closed
-        return unlink(path, *args, **kwargs)
-    monkeypatch.setattr(module.tempfile, 'NamedTemporaryFile', temporary)
-    monkeypatch.setattr(module.os, 'replace', move)
-    monkeypatch.setattr(Path, 'unlink', remove)
-    if failure == 'fsync':
-        fsync = module.os.fsync
-
-        def fail_temporary(fd):
-            if any(not stream.closed and stream.fileno() == fd for stream in opened.values()):
-                raise OSError('fsync failed')
-            return fsync(fd)
-        monkeypatch.setattr(module.os, 'fsync', fail_temporary)
-    with pytest.raises(OSError, match=f'{failure} failed') if failure else nullcontext():
-        if store == 'mailbox':
-            vchat.Mailbox(tmp_path).store('in', 'W9SSJ', 'K1ABC', vchat.VMail('café', '73'))
-        else:
-            mail_collection.MailCollection(SimpleNamespace(mailbox=SimpleNamespace(root=tmp_path)))._save([])
-    assert opened and all(stream.closed and not path.exists() for path, stream in opened.items())
-    assert len(list(tmp_path.glob('*.json'))) == int(failure is None)
+@pytest.mark.parametrize('operation', ['before', 'after'])
+def test_notice_change_is_atomic_and_recoverable(tmp_path, monkeypatch, operation):
+    from hfmodem.tests.contact.storage_fakes import storage_fault
+    box = ChatRows(tmp_path)
+    row = dict(source='K1ABC', destination='W9SSJ', utc='today', dial_hz=14105000)
+    box.notice_arrived(row)
+    with monkeypatch.context() as patch:
+        storage_fault(patch, operation)
+        with pytest.raises(OSError):
+            box.dismiss('W9SSJ', 'K1ABC')
+    assert ChatRows(tmp_path).notices() == ([] if operation == 'after' else [row])
+    assert not list(tmp_path.glob('*.json'))
 
 
 def test_mail_stores_roundtrip_utf8_with_a_non_utf8_locale(tmp_path, monkeypatch):
-    import json
-    from hfmodem.contact import mail_collection, mail_parking, vchat
+    from hfmodem.core.config import HeldMail
+    from hfmodem.contact import mail_collection, vchat
     original_open = Path.open
     def locale_open(path, mode='r', buffering=-1, encoding=None, *args, **kwargs):
         if 'b' not in mode and encoding in (None, 'locale'):
             encoding = 'cp1252'
         return original_open(path, mode, buffering, encoding, *args, **kwargs)
     monkeypatch.setattr(Path, 'open', locale_open)
-    box = vchat.Mailbox(tmp_path)
+    box = ChatRows(tmp_path)
     row = box.store('in', 'W9SSJ', 'K1ABC', vchat.VMail('café', 'café\r\n73'))
-    assert vchat.Mailbox(tmp_path).read(1) == row
-    parking = mail_parking.ParkedStore(tmp_path)
+    assert ChatRows(tmp_path).read(1) == row
+    parking = ChatRows(tmp_path, held=HeldMail(calls='anyone', max_age_days=3650))
     try:
         row, duplicate = parking.accept(owner='W9SSJ', sender='K1ABC', recipient='W9SSJ-1',
             via='K1ABC', subject='café', body='café\r\n73', composed='2026-10-28 12:00:00')
         assert not duplicate
     finally:
         parking.close()
-    restarted = mail_parking.ParkedStore(tmp_path)
+    restarted = ChatRows(tmp_path)
     try:
         assert restarted.available and restarted.get(row['id']) == row
     finally:
         restarted.close()
     collection = mail_collection.MailCollection(SimpleNamespace(mailbox=box))
     notices = [dict(source='K1ABC', destination='W9SSJ', utc='café', dial_hz=14105000)]
-    collection.path.write_text(json.dumps(notices, ensure_ascii=False), encoding='utf-8')
+    box.notice_arrived(notices[0])
     assert collection._load() == notices
-    collection._save(notices)
-    assert collection._load() == notices
+    box.close()
+    assert ChatRows(tmp_path).notices() == notices

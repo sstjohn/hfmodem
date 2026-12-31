@@ -78,6 +78,14 @@ def test_commands_ports_bad_escape_and_oversize_recovery(server):
     assert server._parser.dropped == 2
 
 
+def test_checked_ax25(server):
+    sabm = bytes.fromhex('966282848640e09664b0b2b440613f')
+    server._receive(encode(sabm + b'\xa2\x0a', port=8) + encode(sabm + b'\xda\x19', port=2)
+                    + encode(sabm + b'\xda\x18', port=2))
+    assert server.queued == [sabm, sabm]
+    assert server._parser.dropped == 1
+
+
 def test_outbound_bound_drop_oldest_and_blocked_sender(server):
     for n in range(33):
         server.send_frame(bytes([n]))

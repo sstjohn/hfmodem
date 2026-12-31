@@ -32,6 +32,7 @@ from hfmodem.core.audio import BurstInvalidated, ReplayAudio, StationAudio
 from hfmodem.core.config import Audio, StationConfig, warn_config
 from hfmodem.core.operations import LeaseTimeout
 from hfmodem.core.rates import CARD_RATE_HZ
+from hfmodem.core.recording_policy import capture_root
 from hfmodem.core.rigs import CAT_BACKENDS
 from hfmodem.core.rig import FATAL_SIGNALS, Rig, RigError, arm_deadman, asked_again, fatal_write, seal_recordings
 from hfmodem.core.virtualrig import VirtualRig
@@ -133,6 +134,14 @@ def cat_driver(cfg: StationConfig):
 CHAT_HOSTS = {'pactor': dict(host='ptc', pty='', answers_alone=False)}
 
 
+def lane_type(name):
+    from hfmodem.station.link import LINKS
+    if name in LINKS:
+        return LINKS[name]
+    from .listener import mounted_lane
+    return mounted_lane(name)
+
+
 def chat_protocol(cfg, name):
     from hfmodem.core.config import ProtocolConfig
     return replace(cfg.protocols.get(name, ProtocolConfig()), enabled=True, **CHAT_HOSTS.get(name, dict(host='')))
@@ -219,6 +228,7 @@ class Station:
     #: What the audio and the identification report in their own terms, kept for the recording's
     #: `station.log`. None prints them.
     details = None
+    graceful_close = None
     _dial_asked, _dial_said = -math.inf, False
     DIAL_EVERY_S = 10
 
@@ -280,6 +290,7 @@ class Station:
         self.replay_path: Path | None = None
         self.audio = None
         self.capture = None
+        self.slot_times = []
         self.rig: Rig | None = None
         self.arbiter: TxArbiter | None = None
         from hfmodem.station.diagnostics import Diagnostics
@@ -313,7 +324,6 @@ class Station:
         self._holder = None
         root = Path(os.environ.get("HFMODEM_DATA_DIR", "operator-data")).expanduser().resolve()
         key = hashlib.sha256((self.station_file or "default").encode()).hexdigest()
-        self.recording_root = root / 'station' / key / 'captures'
         self.burst_known = Known.for_station(root)
         self.sessions = Registry(
             records=session_records if session_records is not None else
@@ -322,16 +332,18 @@ class Station:
             available=lambda: self.state in ("owning", "owning-receive")
                               and not self.transitioning and not self._stop.is_set())
 
+    @functools.cached_property
+    def recording_root(self):
+        return capture_root(self.cfg)
+
     def _session_authority(self, id):
         return self.arbiter.authority(id) if self.arbiter is not None else (id, 0)
 
     # -- bring-up ----------------------------------------------------------
 
     def validate_options(self):
-        from hfmodem.station.link import LINKS
-
         for name in self.enabled:
-            LINKS[name].validate_options(self.cfg.protocols[name].options)
+            lane_type(name).validate_options(self.cfg.protocols[name].options)
 
     def open_audio(self):
         self.validate_options()
@@ -373,14 +385,15 @@ class Station:
         self.recording_policy = self.recording_selection or resolve_recording(config=cfg)
         if self.replay is None or cfg.audio.capture_dir:
             from hfmodem.station.capture import StationCapture
-            root = cfg.audio.capture_dir or self.recording_root
-            self.capture = StationCapture(root, cfg.audio.input, audio=self.audio,
+            self.capture = StationCapture(self.recording_root, cfg.audio.input, audio=self.audio,
                                           resolved=self.recording_policy)
             if self.replay is None:
                 self.recording_boundaries = self.capture.boundaries
                 self.recording_positions = self.capture.positions
             self.audio.subscribe(self.capture)
             print(f'station capture: {self.capture.directory.name}', flush=True)
+            if self.recording_policy.policy != 'off':
+                print(f'Recording folder: {self.capture.directory}', flush=True)
         if self.replay is None and self.recording_policy.policy != 'off' and hasattr(self.audio, 'trace'):
             from hfmodem.core.cbtrace import CallbackTrace
             # What made a callback late is named nowhere else: the card's flag says only that it was.
@@ -484,15 +497,21 @@ class Station:
             raise RigError('the radio does not answer CAT while a quiet session holds RTS and DTR low: turn off its '
                            f'CAT RTS setting, or check its cable and power ({exc})') from exc
 
+    def slot_key(self, at, due):
+        """Time a JS8 frame keyed by the modem or by a scheduled announcement."""
+        key = time.time()
+        sound = key + (at - self.audio.sample_now()) / CARD_RATE_HZ
+        self.slot_times.append(f"js8 due={due:.6f} key={key:.6f} sound={sound:.6f} sample={at}")
+
     def build_arbiter(self):
         if self.receive and not quiet.on() or self.rig is None:
             return
         cfg = self.cfg
-        from hfmodem.core import band, cwid
+        from hfmodem.core import band
         ident = Identity(self.cw_identity.cw_call if self.cw_identity is not None
                          else cfg.station.mycall, interval_s=cfg.station.id_interval_s,
                          mode=cfg.station.id_mode,
-                         tone_hz=(cwid.TONE_HZ if self.ownership_preflight else band.DIAL_OFFSET_HZ))
+                         tone_hz=band.DIAL_OFFSET_HZ)
         drive, self._drive_notice = cfg.monitored_drive()
         self.arbiter = (QuietArbiter if quiet.on() else TxArbiter)(self.audio, self.rig, identity=ident,
                                  voice_max_key_s=cfg.rig.voice_max_key_s,
@@ -587,7 +606,6 @@ class Station:
         modem whose receiver is not running gets a station transmitting into a
         channel it cannot hear.
         """
-        from hfmodem.station.link import LINKS
         if {"pactor", "sitor"} & set(self.enabled):
             from hfmodem.shrike.timing import ptt_lead_warning
             if warning := ptt_lead_warning(self.audio.blocksize):
@@ -597,16 +615,14 @@ class Station:
             if warning := p1_settle_warning(self.cfg.rig.ptt.settle_s, self.cfg.settle_setting):
                 print(warning, flush=True)
         for name in self.enabled:
-            if name in LINKS:
-                self._build_lane(name)
+            self._build_lane(name)
         if self.arbiter is not None:
             self.arbiter.active_protocols = lambda: tuple(
                 name for name, lane in self.lanes.items() if getattr(lane, "active", False))
         return self.lanes
 
     def _build_lane(self, name):
-        from hfmodem.station.link import LINKS
-        link = LINKS[name](self)
+        link = lane_type(name)(self)
         self.lanes = {**self.lanes, name: link}
         self.audio.subscribe(link.lane)
         # Session owners begin before external hosts can admit commands.
@@ -616,9 +632,8 @@ class Station:
     def add_lane(self, name):
         """Start a chat's `name` lane on a running station, and its host where it has one."""
         from hfmodem.station import hosts
-        from hfmodem.station.link import LINKS
         protocol = chat_protocol(self.cfg, name)
-        LINKS[name].validate_options(protocol.options)
+        lane_type(name).validate_options(protocol.options)
         self.cfg = replace(self.cfg, protocols={**self.cfg.protocols, name: protocol})
         if self.arbiter is not None:
             self.arbiter.disabled.discard(name)
@@ -657,15 +672,13 @@ class Station:
 
     def _unavailable(self):
         return [{"name": name, "why": "served from cutover " +
-                 {"ardop": "6.4", "vara": "6.5", "sabir": "6.6"}.get(name, "6.7")}
+                 {"ardop": "6.4", "vara": "6.5"}.get(name, "6.7")}
                 for name, protocol in self.cfg.protocols.items()
                 if protocol.enabled and name not in self.enabled]
 
     @property
     def enabled(self) -> list[str]:
-        return [n for n, p in self.cfg.protocols.items()
-                if p.enabled and n in {"bateleur", "ale", "selcall", "dsc", "rpr", "packet", "ardop", "vara", "pactor",
-                                           "mercury", "data2g", "aether", "ion", "js8", "hfdl", "air-selcal", "sitor"}]
+        return [name for name, p in self.cfg.protocols.items() if p.enabled and lane_type(name) is not None]
 
     def describe(self) -> str:
         cfg = self.cfg
@@ -1036,9 +1049,15 @@ class Station:
                 close("callback trace", lambda: trace.save(self.capture.directory / "callback-trace.npz"),
                       thread_report=False)
         if self.capture is not None:
-            if self.details:
-                close("station log", lambda: (self.capture.directory / "station.log").write_text(
-                    "\n".join(self.details) + "\n", encoding="utf-8"))
+            if self.details or self.slot_times:
+                def save_log():
+                    directory = self.capture.directory
+                    directory.mkdir(parents=True, exist_ok=True)
+                    lines = (self.details or []) + self.slot_times
+                    (directory / "station.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+                close("station log", save_log)
+                self.slot_times.clear()
             close("capture", self.capture.close)
             self.capture = None
         self.sessions.persist_stopping()
@@ -1306,7 +1325,7 @@ class Station:
 
     def _report_unsealed(self):
         from hfmodem.station.capture import unsealed
-        for message in unsealed(self.cfg.audio.capture_dir or self.recording_root):
+        for message in unsealed(self.recording_root):
             print(message, file=sys.stderr)
             self.sessions.warning(message)
 
@@ -1381,6 +1400,9 @@ class Station:
             self._ident_sent()
 
     def _closing_id(self):
+        if (self.closing_lane in ('ohf2800', 'modem73') and self.arbiter is not None
+                and self.arbiter.identity is not None and not self.arbiter.identity.unnamed):
+            return
         hold = self.arbiter.closing_hold() if self.arbiter is not None else None
         until = time.monotonic() + identification.IDENT_WAIT_S + self.cfg.rig.max_key_s
         while hold is not None and self.closing_cwid and self.audio.samples < hold.place()[0]:
@@ -1453,7 +1475,10 @@ class Station:
             self.capture.drain()
             held.mark("capture drain")
         with self._polling:
-            for name, lane in self.lanes.items():
+            # A lane with a link or its setup up reads first: its answers are
+            # timed against the audio, and the other lanes' reading can wait.
+            for name, lane in sorted(self.lanes.items(),
+                                     key=lambda item: not getattr(item[1], "active", False)):
                 if self._stop.is_set():
                     break
                 poll = getattr(lane, "poll", None)
@@ -1484,6 +1509,8 @@ class Station:
             return
         self._signal_number, self._second_at = signum, now
         self._signals += 1
+        if self.graceful_close is not None:
+            self.graceful_close.request()
 
     def _handle_signals(self):
         if self._signals == self._signal_seen:
@@ -1502,6 +1529,8 @@ class Station:
                                             getattr(signal, 'SIGUSR1', None))):
             self._stop.set()
             self._own_cancel.set()
+            if self.graceful_close is not None:
+                self.graceful_close.notice()
             if self.stop_unkeys:
                 threading.Thread(target=self.off_air, name="station-off-air", daemon=True).start()
             return

@@ -23,16 +23,19 @@ import json
 from pathlib import Path
 import re
 
+from hfmodem.core import goodbye
+
 from . import logbook, operator
 
 #: Raised whenever `judge` or the patterns it reads with change what they say.
-VERSION = 2
+VERSION = 3
 
 #: Milestones no station reaches without a link, in any mode's spelling.
 LINKED = {'connect', 'connected', 'grant', 'entry read', 'packet acknowledged',
           'greeting', 'login', 'mail', 'qso'}
 STOPPED = re.compile(r'operator interrupted it|operator QRT|run was stopped|^\(SIG[A-Z]+\)$|'
-                     r'^interrupted\.$|^Stopped', re.M)
+                     r'^interrupted\.$|^Stopped|^(?:' + '|'.join(map(re.escape, (
+                         goodbye.CLOSING, goodbye.STOPPING, goodbye.STILL))) + ')', re.M)
 SIGNALLED = (130, 143, -2, -15)
 #: Mail offered in each direction, whatever became of it.
 WE_OFFERED = re.compile(r'\bmail: we (?:sent|queued|said): FC ')
@@ -89,8 +92,14 @@ class Mail:
 
 
 def mail_rows(record):
+    if record.get('mail_system', {}).get('system') == 'rp':
+        return []
     return [row for row in (record.get('delivery'), *(record.get('outbox') or ()),
                             *(record.get('named_mail') or ())) if row]
+
+
+def original_mids(text):
+    return dict(re.findall(r'\bmail: ([A-F0-9]{12}) for remaining recipients of ([\w.-]+)', text))
 
 
 def mail_moved(record, text, facts, sending):
@@ -136,12 +145,16 @@ def mail_moved(record, text, facts, sending):
         doubtful += carried + proposed or [UNNAMED]
     for mid, reply in re.findall(r'\bmail: not transmitted (\w+) — proposal (duplicate|rejected|format error)', text):
         (held if reply == 'duplicate' else refused).append(mid)
-    held = tuple(dict.fromkeys(held))
-    taken = tuple(dict.fromkeys([*moved['sent'], *held]))
-    return Mail(taken=taken, held=held, offered=tuple(dict.fromkeys(proposed + doubtful)),
-                arrived=tuple(moved['received']), owed=tuple(owed),
-                refused=tuple(dict.fromkeys(refused)),
-                doubtful=tuple(mid for mid in dict.fromkeys(doubtful) if mid not in taken and mid not in refused),
+    originals = original_mids(text)
+
+    def queued(mids):
+        return tuple(dict.fromkeys(originals.get(mid, mid) for mid in mids))
+
+    taken = queued([*moved['sent'], *held])
+    refused = queued(refused)
+    return Mail(taken=taken, held=queued(held), offered=queued(proposed + doubtful),
+                arrived=tuple(moved['received']), owed=tuple(owed), refused=refused,
+                doubtful=tuple(mid for mid in queued(doubtful) if mid not in taken and mid not in refused),
                 clear=clear and not owed)
 
 

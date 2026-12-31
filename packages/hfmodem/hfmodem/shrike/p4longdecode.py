@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Exact MAP LONG search over a frozen domain of serialized LLRs."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 import logging
@@ -324,12 +326,28 @@ def _python_step_seconds(g, tier, count=1):
     return calls * (.002 + g.systematic * (2 + count) * .000001)
 
 
+_cpu_end = ContextVar('p4_long_cpu_end', default=None)
+
+
+@contextmanager
+def cpu_slice(seconds):
+    # The sample clock may stand still through a synchronous read. All
+    # searches started by that read share one CPU allowance.
+    end = time.thread_time()+seconds
+    token = _cpu_end.set(end)
+    try:
+        yield end
+    finally:
+        _cpu_end.reset(token)
+
+
 def _python_advance(job, deadline):
     """Whole-grant backend seam: owned stacked LLRs/priors, geometries, tier.
 
     A native replacement owns this loop and checks identities at each boundary;
     it must not call Python once per member or constituent.
     """
+    cpu_end = _cpu_end.get()
     while job.tier <= job.last_tier:
         if deadline is not None and time.monotonic() >= deadline:
             return
@@ -359,6 +377,10 @@ def _python_advance(job, deadline):
                            if job.members[j].geometry == member.geometry][:24]
             if deadline is not None:
                 remaining = deadline - time.monotonic()
+                if cpu_end is not None:
+                    remaining = min(remaining, cpu_end - time.thread_time())
+                if remaining <= 0:
+                    return
                 while len(indices) > 1 and _python_step_seconds(member.geometry, tier, len(indices)) > remaining:
                     indices.pop()
                 step_tier = 0 if i in job.pending else tier

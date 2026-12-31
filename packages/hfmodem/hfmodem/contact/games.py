@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The messages two chat programs exchange to play a game, read as they came.
+"""The messages two CHAT stations exchange to play a game, read as they came.
 
 Nothing here answers one, and a value is kept as raw text.
 """
@@ -10,7 +10,7 @@ import re
 MEANS = {'P': 'invitation', 'PR': 'acceptance', 'PJ': 'refusal', 'PM': 'move',
          'PA': 'end', 'PE': 'rematch', 'PU': 'resume'}
 TAG = re.compile(r'<(?:(P):([^<>]*)|(P[RJMAEU])(?::([^<>]*))?)>')
-#: The other program's games that are not played here.
+#: CHAT game numbers recognized for display.
 LISTED = {'1': 'Tic-Tac-Toe', '2': 'Connect Four'}
 #: The answers to a shot. Nothing else a move is likely to say looks like one.
 SHOT_ANSWER = re.compile(r'[MH]|S[1-5]')

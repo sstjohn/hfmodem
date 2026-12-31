@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 import tomllib
 
+from hfmodem.core.occupied import SABIR_FORMS
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -20,10 +22,19 @@ def mode_root(name):
     return data_root() / 'working' / name
 
 
-MODES = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g', 'aether', 'ion')
+MODES = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g', 'aether', 'ion', 'ohf2800', 'modem73', 'sabir')
 WIDTHS = {'vara': (500, 2300, 2750), 'ardop': (200, 500, 1000, 2000, 2400), 'rpr': (500,),
           'mercury': (500, 2300, 2750), 'data2g': (500, 1200, 2300), 'aether': (500, 2300),
-          'ion': (2450,)}
+          'ion': (2450,), 'ohf2800': (500, 2800), 'modem73': (2400,), 'sabir': tuple(SABIR_FORMS)}
+_WAVEFORM_ALIASES = {'freedv': 'radev2', 'nora': 'norav2', 'hear-freedv': 'hear-radev2'}
+
+
+def waveform_name(name):
+    return _WAVEFORM_ALIASES.get(name, name)
+
+
+def report_mode(mode):
+    return waveform_name(mode.lower()).upper()
 
 
 class BandList(argparse.Action):

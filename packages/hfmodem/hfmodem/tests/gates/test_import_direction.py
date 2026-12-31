@@ -17,10 +17,10 @@ PACKAGES = REPO / "packages"
 LAYERS = {
     0: {"core", "ax25", "evidence_locations"},
     1: {"brubru", "caracara", "shrike", "kestrel", "besra", "sabir", "lanner", "bateleur",
-        "macagua", "melierax", "merlin", "osprey", "goshawk", "kite", "kahu", "harrier", "peregrine"},
+        "macagua", "melierax", "merlin", "osprey", "goshawk", "kite", "kahu", "aplomado", "modem73", "harrier", "peregrine"},
     2: {"station", "monitor"},
-    3: {"contact", "winlink", "radiopost"},
-    4: {"bbs", "postoffice", "operator", "ui", "cli", "__main__"},
+    3: {"contact", "mailroom", "winlink", "radiopost", "lxmf"},
+    4: {"bbs", "rpoffice", "operator", "ui", "cli", "__main__"},
 }
 
 CREANCE_MODEM_CARVE_OUT = "creance/monitor/runners"
@@ -42,6 +42,7 @@ hfmodem.brubru.host.mail -> hfmodem.winlink
 hfmodem.contact.pchat -> hfmodem.bbs.frontends.ptc
 hfmodem.contact.vchat -> hfmodem.bbs.frontends.vchat
 hfmodem.core.config -> hfmodem.contact.chat_channels
+hfmodem.core.config -> hfmodem.mailroom.address
 hfmodem.core.config -> hfmodem.winlink.session
 hfmodem.goshawk.staged_pipe -> hfmodem.goshawk.station_runtime
 hfmodem.kestrel.arq.modem -> hfmodem.kestrel.host.modem_core
@@ -51,6 +52,11 @@ hfmodem.macagua.chain -> hfmodem.contact.audio
 hfmodem.macagua.phonetics -> hfmodem.contact.calls
 hfmodem.macagua.script -> hfmodem.contact.facts
 hfmodem.macagua.speech -> hfmodem.contact.language
+hfmodem.mailroom.cross -> hfmodem.rpoffice.third_party
+hfmodem.mailroom.doors -> hfmodem.rpoffice.carriage
+hfmodem.mailroom.doors -> hfmodem.rpoffice.common
+hfmodem.mailroom.internet -> hfmodem.rpoffice.common
+hfmodem.mailroom.internet -> hfmodem.rpoffice.inbound
 hfmodem.merlin.modem -> hfmodem.contact.audio
 hfmodem.merlin.modem -> hfmodem.contact.calls
 hfmodem.merlin.modem -> hfmodem.contact.frame
@@ -74,6 +80,7 @@ hfmodem.station.chat -> hfmodem.contact.chat_session
 hfmodem.station.chat -> hfmodem.contact.chat_state
 hfmodem.station.chat -> hfmodem.contact.slots
 hfmodem.station.chat -> hfmodem.contact.vchat
+hfmodem.station.chat -> hfmodem.mailroom.chat
 hfmodem.station.listener -> hfmodem.contact.chat_channels
 hfmodem.station.listener -> hfmodem.contact.chat_geometry
 hfmodem.station.listener -> hfmodem.contact.chat_heard
@@ -84,12 +91,14 @@ hfmodem.station.listener_chat -> hfmodem.contact.chat_channels
 hfmodem.station.listener_chat -> hfmodem.contact.chat_geometry
 hfmodem.station.listener_chat -> hfmodem.contact.chat_roam
 hfmodem.station.listener_chat -> hfmodem.contact.chat_session
+hfmodem.station.listener_chat -> hfmodem.contact.mail_carriers
 hfmodem.station.listener_chat -> hfmodem.contact.pchat
 hfmodem.station.listener_chat -> hfmodem.contact.slots
 hfmodem.station.listener_chat -> hfmodem.contact.vchat
-hfmodem.station.listener_chat -> hfmodem.contact.wire_profile
 hfmodem.station.listener_mail -> hfmodem.winlink
+hfmodem.station.listener_mail -> hfmodem.winlink.receive
 hfmodem.station.listener_radiopost -> hfmodem.radiopost.identity
+hfmodem.station.listener_radiopost -> hfmodem.mailroom.doors
 hfmodem.station.listener_radiopost -> hfmodem.radiopost.session
 hfmodem.station.listener_radiopost -> hfmodem.radiopost.wire
 hfmodem.station.overheard -> hfmodem.contact.vchat
@@ -236,7 +245,7 @@ def test_new_import_violation_is_rejected(module, source, target, tmp_path, monk
     ("hfmodem.contact.runtime", "hfmodem.station.client"),
     ("hfmodem.bbs.service", "hfmodem.contact.runtime"),
     ("creance.monitor.runners.example", "hfmodem.shrike.phy"),
-    ("creance.conformance", "hfhost.link"),
+    ("creance.monitor.driver", "hfhost.audio"),
     ("hfmodem.core.config", "hfhost.config"),
     ("hfhost.link", "socket"),
 ])
@@ -293,8 +302,10 @@ def test_hfhost_imports_nothing_but_the_standard_library():
 
 
 def _operator_resource(rel, value):
+    # The mail import looks in the operator's data folder, which has a `working` of its own.
     return (rel == 'hfmodem/operator/bootstrap.py'
-            and value in ('tools', 'tools/console.py', 'tools/desk/face.py'))
+            and value in ('tools', 'tools/console.py', 'tools/desk/face.py')
+            or (rel, value) == ('hfmodem/mailroom/migrate.py', 'working'))
 
 
 @pytest.mark.parametrize('value, accepted', [

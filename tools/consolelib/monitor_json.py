@@ -15,8 +15,8 @@ from hfmodem.monitor import transmissions as T
 from . import arm, monitor_modes
 
 #: The modes whose receivers know where one transmission ends and the next begins.
-MODES = ('ardop', 'pactor', 'pactor4', 'vara', 'packet', 'rpr', 'data2g', 'mercury', 'aether', 'ion',
-         'ft8', 'wspr', 'ohfd', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', 'selcal')
+MODES = ('ardop', 'pactor', 'pactor4', 'vara', 'packet', 'rpr', 'data2g', 'mercury', 'aether', 'ion', 'ohf2800', 'modem73',
+         'ft8', 'wspr', 'ohfd', 'ale', 'selcall', 'dsc', 'flsu', 'hfdl', 'air-selcal', 'selcal')
 #: Read a recording to its end, whatever time it takes.
 _WHOLE = {'shrike': '--recording', 'p4': '--recording', 'kestrel': '--deep'}
 _LIVE_OR_LINES = ('freq', 'span', 'dial', 'minutes', 'exhaustive', 'device', 'peer', 'band', 'pskreporter')

@@ -1414,6 +1414,8 @@ class PactorArq:
         self._handbacks = 0                        # unread bursts on one peer counter
         self._handback_changeover: Optional[_Packet] = None
         self._handback_quiet = 0
+        #: Our PACTOR-3 packets on this link: transmissions, and packets acknowledged.
+        self.p3_keyed = self.p3_taken = 0
         self._dark_windows = 0
         self._p3_crc_wait_ticks = 0
         self._refused_cycles = 0                   # ...and cycles WE could not key
@@ -6525,6 +6527,7 @@ class PactorArq:
                 packet.stall_repeats = 0
             packet.sent_at_level += 1
             if getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3:
+                self.p3_keyed += 1
                 packet.p3_request = self.p3_tx_request(packet.status)
                 packet.p3_ack = self._p3_ack_next
                 if not packet.status & spec.STATUS_QRT:
@@ -6747,6 +6750,7 @@ class PactorArq:
             self._start_next_packet()
 
     def _settle(self, packet: _Packet) -> None:
+        self._note_p3_taken()
         self.tx_acked_bytes += len(packet.payload)
         self._buffer_raw = max(0, self._buffer_raw - len(packet.payload))
         self.io.wire_confirmed(len(packet.payload))
@@ -6754,6 +6758,9 @@ class PactorArq:
         self.io.buffer(self._buffer_raw)
         self.acked += 1
         self.io.acknowledged(self.acked)
+
+    def _note_p3_taken(self) -> None:
+        self.p3_taken += getattr(self.io, "protocol", None) == spec.Protocol.PACTOR3
 
     def note_entry_candidate(self) -> None:
         """A first P3 answer head after our entry, not yet corroborated."""
@@ -7918,6 +7925,7 @@ class PactorArq:
         self._settle_p3_unsettled()
         if self._inflight is None:
             return
+        self._note_p3_taken()
         self.tx_acked_bytes += len(self._inflight.payload)
         self._buffer_raw = max(0, self._buffer_raw - len(self._inflight.payload))
         self.io.wire_confirmed(len(self._inflight.payload))

@@ -210,3 +210,21 @@ def test_a_high_speed_capable_callers_link_setup_is_accepted(bw):
     assert caller_from_link_setup(high_speed) == "N0CALL"
     assert link_setup_marks(high_speed) == (True, 6)
     assert link_setup_marks(limited) == (False, 4)
+
+
+@pytest.mark.parametrize("grade", [0x00, 0x40, 0x80])
+@pytest.mark.parametrize("ask", [1, 4])
+def test_a_level_one_setup_is_accepted_at_every_grade(grade, ask):
+    """A caller that heard our answer weakly grades the compact setup's close
+    down, as it does the longer ones."""
+    setup = link_setup_frame("N0CALL", bw="500", level=1, ask=ask, grade=grade,
+                             high_speed=True)
+    assert len(setup) == 12 and setup[-3] == grade | 0x0b
+    assert is_link_setup(setup)
+    assert caller_from_link_setup(setup) == "N0CALL"
+
+
+def test_twelve_bytes_that_pack_no_callsign_are_not_a_level_one_setup():
+    body = bytearray(link_setup_frame("N0CALL", bw="500", level=1)[:-2])
+    body[6] = 0x21
+    assert not is_link_setup(bytes(body) + crc16_genibus(bytes(body)).to_bytes(2, "big"))

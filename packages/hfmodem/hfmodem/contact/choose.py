@@ -83,6 +83,10 @@ MODEMS = {
         SLOW: ((2.5, 2.5, 3.08, 7.83, 21.72), (12.5, 12.5, 12.5, 12.5, 18.58)),
         FAST: ((2.5, 2.5, 3.56, 7.84, 9.12), (12.5, 12.5, 12.5, 12.5, 12.69)),
     }, width_hz=2450),
+    # No measured turn and message times yet.
+    'sabir': Modem(1 << 11),
+    'ohf2800': Modem(1 << 12),
+    'modem73': Modem(1 << 13, width_hz=2400),
     # An operator picks these by name.
     'js8': Modem(1 << 6),
     'rpr': Modem(1 << 7),
@@ -105,9 +109,16 @@ def choose(ours, theirs, snr_db, fading, width_hz=0, text=0):
     `snr_db` is the weaker direction's, and `width_hz` the room there is, 0 when nobody said.
     `text` is how many bytes wait to be sent.
     """
-    both = {name: MODEMS[name] for name in ours if name in MODEMS and MODEMS[name].need_db
-            and MODEMS[name].bit & theirs and (not width_hz or MODEMS[name].width_hz <= width_hz)}
+    shared = {name: MODEMS[name] for name in ours if name in MODEMS and MODEMS[name].bit & theirs
+              and (not width_hz or MODEMS[name].width_hz <= width_hz)}
+    both = {name: modem for name, modem in shared.items() if modem.need_db}
     if not both:
+        if 'sabir' in shared:
+            return 'sabir', 'both stations have Sabir'
+        if 'modem73' in shared:
+            return 'modem73', 'both stations have MODEM73'
+        if 'ohf2800' in shared:
+            return 'ohf2800', 'both stations have OHF 2800'
         return None
     spare = {name: snr_db - modem.need_db[fading or SLOW] for name, modem in both.items()}
     ready = [name for name in both if spare[name] >= SPARE_DB]

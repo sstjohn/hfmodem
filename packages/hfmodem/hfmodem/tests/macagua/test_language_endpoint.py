@@ -62,7 +62,8 @@ def test_endpoint_request_auth_history_and_wire_schema(endpoint, monkeypatch, tm
     assert req.get_method() == 'POST' and timeout == 12
     assert req.get_header('Authorization') == 'Bearer secret-for-test'
     assert payload['model'] == 'test-model'
-    assert payload['response_format'] == {'type': 'json_object'}
+    form = payload['response_format']
+    assert form['type'] == 'json_schema' and form['json_schema']['schema']['properties']['action']['enum'] == ['continue']
     assert payload['max_completion_tokens'] == 1234
     assert 'temperature' not in payload and 'max_tokens' not in payload
     assert 'chat_template_kwargs' not in payload
@@ -74,6 +75,21 @@ def test_endpoint_request_auth_history_and_wire_schema(endpoint, monkeypatch, tm
     assert not list(tmp_path.iterdir())
     host.close()
     host.close()
+
+
+def test_a_service_without_json_schema_is_asked_in_json_mode(endpoint, monkeypatch, tmp_path):
+    host = language.Language.from_settings(remote(), tmp_path)
+    answer = host.http.open
+    def refuse_schema(req, timeout):
+        if json.loads(req.data)['response_format']['type'] == 'json_schema':
+            endpoint.calls.append((req, timeout))
+            raise HTTPError(req.full_url, 400, 'unsupported', {}, io.BytesIO())
+        return answer(req, timeout)
+    monkeypatch.setattr(host.http, 'open', refuse_schema, raising=False)
+    for _ in range(2):
+        assert host.draft('Interesting hobby.', {}) == 'Sounds interesting.'
+    assert [json.loads(req.data)['response_format']['type'] for req, _ in endpoint.calls] == [
+        'json_schema', 'json_object', 'json_object']
 
 
 def test_unauthenticated_endpoint_and_legacy_token_parameter(endpoint, monkeypatch, tmp_path):

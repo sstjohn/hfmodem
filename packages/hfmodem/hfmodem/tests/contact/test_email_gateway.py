@@ -36,7 +36,7 @@ def test_invalid_envelope_rejected(changes):
         Email(**fields).wire()
 
 
-@pytest.mark.parametrize('service', ['<E>', '<EA>', '<S:VE>', 'hello <S:VEB>'])
+@pytest.mark.parametrize('service', ['<E>', '<EA>', '<S:VE>', 'hello <S:VEB>', '<S:VEABC>'])
 def test_console_to_wire_acceptance_then_gateway_confirmation(service):
     d = gateway(service)
     def reply(data):

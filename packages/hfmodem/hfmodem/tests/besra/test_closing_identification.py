@@ -212,6 +212,21 @@ def test_peer_disc_defers_id_and_blocks_replacement_until_completion():
     assert len(samples) == 2
 
 
+def test_repeated_disc_gets_end_before_and_after_the_single_id():
+    modem, _, events, _, _ = setup()
+    session, sid = connect(modem)
+    keyed = []
+    modem.audio_out = lambda samples: keyed.append(modem.emitting['packet_kind'])
+    session.on_receive(S.DISC, b'', sid, True)
+    session.on_receive(S.DISC, b'', sid, True)
+    modem.tick(5.)
+    session.on_receive(S.DISC, b'', sid ^ 1, True)
+    session.on_receive(S.DISC, b'', sid, True)
+    modem.tick(60.)
+    assert keyed == ['END', 'END', 'IDFrame', 'END']
+    assert events.count('DISCONNECTED') == 1 and not modem.owes_identification
+
+
 @pytest.mark.parametrize('cancel,ids', [('abort', 1), ('stop', 0)])
 def test_abort_keys_the_pending_closing_id_and_stop_cancels_it(cancel, ids):
     modem, _, _, received, samples = setup()

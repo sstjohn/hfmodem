@@ -11,9 +11,10 @@ the PTC's P1 listen does not read. It never touches the PTC.
 The capture callback only queues references to its blocks. Decoding runs in a
 child process at nice 10, so it never holds this interpreter's GIL: the stock
 readers hold it for milliseconds at a time over a whole window, and the
-callback has about 3 ms of slack. Nothing is read while our own link or
-unproto job is up, or while the session is parked, so our traffic is never
-shown twice.
+callback has about 3 ms of slack. Nothing is read while our own unproto job is
+up, while the session is parked, or during a link whose peer still reads, so
+our traffic is never shown twice. A peer gone unread is listened for here: its
+beacon says it has left the link.
 """
 from __future__ import annotations
 
@@ -63,6 +64,9 @@ LOSS = 'loss'
 #: What the reader decodes, as `/monitor` switches it: robust is RUP beacons
 #: and the robust leads of messages and broadcasts.
 MODES = ('p1', 'p2', 'p3', 'p4', 'robust')
+#: What it decodes while our own link stands: enough to hear the peer beacon or call,
+#: and light enough beside a modem that keys every cycle.
+LINKED = frozenset(('p1', 'robust'))
 
 #: Loss boundaries; the others (a changeover, a QRT, a pause) end a turn cleanly.
 CLEAN = {'changeover', 'QRT', 'retransmission', 'idle', 'pause', 'unobserved interval'}
@@ -359,6 +363,7 @@ class CallingMonitor:
     def __init__(self, mycall, *, begin=True):
         self.audio, self.mycall = None, mycall.upper()
         self.context = lambda: None
+        self.linked = lambda: False
         self._lock = threading.Lock()
         self.switches = Switches(MODES)
         self._child = None
@@ -457,7 +462,10 @@ class CallingMonitor:
         """Queued audio to the child, and what it read back; a fraction of a millisecond."""
         with self._lock:
             batch, self._queue, self._queued = self._queue, deque(), 0
-        if (on := self.switches.on) != self._told:
+        on = self.switches.on
+        if self.linked():
+            on = on & LINKED
+        if on != self._told:
             try:
                 self._inbox.put_nowait(('modes', None, 0, on))
                 self._told = on
@@ -497,7 +505,7 @@ class CallingMonitor:
             if o.envelope is not None:
                 heard(dict(monitor=dict(unproto=True, event='envelope', raw=o.envelope.hex(),
                                         first_heard=o.first_sample / FS, last_heard=o.end_sample / FS,
-                                        source=o.source, epoch=o.epoch, form='robust lead')))
+                                        snr_db=o.snr_db, source=o.source, epoch=o.epoch, form='robust lead')))
         elif isinstance(item, Call):
             ours = item.called.split('-')[0] == self.mycall
             session.say(f'{chr(7) if ours else ""}{where} {_label(item.variant)} → {item.called}'

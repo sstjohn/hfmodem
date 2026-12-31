@@ -67,7 +67,7 @@ def drive(d, core, until=('lobby', 'playing')):
         s = core.session
         if s and s.paused and not d.session.bbs.inflight:
             d.receive('BBS MORE')
-        if (not core._jobs and not d.session.bbs.inflight and not d.host.client.data_writer.pending
+        if (not core._jobs and not core.mail.busy and not d.session.bbs.inflight and not d.host.client.data_writer.pending
                 and (not s or not s.pending and not s.outstanding)
                 and s and s.state in until):
             return
@@ -872,10 +872,10 @@ def test_a_message_typed_while_a_page_is_going_out_keeps_every_line(board, profi
     body = [f'line {n}' for n in range(12)] + ['', 'chat', 'B']
     type_in(['SYSOP hello', *body])
     settled()
-    assert core.message_ui.view.draft.lines == body
+    assert core.mail.state.draft.lines == body
     type_in(['.preview', 'one', '', 'more', 'last'])     # the preview takes several pages
     settled()
-    assert core.message_ui.view.draft.lines == [*body, 'one', '', 'more', 'last']
+    assert core.mail.state.draft.lines == [*body, 'one', '', 'more', 'last']
     assert not any(b'not taken' in sent for sent in d.host.data.sent)
 
 

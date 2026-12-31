@@ -60,7 +60,7 @@ def test_a_lost_first_block_shows_the_rest_raw_and_the_next_message_is_read():
     assert d.host.client.connected and 'DISCONNECT' not in d.sent
     assert d.session.contact is not None and not d.session._closing
     assert warnings(d) == [
-        'VE6DNL [framing warning: Invalid VARA chat message length; raw]: OPS <R-05',
+        'VE6DNL [framing warning: Invalid CHAT message length; raw]: OPS <R-05',
         'VE6DNL [framing warning: Unframed bytes after a framing error; raw]: > <S:VEAB>']
     assert [e['text'] for e in d.kinds('rx_unframed')] == ['OPS <R-05', '> <S:VEAB>']
     assert len(d.kinds('tag')) == tags and not d.kinds('rx')
@@ -94,10 +94,10 @@ def test_invalid_utf8_in_counted_frame_is_contained_and_next_message_is_read():
     malformed(d, b'\xff!')
     d.drive()
     assert warnings(d) == [
-        'VE6DNL [framing warning: Invalid VARA chat UTF-8; raw]: 5 caf\\xc3\\xff!']
+        'VE6DNL [framing warning: Invalid CHAT UTF-8; raw]: 5 caf\\xc3\\xff!']
     assert [e['text'] for e in d.kinds('rx_unframed')] == ['5 caf\\xc3\\xff!']
     evidence, = d.kinds('peer_protocol_error')
-    assert evidence['reason'] == 'Invalid VARA chat UTF-8'
+    assert evidence['reason'] == 'Invalid CHAT UTF-8'
     assert evidence['hex'] == b'5 caf\xc3\xff!'.hex()
     assert evidence['bytes'] == 8 and not evidence['truncated']
     assert not d.kinds('rx') and not d.kinds('error')
@@ -146,7 +146,7 @@ def test_failure_evidence_is_bounded_and_does_not_guess_resynchronization():
     item = d.kinds('peer_protocol_error')[0]
     assert item['bytes'] == 10007 and len(item['hex']) == 8192 and item['truncated']
     assert not d.host.client.messages and d.host.client.connected
-    assert warnings(d)[0].startswith('VE6DNL [framing warning: Invalid VARA chat message length; '
+    assert warnings(d)[0].startswith('VE6DNL [framing warning: Invalid CHAT message length; '
                                  'raw] (first 4096 of 10007 bytes): xxx')
 
 

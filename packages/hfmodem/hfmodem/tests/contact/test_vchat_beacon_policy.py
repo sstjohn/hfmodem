@@ -493,3 +493,17 @@ def test_a_beacon_the_station_hears_a_signal_under_waits_and_says_so_once(comman
     assert not busy and desk.said.count(HELD) == 1
     assert any('beacon sent' in line for line in desk.said)
     assert not any('WRONG' in line or 'not sent' in line for line in desk.said)
+
+
+@pytest.mark.parametrize('grid', [None, 'EN52WX'])
+def test_forcing_a_beacon_cannot_put_the_station_id_in_the_next_slot(grid):
+    from types import SimpleNamespace
+    desk = Desk(kiss=True, loc=grid, **{'VERSION': [VERSION_STRING]})
+    desk.session.air_protocol = 'vara'
+    desk.session.beacon_identity = SimpleNamespace(mode='cw', tone_hz=750)
+    desk.do('/beacon force')
+    desk.tick()
+    desk.drive()
+    assert not desk.kinds('beacon')
+    assert not any(cmd.startswith(('BEACONFORCE', 'CQFRAMEFORCE')) for cmd in desk.sent)
+    assert any('no VARA beacon fits' in line for line in desk.said)

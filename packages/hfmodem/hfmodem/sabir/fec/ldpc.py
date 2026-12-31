@@ -22,7 +22,10 @@ i.e. P_s v == np.roll(v, s).
 LLR convention: LLR > 0 <=> bit 0 (matches ``Constellation.llr``).
 """
 
+from functools import cached_property
+
 import numpy as np
+from scipy.sparse import csr_matrix
 
 Z = 64
 
@@ -119,6 +122,14 @@ class QCLDPC:
         self.mask = self.adj >= 0
         self.adj_pad = np.where(self.mask, self.adj, self.n)  # n = scratch col
 
+    @cached_property
+    def _edge_sum(self):
+        # Each column routes one check message to its variable, in check
+        # order. The last row stays empty for the padded edges.
+        edges = np.flatnonzero(self.mask)
+        return csr_matrix((np.ones(edges.size), (self.adj[self.mask], edges)),
+                          shape=(self.n + 1, self.adj.size))
+
     # -- encode ---------------------------------------------------------------
     def encode(self, info_bits: np.ndarray) -> np.ndarray:
         mbits = np.asarray(info_bits, dtype=np.uint8).reshape(self.kb, self.z)
@@ -151,40 +162,35 @@ class QCLDPC:
         """
         llr = np.atleast_2d(np.asarray(llr, dtype=np.float64))
         B = llr.shape[0]
-        adj, mask = self.adj_pad, self.mask
-        bidx = np.arange(B)[:, None, None]
-        r = np.zeros((B,) + adj.shape)
+        # Keep the batch contiguous. Each edge carries a vector of messages.
+        adj = self.adj_pad
+        r = np.zeros((*adj.shape, B))
         hard = np.zeros((B, self.n), dtype=np.int64)
         ok = np.zeros(B, dtype=bool)
         iters = np.full(B, max_iter, dtype=np.int64)
-
         for it in range(max_iter):
-            # posterior per variable; column n is scratch for the pad entries
-            post = np.zeros((B, self.n + 1))
-            np.add.at(post, (bidx, adj), r)
-            post[:, : self.n] += llr
-
-            # extrinsic v->c messages (pad entries are masked out below)
-            q = post[bidx, adj] - r
-            absq = np.where(mask, np.abs(q), np.inf)
-            sgn = np.where(mask & (q < 0), -1.0, 1.0)
-
-            sprod = sgn.prod(axis=-1, keepdims=True)
-            am = absq.argmin(axis=-1, keepdims=True)
-            min1 = np.take_along_axis(absq, am, axis=-1)
-            absq2 = absq.copy()
-            np.put_along_axis(absq2, am, np.inf, axis=-1)
-            min2 = absq2.min(axis=-1, keepdims=True)
-
-            mag = np.where(np.arange(adj.shape[1]) == am, min2, min1)
-            r = self.norm * sprod * sgn * np.where(mask, mag, 0.0)
-
-            cur = (post[:, : self.n] < 0).astype(np.int64)
-            newly = self.syndrome_ok(cur) & ~ok
-            hard[newly] = cur[newly]
+            post = self._edge_sum @ r.reshape(adj.size, B)
+            post[:-1] += llr.T
+            post[-1] = np.inf  # pad contributes neither a sign nor a minimum
+            checks = post[adj]
+            valid = ~np.logical_xor.reduce(checks < 0, axis=1).any(axis=0)
+            newly = valid & ~ok
+            hard[newly] = post[:-1, newly].T < 0
             iters[newly] = it + 1
-            ok |= newly
-            if ok.all():
+            ok |= valid
+            if ok.all() or it + 1 == max_iter:
+                hard[~ok] = post[:-1, ~ok].T < 0
                 break
-        hard[~ok] = cur[~ok]
+
+            q = checks - r
+            negative = np.logical_xor.reduce(np.signbit(q), axis=1, keepdims=True)
+            mag = np.abs(q)
+            first = mag.min(axis=1, keepdims=True)
+            least = mag == first
+            # Ties leave the minimum unchanged even on the winning edge.
+            second = np.where(least, np.inf, mag).min(axis=1, keepdims=True)
+            unique = least.sum(axis=1, dtype=np.int32, keepdims=True) == 1
+            second = np.where(unique, second, first)
+            r = np.copysign(np.where(least, second, first), q)
+            r *= np.where(negative, -self.norm, self.norm)
         return hard, ok, iters

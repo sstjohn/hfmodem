@@ -13,6 +13,34 @@ from hfmodem.core import hamlib
 from hfhost import executables, windows_tools
 
 
+@pytest.mark.parametrize('model,ready', [(2047, True), (1036, False)])
+def test_receive_only_startup_allows_for_the_k4(monkeypatch, model, ready):
+    from hfmodem.core import native
+    clock = SimpleNamespace(now=0.)
+    child = SimpleNamespace(alive=lambda: True)
+    ended = []
+
+    def connect(*args):
+        if clock.now < 15:
+            raise ConnectionRefusedError
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setattr(hamlib, 'time', SimpleNamespace(monotonic=lambda: clock.now,
+        sleep=lambda seconds: setattr(clock, 'now', clock.now + seconds)))
+    monkeypatch.setattr(hamlib.socket, 'create_connection', connect)
+    monkeypatch.setattr(hamlib, 'rigctld_path', lambda: 'rigctld')
+    monkeypatch.setattr(native, 'spawn_native', lambda *a, **kw: child)
+    monkeypatch.setattr(native, '_end', ended.append)
+    profile = dict(model=model, cat_port='COM4', baud=38400)
+    if ready:
+        assert hamlib.serve_receive_only('127.0.0.1', 4532, profile, claim_fd=9) is child
+        assert not ended
+    else:
+        with pytest.raises(OSError, match='did not start'):
+            hamlib.serve_receive_only('127.0.0.1', 4532, profile, claim_fd=9)
+        assert ended == [child]
+
+
 @pytest.mark.parametrize('bind', [None, '', '127.0.0.1'])
 def test_rigctld_bind_comes_only_from_environment(monkeypatch, bind):
     monkeypatch.delenv('RIGCTLD_BIND', raising=False)

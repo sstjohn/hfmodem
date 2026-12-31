@@ -11,7 +11,8 @@ from hfmodem.besra.arq import session as S
 from hfmodem.besra.arq.modem import BesraModem
 from hfmodem.besra.host.server import HostServer
 from hfmodem.contact.chat_roam import Roam, Stack, builtin
-from hfmodem.contact.vchat import Flow, Mailbox, Operator, Session, State
+from hfmodem.contact.vchat import Flow, Operator, Session, State
+from hfmodem.mailroom.chat import ChatRows
 from hfmodem.contact.wire_profile import ArdopWireProfile
 from hfmodem.kestrel.host.vara_modem import VaraHostModem
 from hfmodem.kestrel.vara import vara_arq as A
@@ -57,7 +58,7 @@ class Radio:
                             wire_profile=ArdopWireProfile() if mode == 'ardop' else None)
                 flow.dial = listener.dial_hz
                 bridge.session = Session(client, flow, say=self.said.append, line_state=lambda: False,
-                                         mailbox=Mailbox(tmp_path / mode))
+                                         mailbox=ChatRows(tmp_path / mode))
                 client.event = bridge.session.handle
             bridge.session.say = self.said.append
             bridge.session.operator = self.operator
@@ -332,6 +333,8 @@ def test_a_modem_that_refuses_the_change_is_asked_again(radio):
 def test_the_other_modes_are_told_too(radio, mode):
     commands = radio.listener.commands[mode]
     off, on = ('LISTEN OFF', 'LISTEN ON') if mode in VARA_HOSTS else ('LISTEN FALSE', 'LISTEN TRUE')
+    if mode == 'ohf2800':
+        on = 'LISTEN CQ'
     assert commands[-1] == on
     radio.roam.command('/auto off')
     assert commands[-1] == off

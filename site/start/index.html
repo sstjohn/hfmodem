@@ -44,21 +44,17 @@ hfmodem console rtty monitor --freq 14080</code></pre><p>The first command decod
 <div class="code-head"><span>Terminal</span></div><pre><code>hfmodem console rig bench
 hfmodem console rig drive</code></pre><ol><li>Connect a dummy load, set the lowest power and run <code>rig bench</code>. It times the radio’s switching and shows which modes fit.</li>
 <li>Set your operating power and run <code>rig drive</code>. Watch ALC and answer after each tone. It saves the audio level just below where ALC moves.</li></ol>
-<p>The commands in the next steps transmit. Add <code>--dry-run</code> to see the plan without sending. Press Ctrl-C twice to stop transmitting at once.</p></div><aside><h3>Guides</h3><a href="https://github.com/sstjohn/hfmodem/blob/main/docs/YOUR-RADIO.md#time-it-on-a-dummy-load">Timing and drive ↗</a><a href="/console/#vara-transmit-calibration">VARA transmit calibration ↗</a><a href="/reference/docs/STATION.html">Station operation ↗</a></aside></div>
+<p>Mail calls and chat can transmit. Check the plan before calling. Press Ctrl-C twice to stop transmitting at once.</p></div><aside><h3>Guides</h3><a href="https://github.com/sstjohn/hfmodem/blob/main/docs/YOUR-RADIO.md#time-it-on-a-dummy-load">Timing and drive ↗</a><a href="/console/#vara-transmit-calibration">VARA transmit calibration ↗</a><a href="/reference/docs/STATION.html">Station operation ↗</a></aside></div>
 </section>
 <span id="run"></span><span id="winlink"></span><section id="mail" class="wrap section">
-<div class="section-head"><p class="eyebrow">Step 4</p><h2>Exchange mail</h2><p>Winlink and RadioPost both work over PACTOR, VARA, ARDOP (classic or Burst), Robust Packet, Data2G, Mercury, Aether HF and Ion HF. For <code>fly</code> and <code>campaign</code>, choose <code>--mail wl</code> or <code>--mail rp</code>.</p></div>
-<div class="workbench"><div><h3>Winlink</h3><div class="code-head"><span>Terminal</span></div><pre><code>hfmodem wl mail
-hfmodem wl mail --inbox</code></pre><p>Have your Winlink password ready. Run the first command and choose a modem, a band your antenna is ready for, a gateway, and whether to send. The second shows the mail you have received.</p>
-<p>The call sets the frequency, mode and power that your radio takes by CAT, and names what is left for you to set by hand.</p>
-<p>Start with PACTOR, VARA or ARDOP, which have the most gateways.</p>
-<p>Press Ctrl-G to end a call early and close its link; on Windows, press Ctrl-C. Mail the gateway has not taken stays in your outbox.</p>
-<h3>RadioPost</h3><p>Apply for an address once, with your own callsign, name and email:</p><div class="code-head"><span>Terminal / once</span></div><pre><code>python3 -m pip install 'hfmodem[operator]'
-hfmodem rp apply n0call@radiopost.org --name 'Name On Licence' --contact EMAIL --execute</code></pre><p>The post office checks your licence. Run <code>hfmodem rp apply</code> to see whether it has approved you. Then write a message, list the gateways and call one:</p><div class="code-head"><span>Terminal / each call</span></div><pre><code>hfmodem rp mail new
-hfmodem console peers refresh
-hfmodem rp peers
-hfmodem rp mail call CALL --execute
-hfmodem rp mail inbox</code></pre><p>The call sends your messages and fetches your mail. Leave off <code>--execute</code> to see the plan first.</p></div><aside><h3>Guides</h3><a href="/mail/">Winlink mail ↗</a><a href="/radiopost/">RadioPost mail ↗</a></aside></div>
+<div class="section-head"><p class="eyebrow">Step 4</p><h2>Read and send mail</h2><p>Open the station inbox, write a message and check how it can travel.</p></div>
+<div class="workbench"><div><div class="code-head"><span>Terminal</span></div><pre><code>hfmodem mail
+hfmodem mail new wl:K1ABC
+hfmodem mail out
+hfmodem mail plan</code></pre>
+<p>Replace <code>wl:K1ABC</code> with a <a href="/station-mail/#address-a-message">mailbox</a> on the board, CHAT, e-mail, RadioPost or Winlink. Save the message in your editor.</p>
+<p>Run <code>hfmodem mail call</code> and check the proposed exchange. Press Enter to cancel.</p></div>
+<aside><h3>Guides</h3><a href="/station-mail/">Read and send mail ↗</a><a href="/bbs/#board-mail">Board mail ↗</a><a href="/console/#chat-commands">CHAT commands ↗</a><a href="/radiopost/">RadioPost mail ↗</a><a href="/mail/">Winlink mail ↗</a></aside></div>
 </section>
 <section id="chat" class="wrap section">
 <div class="section-head"><p class="eyebrow">Step 5</p><h2>Chat</h2><p>Chat runs in every mode at once, and answers stations that call you.</p></div>
@@ -74,6 +70,7 @@ hfmodem console bbs CALL</code></pre><p>Fetch the station lists first. Without a
 <section id="more" class="wrap section">
 <div class="section-head"><p class="eyebrow">Next</p><h2>More modes and programs</h2></div>
 <div class="workbench"><div><ul><li>FT8 contacts: <code>hfmodem console ft8 qso --band 40</code></li>
+<li>Keyboard CW contacts: <code>hfmodem console cw qso --freq 7055</code></li>
 <li>RTTY contacts: <code>hfmodem console rtty qso --freq 14080</code></li>
 <li>Voice and CW contacts: <code>hfmodem console voice fly --dial 14.285 --cq --dry-run</code></li>
 <li>ALE: <code>hfmodem console hflink station --channels 7102 10145.5 --no-sound --dry-run</code></li></ul>

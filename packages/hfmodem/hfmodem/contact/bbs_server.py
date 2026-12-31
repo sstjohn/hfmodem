@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Opt-in VARA chat BBS directory and single-file sender."""
+"""Opt-in CHAT BBS directory and single-file sender."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -59,8 +59,8 @@ class BBSServer:
         if not s.service_ready('bbs', advertisement=True):
             s.flow.services = None
             return
-        bbs = (self.catalog is not None and self.catalog.usable
-               or getattr(getattr(s, 'bbs', None), 'core', None) is not None)
+        from .chat_services import board_available
+        bbs = self.catalog is not None and self.catalog.usable or board_available(s)
         offered = s.offered if s.offered is not None else 'V' if bbs or self.catalog is not None else ''
         s.flow.services = (offered.replace('B', '') + 'B' * bbs) or None
 

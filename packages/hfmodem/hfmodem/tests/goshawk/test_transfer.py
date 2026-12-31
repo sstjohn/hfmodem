@@ -113,6 +113,7 @@ def test_repack_only_the_unconfirmed_record_bytes():
     ack = receive(b.burst().render())
     a.receive(ack, *read_control(ack, KEY, 1))
     assert a.waiting == 3
+    assert a.receipt('rx') == b.receipt('tx') == f' ack={len(data) - 3}/{MODES[37].size}'
     retry = a.burst()
     assert retry.mode.rec == 50 and retry.header.samples <= MODES[37].samples(1)
     rx = receive(retry.render())
@@ -120,6 +121,7 @@ def test_repack_only_the_unconfirmed_record_bytes():
     ack = receive(b.burst().render())
     a.receive(ack, *read_control(ack, KEY, 1))
     assert not a.waiting and a.confirmed.history == b.reader.history
+    assert a.receipt('rx') == b.receipt('tx') == f' ack={len(data)}/{MODES[37].size + MODES[50].size}'
 
 
 def test_inline_restart_and_deflate():

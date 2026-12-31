@@ -58,15 +58,45 @@ client_sid = "HFM-0.2"
 # mail_system = "wl"
 
 [listener]
-# modes = ["vara", "ardop", "pactor"]   # what `console chat` answers in; all of them when absent
+# answer_bw = 500               # widest incoming link in Hz, including upgrades
+# modes = ["vara", "ardop", "pactor"]   # what `console chat` answers in; every mode by default
 # [listener.services]           # SSID = service; the plain call works it out
 # 10 = "mail"                   # these two are the default when this table is absent
-# 5  = "radiopost"
+# 5  = "radiopost"              # optional alias, the plain call serves office and personal mail
 # 1  = "bbs"                    # also "chat" and "sense"
 
-# Take Winlink mail for other stations and hand it over when they call.
+# [mail]
+# email_via = ["internet", "wl"]
+# [mail.internet]
+# address = "ana@example.net"
+# smtp_host = "smtp.example.net"
+# imap_host = "imap.example.net"
+# password_env = "STATION_MAIL_PASSWORD"
+# authserv_id = "mx.example.net"  # See docs/CONFIG.md before enabling radio forwarding.
+
+# [mail.lx]
+# name = "Camp"
+# dial_hz = 7101500
+# mode = "auto"  # Or "private", "open" or "plain" for every contact.
+# hfmodem = ["lx:0123456789abcdef0123456789abcdef"]  # Plain calls in auto mode.
+# open = ["lx:89abcdef0123456789abcdef01234567"]  # Open calls in auto mode. Anyone can read both sides.
+# via = "lx:abcdef0123456789abcdef0123456789"
+# node = false
+
+# Hold mail until the recipient calls.
 # [held_mail]
+# mailboxes = ["wl:N1CALL", "chat:N2CALL"]
 # calls = ["N1CALL", "N2CALL"]   # "anyone" holds for every callsign
+# rp_max_message_kb = 64         # incoming RadioPost message on a direct call, in KiB
+
+# Digital voice maps are public. Each shows your call, grid, dial and stations heard.
+[freedv_reporter]
+report = false                 # RADE V2
+message = ""
+
+[hamdv]
+report = false                 # NORA V2 and PACE V1
+message = ""                   # up to 100 characters
 
 # Tell pskreporter.info, a public map, which stations this one hears. It uses the
 # callsign and grid above.
@@ -173,6 +203,20 @@ host      = "vara"
 cmd_port  = 8320
 data_port = 8321
 
+[protocols.ohf2800]             # OHF 2800, for programs that speak VARA's commands
+enabled   = false
+host      = "vara"
+cmd_port  = 8330
+data_port = 8331
+bandwidth = "2800"              # 500 or 2800
+
+[protocols.modem73]             # MODEM73, AX.25 over HF SSB
+enabled   = false
+host      = "vara"
+cmd_port  = 8340
+data_port = 8341
+bandwidth = "2400"
+
 [protocols.mercury]
 enabled   = false               # Mercury 1.9.28, behind a VARA-style host
 host      = "mercury"
@@ -188,7 +232,7 @@ data_port = 8411
 bandwidth = "2300"              # 500, 1200 or 2300
 
 [protocols.sabir]
-enabled = false                 # not served by the station yet
+enabled = false
 host    = "hostapi"
 port    = 8320
 listen  = true
@@ -236,6 +280,12 @@ addresses   = []                # your own MMSI, then any group identities
 acknowledge = false             # answer test calls
 emergency   = false             # permit distress alerts and urgency calls
 invert      = false
+
+[protocols.flsu]
+enabled     = false             # 3G ALE fast link setup calls
+host        = "flsu"            # docs/protocols/bateleur/FLSU.md
+port        = 8345
+addresses   = []                # your own number, 0 to 1023, then any others you answer to
 
 [protocols.hfdl]
 enabled  = false                # HF data link, as an aircraft or a ground station

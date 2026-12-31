@@ -347,7 +347,7 @@ def current_tone_rows(recording, clip, left, start, stop, bws, facts):
     for (bw, _), rec in TONE.ROWS.items():
         if str(bw) not in bws:
             continue
-        locks = [(TONE.lock(x.matched(rec.centres[0], df, rec.pulse), rec), df)
+        locks = [(TONE.lock(x.matched(rec.centres[0], df, rec.pulse)[None], rec), df)
                  for df in TONE._TRIALS]
         (n0, score), df = max(locks, key=lambda t: t[0][1])
         end = left + n0 + rec.nsym * TONE.H
@@ -496,6 +496,7 @@ def control_roles(rows, audio, bws):
         'caller': (*(replace(VF.SESSION_CONFIRM, preadv=1 + 30 * frame) for frame in range(7)),
                    VF.SESSION_OVER_RESPONSE, VF.SESSION_OVER_RESPONSE_SHORT,
                    VF.SESSION_OVER_NAK, VF.SESSION_OVER_NAK_SHORT, VF.SESSION_DATA_NAK_CALLER_SHORT,
+                   VF.SESSION_DATA_NAK_CALLER_QUERY,
                    VF.SESSION_TURN_REQUEST, VF.SESSION_TURN_IDLE, VF.SESSION_DRAINED,
                    VF.SESSION_TURN_RELEASE, VF.SESSION_TURN_REQUEST_SHORT, VF.SESSION_TURN_IDLE_SHORT,
                    *VF.SESSION_INTERMEDIATE_ANSWER_QUERIES, *VF.SESSION_ANSWER_QUERIES_SHORT),

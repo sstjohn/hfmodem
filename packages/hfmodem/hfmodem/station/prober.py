@@ -7,12 +7,13 @@ process of its own at low priority, and only while no modem has a link. With
 `recognize` off nothing is read or answered but the answer to a probe of ours.
 """
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 import multiprocessing
 import time
 
 import numpy as np
 
-from hfmodem.contact.chat_geometry import TransmitForm
+from hfmodem.contact.chat_geometry import FORMS, TransmitForm
 from hfmodem.contact.choose import names
 from hfmodem.contact.vchat import HostError, base_call, khz
 from hfmodem.core.audio import CARD_RATE_HZ, StreamLane
@@ -26,7 +27,7 @@ from .arbiter import BurstInvalidated, Refused
 from . import openings
 from .listener import Burst
 
-FORM = TransmitForm('Sabir probe', 'sabir', 500, (-220, 220))
+FORM = replace(FORMS['sabir-500'], name='Sabir probe')
 #: How often the last few seconds are searched.
 STEP_S = 1.0
 WINDOW_S = sounding.DURATION_S + 2 * STEP_S
@@ -68,7 +69,7 @@ class Prober:
     answer_s = ANSWER_S
 
     def __init__(self, listener, mycall, *, modems, quiet, recognize=False, answering=lambda: True,
-                 follows=lambda: False,
+                 follows=lambda: False, gateway=None,
                  declines=lambda call, modes, dial_hz: 'no contact with it', met=lambda call, modems: None,
                  contacts=None, marks=(), marked=lambda call: None, say=print, clock=time.monotonic, reader=_process):
         self.listener, self.mycall, self.modems = listener, mycall, modems
@@ -76,6 +77,7 @@ class Prober:
         self.quiet, self.answering = quiet, answering
         #: Whether other stations' probes are read, and whether we change modem or dial when one asks.
         self.recognize, self.follows = recognize, follows
+        self.gateway = gateway
         #: Why not to go to a dial that a station asks us to, or None.
         self.declines = declines
         #: The console's contacts: `silent` and `drop`, as in chat_roam.
@@ -114,6 +116,12 @@ class Prober:
         if self._reader is not None:
             self._reader.shutdown(wait=False, cancel_futures=True)
 
+    def pending(self):
+        return self._sent_at is not None or self._owed is not None or self.clock() <= self._due
+
+    def retuned(self):
+        self._dial = None
+
     def busy(self):
         """Whether the dial carries someone's signal, or has not been listened to for long enough."""
         return self.listener.occupied(FORM) is not None
@@ -137,7 +145,8 @@ class Prober:
         self._due = self.clock() + self.answer_s
 
     def _width(self):
-        width = min(self.listener.channel.slot_width_hz, 25500)
+        limit = getattr(getattr(self.listener, 'config', None), 'answer_bw', None)
+        width = min(self.listener.channel.slot_width_hz, limit or 25500)
         # The 100 Hz field must still admit the 2450 and 2750 Hz forms.
         return width + 50 if 2450 <= width < 2500 or 2750 <= width < 2800 else width
 
@@ -176,7 +185,7 @@ class Prober:
             self._dial, self._audio = self.listener.dial_hz, np.zeros(0, np.float32)
             self._searched = self._unbroken = self._end or 0
             self._reading = self._owed = None
-        if not self.recognize and self.clock() > self._due and self._reading is None:
+        if not self.gateway and not self.recognize and self.clock() > self._due and self._reading is None:
             # No probe of ours waits for an answer, so nothing here is to be read.
             self._audio, self._end = np.zeros(0, np.float32), None
         if self._owed is not None:
@@ -190,6 +199,13 @@ class Prober:
             else:
                 if found is not None:
                     probe = found[0]
+                    if isinstance(probe, bytes):
+                        if self.gateway:
+                            self.gateway(probe, found[1].snr_db, self._dial)
+                        self._unbroken = found[2]
+                        return
+                    if not self.recognize and self.clock() > self._due:
+                        return
                     if (self.quiet() or self._left(probe)
                             or probe.kind == wire.MOVE and not self.answering() and self._no_reply(probe) is None):
                         self._heard(*found)
@@ -215,7 +231,7 @@ class Prober:
               and (self.quiet() or self._silent() is not None)):
             self._searched = self._end
             audio = self._audio[-min(int(WINDOW_S * FS), self._end - self._unbroken):]
-            self._reading = self._end - len(audio), self._reader.submit(sounding.hear, audio)
+            self._reading = self._end - len(audio), self._reader.submit(sounding.hear_block, audio)
 
     def _leave_out_ours(self):
         """Silence our own last transmission, which some rigs let the receiver hear: its mark is ours."""

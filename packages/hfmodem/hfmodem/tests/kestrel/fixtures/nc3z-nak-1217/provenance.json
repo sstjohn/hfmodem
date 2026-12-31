@@ -1,0 +1,10 @@
+{
+  "source": "station receive recording, 2026-12-17 21:25Z",
+  "sample_rate": 48000,
+  "caller": "NC3Z",
+  "called": "W9SSJ",
+  "kind": "SESSION_DATA_NAK_CALLER_QUERY",
+  "cut_start_s": 25.8,
+  "cut_end_s": 27.72,
+  "sha256": "77b50fbe724ffd348e1ba47ad4b9fda2b0aa3e76590d2e466bc0ec23cfa1caee"
+}

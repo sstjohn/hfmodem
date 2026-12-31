@@ -130,12 +130,13 @@ def complete(z, first_training_start):
     return first_training_start + 128 + 16 * 1275 + 64 < len(z)
 
 
-def place_short(z, first_training_start, cfo_hz, *, acquisition=False, offsets=None):
+def place_short(z, first_training_start, cfo_hz, *, acquisition=False, offsets=None, matched=None):
     offsets = (WIDE if acquisition else NARROW) if offsets is None else offsets
     if not complete(z, first_training_start + int(max(offsets))):
         return None
-    m = p4rx.matched_filter(z * np.exp(-2j * np.pi * cfo_hz * np.arange(len(z)) / 28800))
-    return _place(m, first_training_start, cfo_hz, offsets, _POS, _EXP, _ROT)
+    if matched is None:
+        matched = p4rx.matched_filter(z * np.exp(-2j * np.pi * cfo_hz * np.arange(len(z)) / 28800))
+    return _place(matched, first_training_start, cfo_hz, offsets, _POS, _EXP, _ROT)
 
 
 @p4prepare.memoize

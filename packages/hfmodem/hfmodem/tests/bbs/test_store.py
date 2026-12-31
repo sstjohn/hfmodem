@@ -12,12 +12,12 @@ from hfmodem.bbs.store import Store, OwnerLock, OwnershipError
 
 @pytest.mark.parametrize('error', [None, errno.EACCES, errno.EAGAIN, errno.EDEADLK, errno.EIO])
 def test_windows_owner_lock_is_nonblocking_on_byte_zero_and_closes(tmp_path, monkeypatch, error):
-    from hfmodem.bbs import store
+    from hfmodem.core import ownerlock
     calls = Mock()
     calls.open.return_value = 42
     if error is not None:
         calls.locking.side_effect = OSError(error, 'lock failed')
-    monkeypatch.setattr(store, 'os', SimpleNamespace(name='nt', O_RDWR=os.O_RDWR,
+    monkeypatch.setattr(ownerlock, 'os', SimpleNamespace(name='nt', O_RDWR=os.O_RDWR,
         O_CREAT=os.O_CREAT, SEEK_SET=os.SEEK_SET, open=calls.open,
         lseek=calls.lseek, close=calls.close))
     monkeypatch.setitem(sys.modules, 'msvcrt', SimpleNamespace(locking=calls.locking, LK_NBLCK=2))

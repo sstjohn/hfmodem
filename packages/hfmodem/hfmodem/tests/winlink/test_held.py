@@ -3,7 +3,7 @@
 """Mail taken from one caller and collected by another, over links that break."""
 from datetime import datetime, timezone
 import random
-import threading
+import sqlite3
 
 import pytest
 
@@ -138,42 +138,24 @@ def test_mail_for_one_ssid_waits_for_it_and_the_base_rule_can_be_turned_off(stat
     assert len(strict.contact('K1ABC')[1].inbox) == 1
 
 
-def test_it_is_not_offered_again_while_the_record_is_on_its_way_to_disk(station):
+def test_claim_excludes_a_second_link_until_the_first_settles(station):
     here = station()
     here.contact('N0CALL', [letter()])
-    gate = threading.Event()
-    here.held._writer.submit(gate.wait)
-    try:
-        ours, theirs = here.contact('K1ABC', settle=False)
-        ours.inbox_store.settle(ours)
-        assert len(theirs.inbox) == 1
-        assert states(here) == {('LETTER000001', 'K1ABC'): 'held'}
-        assert not here.held.visit('K1ABC-7', here.root / 'mail').outbox
-    finally:
-        gate.set()
-
-
-def test_a_hand_over_recorded_while_the_offers_are_read_is_not_offered(station, monkeypatch):
-    here = station()
-    here.contact('N0CALL', [letter()])
-    packed, = here.held.outbox('K1ABC')
-    here.held._handed.add((packed.mid, 'K1ABC'))
-    read = here.held._read
-
-    def recorded_meanwhile(*args):
-        rows = read(*args)
-        here.held._record(packed, 'K1ABC', 'delivered')
-        return rows
-    monkeypatch.setattr(here.held, '_read', recorded_meanwhile)
-    assert here.held.outbox('K1ABC') == []
+    first = here.held.visit('K1ABC', here.root / 'mail')
+    other = station()
+    assert [p.mid for p in first.outbox] == ['LETTER000001']
+    assert not other.held.visit('K1ABC-7', here.root / 'mail').outbox
+    first.door.finish()
+    assert len(other.contact('K1ABC')[1].inbox) == 1
+    assert not here.held.outbox('K1ABC')
 
 
 def test_nothing_is_acknowledged_before_it_is_on_disk(station, monkeypatch):
     here, message = station(), letter()
 
-    def full(path, data):
+    def full(*args):
         raise OSError(28, 'No space left on device')
-    monkeypatch.setattr(held_module, 'write_durably', full)
+    monkeypatch.setattr(here.held.room, 'keep_held', full)
     ours, theirs = here.contact('N0CALL', [message])
     assert ours.receive_failed and 'No space left' in ours.failure
     assert not theirs.proposals[0].confirmed and not theirs.done
@@ -281,12 +263,12 @@ def test_a_full_store_takes_no_more_and_makes_room_again(station):
 def test_mail_naming_the_station_goes_to_its_own_inbox(station):
     here, message = station(), letter(1, ['W9SSJ', 'K1ABC'])
     here.contact('N0CALL', [message])
-    assert (here.root / 'mail' / f'{message.mid}.b2f').read_bytes() == message.render()
+    assert here.held.room.inbox()[0]['raw'] == compress(message.render())
     assert not states(here)
 
 
 def test_several_addressees_each_collect_a_copy(station):
-    here, message = station(), letter(1, 'K1ABC', cc='N2XYZ@winlink.org')
+    here, message = station(), letter(1, 'K1ABC', cc='N2XYZ')
     here.contact('N0CALL', [message])
     assert len(here.contact('K1ABC')[1].inbox) == 1
     assert states(here) == {(message.mid, 'K1ABC'): 'delivered', (message.mid, 'N2XYZ'): 'held'}
@@ -315,7 +297,7 @@ def test_old_records_are_forgotten_and_files_go_with_them(station, clock):
     clock[0] += 31 * DAY
     here.held.tidy()
     assert states(here) == {('LETTER000001', 'K1ABC'): 'delivered', ('LETTER000002', 'N2XYZ'): 'expired'}
-    assert len(list((here.root / 'held').glob('*.lzh'))) == 1
+    assert [bool(r['raw']) for r in here.held.room.held_rows()] == [False, True]
     clock[0] += 61 * DAY
     here.held.tidy()
     assert not states(here) and not list((here.root / 'held').glob('*.lzh'))
@@ -346,17 +328,18 @@ def test_a_damaged_file_is_not_offered(station):
     here = station()
     here.contact('N0CALL', [letter()])
     notices(here)
-    path, = (here.root / 'held').glob('*.lzh')
-    path.write_bytes(path.read_bytes()[:-1] + b'!')
+    with here.held.room._change() as db:
+        db.execute("UPDATE message SET raw=x'1234'")
     ours, theirs = here.contact('K1ABC')
     assert not ours.failure and not theirs.inbox
     assert 'damaged' in notices(here)[0]
 
 
-def test_an_unreadable_store_still_answers_the_caller(station):
+def test_an_unreadable_store_still_answers_the_caller(station, monkeypatch):
     here = station()
-    for path in (here.root / 'held').glob('held.db*'):
-        path.write_bytes(b'not a database' * 100)
+    def damaged(*args):
+        raise sqlite3.DatabaseError('not a database')
+    monkeypatch.setattr(here.held.room, 'held_status', damaged)
     ours, theirs = here.contact('N0CALL', [letter()])
     assert ours.sent_text[1] == ';FW: W9SSJ-10 W9SSJ'
     assert ours.receive_failed and not theirs.proposals[0].confirmed
@@ -372,12 +355,12 @@ def test_mail_is_still_handed_over_when_no_more_is_taken(station, tmp_path):
     assert HeldMail.open(tmp_path / 'elsewhere', Rules(), 'W9SSJ') is None
     assert len(here.contact('K1ABC')[1].inbox) == 1
     here.contact('N0CALL', [letter(2, 'K9ZZZ')])
-    assert (here.root / 'mail' / 'LETTER000002.b2f').exists()
+    assert here.held.room.inbox()[0]['native'] == 'LETTER000002'
 
 
 def test_addresses_and_rules():
     assert [mailbox(a) for a in ('k1abc', 'K1ABC-0', 'SMTP:K1ABC-7@Winlink.org', 'SMTP:a@b.net', 'a b')] == [
-        'K1ABC', 'K1ABC', 'K1ABC-7', '', '']
+        'K1ABC', 'K1ABC', '', '', '']
     assert Rules(calls=['K1ABC-07', 'K1ABC-0', 'K1ABC-10']).calls == ('K1ABC-7', 'K1ABC', 'K1ABC-10')
     assert Rules(calls='anyone').anyone and Rules(calls=['k1abc', 'Anyone']).named == ('K1ABC',)
     for bad in (dict(calls=['K1\rFQ']), dict(calls=5), dict(space_mb=0), dict(keep_days=True), dict(any_ssid=1)):

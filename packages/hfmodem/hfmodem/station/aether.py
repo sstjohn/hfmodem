@@ -25,6 +25,7 @@ from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.kestrel.host.modem_core import ModemCore
 from hfhost.waits import join
 
+from .bursts import carrying
 from .contact import ContactOwner
 
 log = logging.getLogger(__name__)
@@ -205,7 +206,10 @@ class Runtime:
             samples[max(0, start - chunk.at):max(0, end - chunk.at)] = 0
         if self.session.active and self._overload.push(samples):
             self._say('warn', self._overload.ADVICE)
-        for frame in self._receiver.feed(np.concatenate((np.zeros(hole), samples))):
+        self._receive(np.concatenate((np.zeros(hole), samples)))
+
+    def _receive(self, samples):
+        for frame in self._receiver.feed(samples):
             with self._lock:
                 self._session_heard(frame)
 
@@ -213,12 +217,18 @@ class Runtime:
         return tuple(width for width in self.draft.AIRS if width <= self.session.width)
 
     def _new_receiver(self, airs):
-        return self.receiver_class(CARD_RATE_HZ, airs=airs)
+        modem = self.modem
+        # The public tone datagram fits channels that do not admit a wide link.
+        extra = (draft.TONE_KINDS[3],) if modem and modem.chat else ()
+        return self.receiver_class(CARD_RATE_HZ, airs=airs, extra_tones=extra)
 
     def _resume_receiver(self, at):
         return self._receiver.resumed(round((at - self._origin) * self.draft.RATE / CARD_RATE_HZ))
 
     def _session_heard(self, frame):
+        if frame.kind == draft.TONE_KINDS[3].name and self.session.width == 500:
+            if frames.DATA_KINDS[frame.payload[0] >> 5] != 'DATAGRAM':
+                return
         self.session.heard(frame, self._origin / CARD_RATE_HZ + frame.start / self.draft.RATE)
 
     def _authority(self):
@@ -270,6 +280,11 @@ class Runtime:
                 line += f', {progress.receiving()}'
             if self._parts and (sent := progress.sending()):
                 line += f', {sent}'
+        if self.box is not None and (self._parts or self._asked == 'ACK poll') and not line.startswith('disconnect'):
+            if getattr(self.box, '_count', None) is not None:
+                line += f' ack={self.box.confirmed}/{self.box.wire_confirmed}'
+            else:
+                line += f' ack={self.box.confirmed}+{self.box.ahead}'
         self._say('rx', line)
 
     def _describe(self, turn=None):
@@ -289,7 +304,17 @@ class Runtime:
             self._parts = self.words.parts(turn)
             if leads and not line.endswith('nothing to send'):
                 self._asked = line.partition(',')[0].partition(' ')[0]
+            inbox = session.inbox
+            if inbox and (size or inbox._held or read and any(s.kind == 'DATA' for s, _ in read)):
+                if inbox._swell is not None:
+                    line += f' ack={self.transfer.received}/{inbox.wire_received}'
+                else:
+                    line += f' ack={self.transfer.received}+{sum(map(len, inbox._held.values()))}'
             self._say('tx', line)
+
+    def _about(self, turn):
+        frames = map(self.frames.read, turn)
+        return carrying(b''.join(frame.body for frame in frames if frame.kind == 'DATA'))
 
     def _emit(self, turn, at):
         """When the transmission ended, or None if the station did not send it."""
@@ -300,7 +325,7 @@ class Runtime:
         begin = int(self.station.audio.sample_now())
         self.keying = True
         try:
-            end = self.lane.emit(audio, self._bandwidth(),
+            end = self.lane.emit(audio, self._bandwidth(), about=self._about(turn),
                                  at=None if at is None else round(at * CARD_RATE_HZ),
                                  responding=not self.session.leads and (
                                      self.session.active or self._release_at is not None),
@@ -378,9 +403,17 @@ class Runtime:
                     if kind == 'disconnected':
                         report_over(observer, why.startswith('disconnected'), self.session.lost)
                     observer.modem_disconnected()
+                case 'heard' if what[0].kind == 'DATAGRAM':
+                    if report := getattr(observer, 'modem_datagram', None):
+                        report(*what)
                 case 'heard' if what[0].kind == 'BEACON':
                     said, snr_db = what
-                    observer.modem_cqframe(said.fields['call'], str(said.fields.get('bandwidth') or 500), snr_db)
+                    width = said.fields.get('bandwidth') or 500
+                    if said.fields.get('chat') and (report := getattr(observer, 'modem_beacon', None)):
+                        report(said.fields['call'], said.fields.get('grid', ''), width, snr_db,
+                               'answering' if said.fields.get('answers') else 'listening')
+                    else:
+                        observer.modem_cqframe(said.fields['call'], str(width), snr_db)
 
     def _connected_width(self, peer):
         return str(peer.width)
@@ -390,6 +423,7 @@ class AetherModem(ModemCore):
     """What a program with VARA's host dialect may ask of the lane."""
 
     supports_frame_force = True
+    chat = False
 
     def __init__(self, runtime, authority=None, fence=None):
         self.runtime, self.authority, self.fence = runtime, authority, fence
@@ -436,7 +470,9 @@ class AetherModem(ModemCore):
             self._session().listening = on
 
     def set_chat(self, on):
-        """Aether HF has one timing for every use."""
+        if self.chat != on:
+            self.chat = on
+            self.runtime._airs = ()
 
     def connect(self, src, dst, vias=None, *, scan_s=0):
         if vias:
@@ -498,14 +534,14 @@ class AetherModem(ModemCore):
                 self.runtime.transfer.written -= before - box.waiting
         self.observer.modem_clean_tx_buffer('OK' if before else 'BUFFEREMPTY')
 
-    def send_beacon(self, text, force=False):
+    def send_beacon(self, text, force=False, *, grid='', chat=False):
         """The draft's beacon has our callsign and whether we answer, and no text."""
         with self.runtime._lock:
             session = self._session()
             if session.active or not session.calls:
                 raise ValueError('a beacon needs MYCALL and no contact')
             self.runtime._beacon = transmit.Frame(draft.TONE_KINDS[1], frames.beacon(
-                session.calls[0], session.width, session.listening))
+                session.calls[0], session.width, session.listening, grid=grid, chat=chat))
             self.runtime._forced, self.runtime._look_at = force, 0.
             self.runtime._beacon_until = self.runtime.now + _BEACON_WAIT_S
 

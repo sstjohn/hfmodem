@@ -92,6 +92,14 @@ def test_the_3000_byte_time_includes_the_whole_wait():
     assert vara.seconds(12, 3000, STEADY) == pytest.approx(3000 / 52.23)
 
 
+def test_sabir_is_advertised_in_the_probe_bitmap():
+    assert bits(['sabir']) == 0x800
+    assert choosing.names(0x801) == ['vara', 'sabir']
+    assert choose(['vara', 'sabir'], 0x800, 10, SLOW, 500)[0] == 'sabir'
+    assert choose(['sabir'], 0x800, 10, SLOW, 499) is None
+    assert choose(['vara', 'sabir'], 0x801, 10, SLOW)[0] == 'vara'
+
+
 def test_an_older_station_reads_the_modems_it_knows(monkeypatch):
     from hfmodem.sabir.arq import wire
 
@@ -129,7 +137,7 @@ def test_three_db_to_spare_before_turn_length_decides():
     assert choose(pair, both, -30, STEADY)[0] == 'aether'
 
 
-@pytest.mark.parametrize('mode', ['mercury', 'data2g', 'aether', 'ion'])
+@pytest.mark.parametrize('mode', ['mercury', 'data2g', 'aether', 'ion', 'ohf2800', 'modem73'])
 def test_probe_measurement_reads_a_clear_frame_and_delivers_a_line(mode, tools, tmp_path, monkeypatch, request):
     if mode == 'ion':
         request.getfixturevalue('pexit_compiler')
@@ -138,7 +146,7 @@ def test_probe_measurement_reads_a_clear_frame_and_delivers_a_line(mode, tools, 
     campaign = pytest.importorskip('probe_modes')
     from mark_campaign import _Path, through
 
-    rate = 48000 if mode == 'ion' else 8000
+    rate = 48000 if mode in ('ion', 'ohf2800', 'modem73') else 8000
     samples, read = campaign.robust(mode)
     assert read(through(samples, rate, 24, 'awgn', 0))
     paths = [_Path('awgn', 24, rate, seed) for seed in (1, 2)]

@@ -10,7 +10,7 @@ backend-path = ["native"]
 
 [project]
 name = "hfmodem"
-version = "0.10.4"
+version = "0.10.5"
 maintainers = [{ email = "hfmodem@ssj.lol" }]
 description = "Experimental HF modems, receive monitors and shared radio station tools."
 # Inline, not a file path: this package directory carries no README.md, and
@@ -20,7 +20,7 @@ readme = { content-type = "text/markdown", text = """
 HF softmodems — **shrike** (PACTOR-1/2/3/4), **kestrel** (VARA), **besra**
 (ARDOP), **sabir**, **lanner** (RTTY, SITOR and NAVTEX), **brubru**
 (Robust Packet), **osprey** (Mercury), **goshawk** (Data2G), **kite** (Aether HF),
-**harrier** (JS8, FT8, WSPR and OHFD), **peregrine** (HFDL and aviation SELCAL), **melierax** (WWV and WWVH time signals) and **bateleur** (military waveforms, ALE, selcall and maritime DSC) — with
+**modem73** (HF packets), **harrier** (JS8, FT8, WSPR and OHFD), **peregrine** (HFDL and aviation SELCAL), **melierax** (WWV and WWVH time signals) and **bateleur** (military waveforms, ALE, selcall and maritime DSC) — with
 shared station control, host ports and operator tools.
 
 Everything runs from recordings with no radio attached, and `transmit = false`
@@ -50,7 +50,7 @@ classifiers = [
 # hfhost supplies the config primitives and the client the station probes itself
 # through. The dependency runs one way only and tests/gates/test_import_direction.py
 # enforces it: hfhost must stay able to drive a modem it knows nothing about.
-dependencies = ["hfhost>=0.10.4", "creance>=0.10.4", "numpy>=1.24", "scipy>=1.10", "sounddevice>=0.4", "pyserial>=3.5",
+dependencies = ["hfhost>=0.10.5", "creance>=0.10.5", "numpy>=1.24", "scipy>=1.10", "sounddevice>=0.4", "pyserial>=3.5",
                 # Windows ships no IANA zone database and no curses.
                 "tzdata; sys_platform == 'win32'", "windows-curses; sys_platform == 'win32'"]
 
@@ -65,8 +65,8 @@ radio = []
 # Optional signing: logbook certificates and RadioPost.
 operator = ["cryptography>=42"]
 tui = ["textual>=8.2.8,<9"]
-# The trained nets of FreeDV voice.
-caracara = ["hfcaracara>=1.0,<2"]
+# The trained nets of RADE V2, NORA V2 and PACE V1.
+caracara = ["hfcaracara>=1.1,<2"]
 # Distribution contract tests inspect setup.py in the test interpreter; isolated
 # build requirements are installed only in the backend's temporary environment.
 dev = ["cryptography>=42", "pytest>=8.2", "pytest-xdist", "ruff>=0.5", "setuptools>=77", "setuptools-rust>=1.9"]
@@ -83,6 +83,9 @@ namespaces = false
 exclude = ["hfmodem.tests*"]
 
 [tool.setuptools.package-data]
+"hfmodem" = ["compat.toml"]
+"hfmodem.rpoffice" = ["templates.json"]
+"hfmodem.aplomado" = ["ldpc-shifts.json"]
 "hfmodem.kahu" = ["pexit.c"]
 "hfmodem.caracara" = ["assets/*.flac"]
 "hfmodem.osprey" = ["T2.txt"]

@@ -4,7 +4,7 @@
 from pathlib import Path
 import re
 
-from hfmodem.core.band import AMATEUR_HF_BANDS
+from hfmodem.core.band import AMATEUR_HF_BANDS, amateur_hf
 from hfmodem.core.regulatory.part97 import DATA_SEGMENTS, Licence
 from hfmodem.core.tx_events import read_line
 from hfmodem.winlink import limit
@@ -22,7 +22,7 @@ def band_m(hz):
 
 
 # Band order and configured General data segments by band.
-SEGMENTS = {band_m(s.lo): (s.lo, s.hi) for s in DATA_SEGMENTS[Licence.GENERAL]}
+SEGMENTS = {band_m(s.lo): (s.lo, s.hi) for s in DATA_SEGMENTS[Licence.GENERAL] if amateur_hf(s.lo)}
 # Configured discrete 60 m channel centres.
 # The 2K80J2D carrier is 1.5 kHz below the centre, matching the USB dial offset.
 SIXTY_METRE_CHANNELS = (5_332_000, 5_348_000, 5_373_000, 5_405_000)
@@ -98,12 +98,7 @@ def verdict(mode, directory):
     if 'mail' in reached and ('mail: exchange failed' in text or
             ended and ended[-1].strip() != 'the exchange finished and the link was closed'):
         reached.remove('mail')
-    said = ended or ardop.REFUSED.findall(text)
-    return dict(reached=reached, keyed='keyed' in reached, connected='connect' in reached,
-                answered='answer' in reached or 'connect' in reached,
-                mail='complete' if 'mail' in reached else 'unknown',
-                line=said[-1].strip() if said else 'no session line',
-                stops=[line.strip() for line in text.splitlines() if vara.LAUNCHER_STOP.search(line)])
+    return ardop.call_result('rpr', text, reached, ended)
 
 
 def readout(mode, record, text):

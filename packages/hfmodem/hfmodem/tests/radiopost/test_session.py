@@ -117,6 +117,41 @@ def test_station_to_station(tmp_path, reads_zstandard, us):
         [message('facundo-direct').id, message('facundo-to-eoc').id] if us == 'caller' else [])
 
 
+@pytest.mark.parametrize('limit', [None, 120])
+def test_answer_upload_limit(tmp_path, limit):
+    from hfmodem.core.config import ConfigError, HeldMail
+    from .test_office import frames
+    one = station(tmp_path, 'facundo', now=NOW)
+    two = station(tmp_path, 'ana', now=NOW)
+    for invalid in (63, 1025, 80.5):
+        with pytest.raises(ConfigError):
+            HeldMail(rp_max_message_kb=invalid)
+    if limit:
+        two.held_mail = HeldMail(rp_max_message_kb=limit)
+    boundary = (limit or 64) * 1024
+
+    def letter(n):
+        return Message.compose(one.credential.address, [two.credential.address], 'Test', 'x' * n, date=NOW)
+
+    sample = boundary - 512
+    overhead = len(letter(sample).canonical) + 1 - sample
+    for size in (boundary, boundary + 1):
+        msg = letter(size - overhead)
+        air = b'\0' + msg.canonical
+        assert len(air) == size
+        one.queue(msg, air=air)
+    caller = Caller(one, 'N0CALL', clock=lambda: NOW)
+    called = Answerer(two, 'N0CALL', clock=lambda: NOW)
+    called.start()
+    welcome, done = frames(called.feed(caller.start()))
+    first, second = one.queued()
+    assert welcome[1].accept == [[first.id, 0]]
+    assert welcome[1].decline == [[second.id, Code.TOO_LARGE]]
+    assert done[0] == Pdu.DONE and not two.inbox()
+    caller.link_lost()
+    called.link_lost()
+
+
 def test_local_mail_from_a_cut_off_gateway(tmp_path, reads_zstandard):
     """A message with serial 0 is asked for by its ID; one handed to a gateway
     without Internet stays queued."""
@@ -180,6 +215,36 @@ def test_mail_crosses_both_ways_however_the_link_splits_it(tmp_path, chunk):
     caller, called = pair.call()
     assert not caller.received + called.received + caller.sent + called.sent
     assert not pair.one.partials('downloads')
+
+
+def test_automatic_call_to_a_personal_station(tmp_path):
+    pair = Pair(tmp_path, direct=None, caller_mail=('facundo-direct', 'facundo-to-eoc'))
+    pair.one.advance(432)
+    caller, called = pair.call()
+    assert called._hello.cursor == 0 and pair.one.cursor == 432
+    assert caller.received == [message('ana-to-facundo')]
+    assert called.received == [message('facundo-direct')]
+    assert pair.one.proof(pair.one.inbox()[0].session)
+    assert any(item.id == mid('facundo-to-eoc') for item in pair.one.queued())
+
+
+def test_unlisted_station_cannot_take_or_decline_mail_unsigned(tmp_path):
+    store = station(tmp_path, 'facundo', now=NOW, outgoing=('facundo-direct', 'facundo-to-eoc'))
+    store.advance(42)
+    store.gateway_holds('N0CALL', True)
+    caller = Caller(store, 'N0CALL', direct=None, clock=lambda: NOW)
+    _, hello = wire.decode(caller.start()[2:])
+    assert hello.cursor == 0 and hello.credential is not None
+    first, second = [offer[0] for offer in hello.offers]
+    welcome = wire.encode(Pdu.WELCOME, version=1, session=bytes(8), status=wire.READY, time=NOW,
+                          online=True, cached=False, accept=[[first, 0]], decline=[[second, Code.ALREADY_HAVE]],
+                          waiting=[], more=0)
+    kind, error = wire.decode(caller.feed(welcome + wire.encode(Pdu.DONE))[2:])
+    assert kind == Pdu.ERROR and error.code == Code.CREDENTIAL_REQUIRED and error.fatal
+    assert caller.done and any('--gateway' in line for line in caller.log_lines)
+    assert not caller.feed(wire.encode(Pdu.RECEIPT, complete=[first]))
+    assert not caller.sent and {item.id for item in store.queued()} == {first, second}
+    assert store.gateway_holds('N0CALL') and store.cursor == 42
 
 
 def long_mail(sender, to, size, date=NOW):
@@ -271,12 +336,13 @@ def test_an_unsigned_hello_by_hash_is_asked_for_both(tmp_path):
 
 def test_mail_for_someone_else_is_kept_back_and_refused(tmp_path):
     pair = Pair(tmp_path, caller_mail=('facundo-to-eoc',), called_mail=())
+    first_call = Caller(pair.one, 'N0CALL', clock=lambda: NOW)
     caller, called = pair.call()
     assert not called.received and len(pair.one.queued()) == 1 and not caller.failure
-    pair.caller = Caller(pair.one, 'N0CALL', clock=lambda: NOW)
+    assert not Caller(pair.one, 'N0CALL', clock=lambda: NOW)._offers
     called = Answerer(pair.two, 'N0CALL', clock=lambda: NOW)
     called.start()
-    called.feed(pair.caller.start())
+    called.feed(first_call.start())
     item, = pair.one.queued()
     pushed = wire.encode(Pdu.MSG, id=item.id, offset=0, total=len(item.air), data=item.air)
     receipt = called.feed(pushed + wire.encode(Pdu.DONE))
@@ -466,7 +532,22 @@ def test_an_upload_expires_whole(tmp_path):
     assert len(pair.two.inbox()) == 1
 
 
-def test_mail_for_a_station_once_met_is_offered_first(tmp_path):
+def test_direct_credential_cache_and_miss(tmp_path):
+    pair = Pair(tmp_path, caller_mail=(), called_mail=())
+    caller, called = pair.call()
+    assert called._hello.credential == pair.one.credential.raw
+    for miss in (False, True):
+        if miss:
+            with pair.two._change() as db:
+                db.execute('delete from session')
+        caller, called = pair.call()
+        assert not caller.failure and not called.failure
+        assert called._hello.credential_hash == pair.one.credential.hash
+        assert called._hello.credential is None and caller._gave_credential == miss
+        assert pair.two.proof(called._session).credential == pair.one.credential.raw
+
+
+def test_only_mail_for_a_station_once_met_is_offered(tmp_path):
     pair = Pair(tmp_path, caller_mail=(), called_mail=())
     for n in range(60):
         pair.one.queue(Message.compose('facundo@radiopost.org', [f'u{n}@hampost.org'], 's', 'b', date=NOW - 100 + n))
@@ -482,7 +563,7 @@ def test_mail_for_a_station_once_met_is_offered_first(tmp_path):
     pair.one.queue(Message.compose('facundo@radiopost.org', ['ana@hampost.org'], 't', 'b', date=NOW + 1))
     club = Caller(pair.one, 'W1CLUB-5', clock=lambda: NOW)
     club.start()
-    assert next(iter(club._offers))[0] == pair.one.queued('ana@hampost.org')[0].id
+    assert [o[0] for o in club._offers] == [pair.one.queued('ana@hampost.org')[0].id]
 
 
 def test_a_sender_cannot_add_lines_to_the_log(tmp_path):

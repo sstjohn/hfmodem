@@ -75,7 +75,7 @@ def test_the_close_waits_for_the_answer_to_our_over_and_for_the_gateways(clock, 
             (False, None))
     assert not kc.mail_session(hs, io, client(), timeout=600)
     assert hs.calls == ["send_no_more"] and not io.steps
-    assert capsys.readouterr().out.count("operator QRT") == 1
+    assert capsys.readouterr().out.count("Closing the link. This can take up to 30 s. Ctrl-C stops at once.") == 1
 
 
 def test_a_silent_gateway_holds_the_close_only_to_its_time(clock):

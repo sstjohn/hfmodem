@@ -83,7 +83,7 @@ class Session:
             self.arriving = None
         self._frames.feed(data)
         try:
-            while not self.done and (pdu := self._frames.next()) is not None:
+            while not self.done and not self.failure and (pdu := self._frames.next()) is not None:
                 kind, fields = decode(pdu)
                 self.peer_progress += 1
                 handler = self._handlers[kind]
@@ -171,7 +171,8 @@ class Session:
             raise malformed('a piece out of its place')
         self.store.keep_piece(source, msg.id, total, held, msg.data)
         expected[2] = held + len(msg.data)
-        subject = next((entry[3] for entry in getattr(self, 'waiting', ()) if entry[1] == msg.id), '')
+        listed = next((entry for entry in getattr(self, 'waiting', ()) if entry[1] == msg.id), None)
+        subject = listed[3] if listed else ''
         self.arriving = subject or id_text(msg.id), expected[2], total
         if expected[2] < total:
             return
@@ -187,12 +188,23 @@ class Session:
             self._failed.append([msg.id, int(error.code)])
             self._note(f'could not take a message: {error}')
             return
-        self.store.receive(msg.id, air, self._session)
+        new = self.store.receive(msg.id, air, self._session,
+                                 third_party=bool(listed[6] & 8) if listed else None)
         self._stored(source, msg.id)
         self._complete.append(msg.id)
+        if not new:
+            return
         self.received.append(message)
         self.arriving = message.subject or message.id, total, total
         self._note(f'received {message.id} from {message.sender}')
+        if status := self.store.signature_status(message):
+            self._note(status)
+
+    def _delivered(self, message):
+        self.sent.append(message)
+        self._note(f'delivered {message.id}')
+        if status := self.store.signature_status(message, outgoing=True):
+            self._note(status)
 
     def _stored(self, source, content_id):
         self.store.drop_pieces(source, content_id)
@@ -206,13 +218,14 @@ class Session:
             self._send(Pdu.RECEIPT, complete=self._complete or None, failed=self._failed or None)
         self._complete, self._failed = [], []
 
-    def _send_message(self, item, offset, serial=None):
+    def _send_message(self, item, offset, serial=None, *, piece_size=PIECE, **fields):
         air = item.air
-        # The only field after data in our canonical MSG is the optional serial (key 5).
+        # Count the fields after data for the progress meter.
         tail = 0 if serial is None else 1 + len(cbor.encode(serial))
-        for start in range(offset, len(air), PIECE):
-            piece = air[start:start + PIECE]
-            self._send(Pdu.MSG, id=item.id, offset=start, total=len(air), data=piece, serial=serial)
+        tail += sum(1 + len(cbor.encode(value)) for value in fields.values())
+        for start in range(offset, len(air), piece_size):
+            piece = air[start:start + piece_size]
+            self._send(Pdu.MSG, id=item.id, offset=start, total=len(air), data=piece, serial=serial, **fields)
             end = self.written + len(self._out) - tail
             self._sending.append((end - len(piece), end, item.message.subject or item.message.id, start, len(air)))
 
@@ -248,28 +261,44 @@ def gateway(operator, called, receive=''):
         raise
 
 
+def queue_state(at, now, confirmed=False):
+    if confirmed:
+        return 'sent'
+    return 'may have been dropped' if now - at >= 30 * 86400 else 'queued'
+
+
 class Caller(Session):
     """The calling client: to another station, or to a gateway.
 
-    `direct` refuses a station that does not prove who it is; a gateway's
-    WELCOME carries no proof. `auto` is the largest message fetched unasked;
+    Only `direct=False` allows a gateway's unsigned WELCOME. Otherwise
+    the station called must prove who it is.
+    `auto` is the largest message fetched unasked;
     `want` names larger ones, by content ID, to fetch as well.
     """
 
-    def __init__(self, store, called, *, operator=None, direct=True, auto=AUTO, want=(), send=True, **kwargs):
+    def __init__(self, store, called, *, operator=None, direct=True, auto=AUTO, want=(), send=True,
+                 outgoing=None, **kwargs):
         super().__init__(store, **kwargs)
         self.called = station_call(called)
         self.operator = callsign(operator or self.credential.operator)
-        self.direct, self.auto, self.want = direct, auto, frozenset(want)
+        self.direct, self.auto, self.want = direct is not False, auto, frozenset(want)
         self.waiting = []
         self.online = None
         self.peer = None
-        # HELLO holds some forty offers, so those for whoever answers under this call come first.
-        known = store.accounts(self.called) if direct else ()
-        self._mail = {item.id: item for item in sorted(
-            store.queued() if send else (), key=lambda item: bool(known) and not any(map(item.message.addressed_to, known)))}
-        self._offers = [[item.id, len(item.air), item.priority] for item in self._mail.values()]
+        known = store.accounts(self.called) if self.direct else ()
+        queue = (store.queued() if outgoing is None else outgoing) if send else ()
+        if known:
+            queue = [item for item in queue
+                     if known.intersection(map(lowercase, item.waiting_for)) - item.message.email_targets]
+        self._mail = {item.id: item for item in queue}
+        if outgoing is None and not self.direct and store._get('offline ' + self.called):
+            for mid, (_, at) in store.deferred().items():
+                if queue_state(at, self.clock()) == 'queued':
+                    self._mail.pop(mid, None)
+        # Even the smallest offer occupies 16 bytes in HELLO.
+        self._offers = [[item.id, len(item.air), item.priority] for item in self._mail.values()][:MIN_PDU // 16]
         self._accepted, self._pending, self._claimed, self._more = {}, set(), {}, 0
+        self._pages = 0
         self._asked_more = self._proved = self._gave_credential = False
 
     def _statement(self, **form):
@@ -283,13 +312,15 @@ class Caller(Session):
     def _open(self):
         now, self._nonce = int(self.clock()), self.random(8)
         self._session = self.store.begin_session('caller', self.called, now)
-        by_hash = not self.direct and self.store.gateway_holds(self.called)
-        partials = [[content_id, held] for content_id, held in self.store.partials(DOWNLOADS)]
+        by_hash = (self.store.met(self.called, self.credential) if self.direct
+                   else self.store.gateway_holds(self.called))
+        cursor = 0 if self.direct else self.store.cursor
+        partials = [[content_id, held] for content_id, held in self._partials()]
         while True:
             signed = self._statement(time=now, nonce=self._nonce)
             hello = dict(versions=[VERSION, VERSION], role=CLIENT_ROLE, address=self.credential.address,
                          operator=self.operator, gateway=self.called, time=now, nonce=self._nonce,
-                         offers=self._offers, cursor=0 if self.direct else self.store.cursor,
+                         offers=self._offers, cursor=cursor,
                          auto=self.auto, partials=partials or None,
                          caps=self._caps(not self.direct and self.credential.expires - now < RENEW_S),
                          credential=None if by_hash else self.credential.raw,
@@ -305,6 +336,9 @@ class Caller(Session):
         self._keep_mine(signed)
         self.stage = 'HELLO sent'
         self._note(f'calling {self.called} as {self.operator}, offering {len(self._offers)} message(s)')
+
+    def _partials(self):
+        return self.store.partials(DOWNLOADS)
 
     def _on_welcome(self, welcome):
         if welcome.version != VERSION:
@@ -330,8 +364,10 @@ class Caller(Session):
     def _ready(self, welcome):
         if self.stage == 'HELLO sent':
             self._first_welcome(welcome)
-        elif not self._asked_more:
+        elif not self._asked_more or self.stage != 'waiting for requested mail':
             raise malformed('a second WELCOME')
+        self._pages += 1
+        self._asked_more = False
         self._more = welcome.more
         listed = {entry[1] for entry in welcome.waiting}
         for content_id in self._claimed.keys() - listed:
@@ -351,10 +387,11 @@ class Caller(Session):
                 self._expect(DOWNLOADS, content_id, size, claimed if claimed < size else 0)
 
     def _first_welcome(self, welcome):
-        if welcome.credential is not None or self.direct:
+        if self.direct or welcome.credential is not None or welcome.signature is not None:
             self._verify_called(welcome)
         else:
             self.store.gateway_holds(self.called, welcome.cached)
+            self.store._set('offline ' + self.called, int(not welcome.online))
         self.online = welcome.online or self.peer is not None
         offered = {offer[0]: offer[1] for offer in self._offers}
         for content_id, offset in welcome.accept:
@@ -371,9 +408,19 @@ class Caller(Session):
                 self._note(f'{self._mail[content_id].message.id} declined: {code_name(code)}')
         self.stage = 'receiving'
 
+    def _check_recipient(self, message):
+        # An office may address the mailbox through a distribution list.
+        if self.direct or self.peer is not None:
+            super()._check_recipient(message)
+
     def _verify_called(self, welcome):
         if welcome.credential is None or welcome.signature is None:
+            if welcome.credential is welcome.signature is None:
+                self._note(f'{self.called} answered unsigned. If you trust it with your whole queue, '
+                           f'use rp mail {self.called} --gateway or list the call in ALE gateways.')
             raise RadioPostError(Code.CREDENTIAL_REQUIRED, 'the station called did not prove who it is')
+        if welcome.online or welcome.more:
+            raise malformed('a direct WELCOME must cover the whole list')
         need = SEND if welcome.waiting else 0
         peer = self.offices.verify(welcome.credential, self.clock(), need)
         signed = statement(peer.address, peer.operator, self.operator, [entry[1] for entry in welcome.waiting],
@@ -415,7 +462,7 @@ class Caller(Session):
             raise malformed('DONE out of turn')
 
     def _receipt(self):
-        if not self.direct:
+        if self.peer is None:
             self.store.advance(max((entry[0] for entry in self.waiting if entry[1] in self._complete), default=0))
         super()._receipt()
 
@@ -433,13 +480,17 @@ class Caller(Session):
             self._send_message(item, self._resume(offset, item.air))
             self._pending.add(content_id)
         self._receipt()
-        wanted = [entry for entry in self.waiting if entry[1] in self._expected
+        self._request(self.waiting)
+
+    def _request(self, entries):
+        wanted = [entry for entry in entries if entry[1] in self._expected
                   and (entry[4] <= self.auto or entry[1] in self.want)]
-        more = bool(self._more) and not self._asked_more
+        more = bool(self._more) and self._pages < 64
         if wanted or more:
             serials = [entry[0] for entry in wanted if entry[0]]
             self._send(Pdu.REQUEST, send=serials or None, more=more or None,
                        ids=[entry[1] for entry in wanted if not entry[0]] or None)
+            self._listed = len(self.waiting)
             self._asked_more = more
             self.stage = 'waiting for requested mail'
         else:
@@ -449,9 +500,9 @@ class Caller(Session):
 
     def _last_turn(self):
         self._receipt()
-        self._send(Pdu.DONE)
-        self.stage = 'waiting for receipts'
-        self._close_if_settled()
+        if self._asked_more:
+            self._more = 0
+        self._request(self.waiting[self._listed:])
 
     def _on_receipt(self, receipt):
         for content_id in receipt.complete or ():
@@ -469,10 +520,10 @@ class Caller(Session):
         offered again later (RP-3 §5.5)."""
         message = self._mail[content_id].message
         if not self.online:
+            self.store.defer(content_id, self.called, int(self.clock()))
             self._note(f'{message.id} is queued at {self.called}, not sent on yet')
         elif self.store.delivered(content_id, self._session, self.peer and self.peer.address):
-            self.sent.append(message)
-            self._note(f'delivered {message.id}')
+            self._delivered(message)
 
     def _settled(self):
         return self.stage == 'waiting for receipts' and not self._pending
@@ -486,15 +537,23 @@ class Answerer(Session):
     """The station called, taking mail for its own account (RP-3 §10)."""
 
     def __init__(self, store, called, **kwargs):
+        from ..core.config import HeldMail
         super().__init__(store, **kwargs)
         self.called = station_call(called)
         self.peer = None
         self._hello = self._challenge = None
+        self.max_upload = getattr(store, 'held_mail', HeldMail()).rp_max_message_kb * 1024
         self._waiting = {}
         self._closing = False
 
     def _open(self):
         self.stage = 'waiting for HELLO'
+
+    roles = (CLIENT_ROLE,)
+    exact = False
+
+    def _lookup(self, hello):
+        return hello.credential if hello.credential is not None else self.store.cached(hello.credential_hash)
 
     def _on_hello(self, hello):
         if self._hello is not None:
@@ -502,15 +561,16 @@ class Answerer(Session):
         self._hello = hello
         if not hello.versions[0] <= VERSION <= hello.versions[1]:
             raise RadioPostError(Code.UNSUPPORTED_VERSION)
-        if hello.role != CLIENT_ROLE:
+        if hello.role not in self.roles:
             raise RadioPostError(Code.NOT_AUTHORIZED, 'this station does not forward mail')
         self._now, self._id = int(self.clock()), self.random(8)
         self._note(f'{hello.operator} calls for {hello.address}')
-        if hello.credential is None:
+        raw = self._lookup(hello)
+        if raw is None:
             self._welcome(SEND_CREDENTIAL)
             self.stage = 'waiting for the credential'
         else:
-            self._authenticate(hello.credential)
+            self._authenticate(raw)
 
     def _on_credential(self, given):
         if self.stage != 'waiting for the credential':
@@ -522,18 +582,26 @@ class Answerer(Session):
         return statement(hello.address, hello.operator, hello.gateway, [offer[0] for offer in hello.offers],
                          **form)
 
+    def _verify_caller(self, raw, need):
+        return self.offices.verify(raw, self.clock(), need)
+
     def _authenticate(self, raw):
         hello = self._hello
-        self._caller = self.offices.verify(raw, self.clock(), SEND if hello.offers else 0)
+        self._caller = self._verify_caller(raw, SEND if hello.offers else 0)
+        if hello.credential_hash is not None and self._caller.hash != hello.credential_hash:
+            raise RadioPostError(Code.CREDENTIAL_INVALID)
         if hello.signature is not None:
             signed = self._signed(time=hello.time, nonce=hello.nonce)
-            check_statement(signed, hello.signature, self._caller, self.called)
+            check_statement(signed, hello.signature, self._caller, self.called, exact=self.exact)
             try:
                 check_time(hello.time, hello.address, hello.nonce, int(self.clock()), self.store)
             except RadioPostError:
                 self._note('the clocks disagree, or this call was heard before: asking for a signature')
             else:
                 return self._ready(signed, hello.signature)
+        self._challenge_caller()
+
+    def _challenge_caller(self):
         self._challenge = self.random(16)
         self._welcome(SIGN, challenge=self._challenge)
         self.stage = 'waiting for AUTH'
@@ -542,12 +610,12 @@ class Answerer(Session):
         if self.stage != 'waiting for AUTH':
             raise malformed('AUTH out of turn')
         signed = self._signed(challenge=self._challenge)
-        check_statement(signed, auth.signature, self._caller, self.called)
+        check_statement(signed, auth.signature, self._caller, self.called, exact=self.exact)
         self._ready(signed, auth.signature)
 
     def _welcome(self, status, **fields):
         self._send(Pdu.WELCOME, version=VERSION, session=self._id, status=status, time=self._now,
-                   online=False, cached=False, **fields)
+                   online=False, cached=status == READY and self._hello.credential_hash is not None, **fields)
 
     def _ready(self, signed, signature):
         hello, self.peer = self._hello, self._caller
@@ -559,7 +627,7 @@ class Answerer(Session):
                 raise malformed('a message offered twice')
             if self.store.has(content_id):
                 decline.append([content_id, int(Code.ALREADY_HAVE)])
-            elif not 0 < size <= MAX_AIR:
+            elif not 0 < size <= self.max_upload:
                 decline.append([content_id, int(Code.TOO_LARGE)])
             elif not self.store.room(size):
                 decline.append([content_id, int(Code.QUOTA_EXCEEDED)])
@@ -613,8 +681,7 @@ class Answerer(Session):
         ours = {item.id: item for item in self._waiting.values()}
         for content_id in receipt.complete or ():
             if content_id in ours and self.store.delivered(content_id, self._session, self.peer.address):
-                self.sent.append(ours[content_id].message)
-                self._note(f'delivered {self.sent[-1].id}')
+                self._delivered(ours[content_id].message)
         for content_id, code in receipt.failed or ():
             if content_id in ours:
                 self._note(f'{ours[content_id].message.id} not taken: {code_name(code)}')

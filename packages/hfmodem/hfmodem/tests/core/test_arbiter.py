@@ -319,6 +319,18 @@ def test_a_protocol_that_composes_at_its_own_rate_reaches_the_card_at_the_cards(
     assert np.abs(sent).max() <= 1.0, f"card scale is [-1, 1]; peak {np.abs(sent).max()}"
 
 
+def test_sabir_needs_a_contact_unless_explicitly_connectionless(arb):
+    with pytest.raises(Refused, match='no matching contact'):
+        arb.submit(req(protocol='sabir'))
+    token = arb.claim_contact('sabir')
+    with pytest.raises(Refused, match='contact in progress'):
+        arb.submit(req(protocol='sabir', connectionless=True))
+    arb.release_contact('sabir', token)
+    with pytest.raises(Refused, match='no matching contact'):
+        arb.submit(req(protocol='sabir', contact_token=token))
+    assert not arb.sent
+
+
 def test_every_burst_leaves_at_the_configured_drive(arb):
     """sabir hands over a peak of 1.415 and the card rails at 1.0, so without
     this every sabir transmission clips — and ALC on a squared-off OFDM peak
@@ -332,7 +344,7 @@ def test_every_burst_leaves_at_the_configured_drive(arb):
                    ).astype(np.int16), 12000),
         ("ident", np.sin(2 * np.pi * 800 * np.arange(9600) / 48000) * 0.5, 48000),
     ):
-        arb.submit(req(protocol=name, audio=audio, rate=rate))
+        arb.submit(req(protocol=name, audio=audio, rate=rate, connectionless=True))
         _, sent = arb.audio.transmitted[-1]
         peak = float(np.abs(sent).max())
         assert abs(peak - 0.6) < 0.01, f"{name} left at {peak:.3f}, not 0.600"
@@ -999,6 +1011,30 @@ def test_the_station_id_gives_way_to_an_attended_contact_that_begins_before_it_k
     joined(bench._errand)
     assert isinstance(failures[0], Refused) and len(bench.rig.calls) == keyed
     assert bench.identity.due
+
+
+def test_an_owed_id_waits_out_a_retune_and_the_scan_waits_out_the_id(bench):
+    bench.identity = Identity('N0CALL', interval_s=0)
+    bench.submit(req(protocol='pactor'))
+    failures, scanned = [], []
+
+    def emission():
+        with bench.try_hold() as held:
+            scanned.append(held)
+        return centred(7_100_000, 500)
+    acquire = bench._acquire
+
+    def beaten(request, *, wait):
+        if request.protocol == 'ident':
+            hold = bench.try_hold()
+            assert hold.__enter__()
+            threading.Timer(.05, hold.__exit__, (None, None, None)).start()
+        return acquire(request, wait=wait)
+    bench._acquire = beaten
+    assert bench.identify_if_free(emission, done=failures.append)
+    joined(bench._errand)
+    assert failures == [None] and scanned == [True, False]
+    assert bench.last_sent['ident'] and not bench.identity.due
 
 
 @pytest.mark.parametrize('attended', [True, False])
@@ -2005,7 +2041,7 @@ def station_contact(bench, protocol, authority, mode, attended):
     assert token is not None and bench.contact_attended == attended
     named = protocol == 'rpr'
     for _ in range(4):
-        bench.submit(req(protocol=protocol, authority=authority, identifies=named))
+        bench.submit(req(protocol=protocol, authority=authority, identifies=named, contact_token=token))
         now += 30
         check_id_requests(bench, authority)
     assert bench.sent == 4 and identity.unnamed != named
@@ -2042,10 +2078,12 @@ def test_none_disables_the_station_id_even_at_contact_end(bench):
 def test_sabir_keeps_its_turn_when_the_station_id_is_due(bench):
     now = 0.
     bench.identity = Identity('W9SSJ', interval_s=25, clock=lambda: now)
+    token = bench.claim_contact('sabir')
     bench.active_protocols = lambda: ('sabir',)
     for now in (0., 30., 60., 90.):
-        bench.submit(req(protocol='sabir'))
+        bench.submit(req(protocol='sabir', contact_token=token))
         check_id_requests(bench, bench.authority())
+    bench.release_contact('sabir', token)
     bench.active_protocols = lambda: ()
     assert bench.identify_if_free(centred(7_100_000, 500))
     joined(bench._errand)

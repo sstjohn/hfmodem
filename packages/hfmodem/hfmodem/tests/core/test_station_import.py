@@ -72,7 +72,7 @@ def test_tune_cannot_move_between_check_and_key():
             r.unkey(tokens[0])
 
 
-@pytest.mark.parametrize("name", ["BateleurLink", "AleLink", "SelcallLink", "DscLink", "HfdlLink", "AirSelcalLink"])
+@pytest.mark.parametrize("name", ["BateleurLink", "AleLink", "SelcallLink", "DscLink", "FlsuLink", "HfdlLink", "AirSelcalLink"])
 def test_stream_lanes_fill_gaps(name):
     from hfmodem.station import link
     cls = getattr(link, name)
@@ -175,7 +175,7 @@ def test_ale_refuses_send_after_failed_readback():
     assert "dial" in lane._send(np.zeros(1), 8000)
 
 
-@pytest.mark.parametrize("name", ["BateleurLink", "AleLink", "SelcallLink", "DscLink", "HfdlLink", "AirSelcalLink"])
+@pytest.mark.parametrize("name", ["BateleurLink", "AleLink", "SelcallLink", "DscLink", "FlsuLink", "HfdlLink", "AirSelcalLink"])
 def test_wrong_lane_rate_is_a_runtime_error(name):
     from hfmodem.station import link
     lane = object.__new__(getattr(link, name))
@@ -185,7 +185,7 @@ def test_wrong_lane_rate_is_a_runtime_error(name):
         lane._send(np.zeros(1), 123)
 
 
-@pytest.mark.parametrize("name", ["BateleurLink", "AleLink", "SelcallLink", "DscLink", "HfdlLink", "AirSelcalLink"])
+@pytest.mark.parametrize("name", ["BateleurLink", "AleLink", "SelcallLink", "DscLink", "FlsuLink", "HfdlLink", "AirSelcalLink"])
 def test_long_gap_resets_receiver_before_new_audio(name):
     from hfmodem.station import link
     lane = object.__new__(getattr(link, name))

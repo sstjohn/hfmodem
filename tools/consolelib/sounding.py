@@ -24,13 +24,17 @@ from typing import Protocol
 from hfmodem.harrier.turns import Turns
 from hfmodem.station import rbn, wsprnet
 from hfmodem.station.pskreporter import HeardUs, Reception
+from hfmodem.station.tuning import retune
 
-from .odds import Report
+from .odds import Report, report_weight
 
 #: What each signal is, and who reports it. `console plan --sound` takes these names.
 SIGNALS = {
     'wspr': 'a WSPR transmission, reported by WSPRnet and PSKReporter listeners',
     'ft8': 'two FT8 calls, reported by PSKReporter listeners',
+    'ohfd': 'one OHFD30 beacon, reported on PSKReporter and ohfd.org',
+    'radev2': 'one RADE V2 voice test, reported on PSKReporter and FreeDV Reporter',
+    'pacev1': 'one PACE V1 voice test, reported on PSKReporter and HamDV',
     'cw': 'two CW calls, reported by Reverse Beacon Network skimmers',
     'rtty': 'two RTTY calls, reported by Reverse Beacon Network skimmers',
     'vara-chat': 'a VARA chat beacon, reported to PSKReporter by chat stations',
@@ -38,6 +42,9 @@ SIGNALS = {
     'ardop-chat': 'an ARDOP chat beacon, and whom we hear on its frequency',
     'hear-ft8': 'listening for FT8, sending nothing',
     'hear-wspr': 'listening for WSPR, sending nothing',
+    'hear-ohfd': 'listening for OHFD at all three speeds, sending nothing',
+    'hear-radev2': 'listening for RADE V2 callsigns, sending nothing',
+    'hear-pacev1': 'listening for PACE V1 callsigns, sending nothing',
     'hear-beacons': 'listening for the NCDXF beacons, sending nothing',
 }
 #: The signals whose listening WSPRnet may be told of.
@@ -65,7 +72,8 @@ def dials_for(cfg, mode, bands_m, watts, *, sends=True):
     for band in bands_m:
         try:
             dials[band] = air.dial_for(mode, band, cfg, watts)
-            why = (air.refusal(mode, dials[band], 1500, cfg, watts) or air.too_low(cfg, watts, dials[band])) if sends else None
+            hz = sum(mode.usual_hz) / 2 if not mode.clocked else 1500
+            why = (air.refusal(mode, dials[band], hz, cfg, watts) or air.too_low(cfg, watts, dials[band])) if sends else None
         except ValueError as error:
             why = str(error)
         if why:
@@ -74,26 +82,33 @@ def dials_for(cfg, mode, bands_m, watts, *, sends=True):
     return dials, left_out
 
 
-def preview(signal, bands_m, power_w, cfg):
+def preview(signal, bands_m, power_w, cfg, **options):
     """What one sounding would send on each band, before anything opens: `Sounder.preview`, or why there is none."""
     if (sounder := SOUNDERS.get(signal)) is None:
         return [dict(signal=signal, band_m=band, why_not=f'no {signal} sounder is installed') for band in bands_m]
-    return sounder.preview(bands_m, power_w, cfg)
+    return sounder.preview(bands_m, power_w, cfg, **options)
+
+
+def weak_mode(signal):
+    from hfmodem.harrier.slot import MODES
+    name = signal.removeprefix('hear-')
+    return MODES['ohfd30' if name == 'ohfd' else name]
 
 
 def slot_preview(signal, bands_m, power_w, cfg):
-    """`Sounder.preview` for the modes that go by the clock."""
+    """What Harrier would send or listen for."""
     from hfmodem.core.rig import RigError
     from hfmodem.harrier import station_runtime as air
     from hfmodem.harrier import terminal
-    from hfmodem.harrier.slot import MODES, WSPR
+    from hfmodem.harrier.slot import FT8, WSPR
     sends = not signal.startswith('hear-')
-    mode = MODES[signal.removeprefix('hear-')]
+    mode = weak_mode(signal)
     watts = air.power_for(cfg, mode, power_w)[0]
     if sends:
         try:
             air.check(cfg, mode, watts)
-        except RigError as error:
+            text = air.introductions(mode, cfg.station.mycall.upper(), cfg.station.grid, watts)[0]
+        except (RigError, ValueError) as error:
             return [dict(signal=signal, band_m=band, why_not=str(error)) for band in bands_m]
     dials, left_out = dials_for(cfg, mode, bands_m, watts, sends=sends)
     rows = []
@@ -102,11 +117,11 @@ def slot_preview(signal, bands_m, power_w, cfg):
         if band in dials:
             row['dial_hz'] = dials[band]
         if band in dials and sends:
-            call, grid = cfg.station.mycall.upper(), cfg.station.grid
             low, high = (1420, 1580) if mode is WSPR else (terminal.LOW_HZ, terminal.HIGH_HZ + 50)
-            row.update(times=1 if mode is WSPR else 2, seconds=mode.duration_s, power_w=watts,
-                       low_hz=dials[band] + low, high_hz=dials[band] + high,
-                       text=air.beacons(call, grid, watts)[0] if mode is WSPR else air.cq(call, grid))
+            if not mode.clocked:
+                low, high = (sum(mode.usual_hz) / 2 + edge for edge in mode.spread_hz)
+            row.update(times=2 if mode is FT8 else 1, seconds=mode.duration_s, power_w=watts,
+                       low_hz=dials[band] + low, high_hz=dials[band] + high, text=text)
         rows.append(row)
     return rows
 
@@ -127,7 +142,8 @@ class Sounding:
         """What this sounding says about the band, in the terms `odds` weighs."""
         from hfcapture import grid_to_latlon
         from .roster import GRID
-        found = [Report(r.at, self.band_m, r.call, grid_to_latlon(r.grid) if GRID.fullmatch(r.grid) else None)
+        found = [Report(r.at, self.band_m, r.call, grid_to_latlon(r.grid) if GRID.fullmatch(r.grid) else None,
+                        weight=report_weight(r.mode, r.snr_db))
                  for r in (*self.heard_us, *self.we_heard)]
         if not found and self.listeners:
             found = [Report(self.at, self.band_m, heard=False)]
@@ -222,6 +238,17 @@ class Asker:
     UPLOAD_S = 330
     barred = False
 
+    def gather(self, turns, asked, began, finish, so_far):
+        if began is None:
+            return finish([])
+        if hasattr(turns, 'defer'):
+            turns.defer(self, asked, began, finish, so_far)
+            return []
+        try:
+            return finish(self.ask(asked, began))
+        except KeyboardInterrupt:
+            raise Stopped(so_far(UNASKED)) from None
+
     def ask(self, asked, began):
         """Everybody who heard us since `began`, or None if PSKReporter did not say.
 
@@ -237,8 +264,19 @@ class Asker:
                 else f'PSKReporter did not answer: {asked.error}')
 
 
+@contextmanager
+def weak_reports(on, signal, cfg, report, to_wsprnet, **options):
+    from . import harrier
+    ohfd = signal.removeprefix('hear-') == 'ohfd'
+    with harrier.on_ohfd_org(None if ohfd else False, cfg) as directory:
+        if directory:
+            on.listened = lambda: directory.listening(on.station.rig.dial)
+        with harrier.reports(report, cfg, directory=directory, to_wsprnet=to_wsprnet, **options) as tell:
+            yield tell
+
+
 class SlotSounder(Asker):
-    """FT8 or WSPR on each band in turn, then one question to PSKReporter about them all.
+    """FT8, OHFD or WSPR on each band in turn, then one question to PSKReporter about them all.
 
     The station is handed back before the wait for the reports: receivers send theirs
     within five minutes of hearing us. Most WSPR receivers send theirs to WSPRnet, so a
@@ -259,55 +297,70 @@ class SlotSounder(Asker):
     def sound(self, bands_m, *, power_w, report=None, to_wsprnet=None, turns=None):
         from hfmodem.core.rig import RigError
         from hfmodem.harrier import station_runtime as air
-        from hfmodem.harrier.slot import MODES
-        from . import harrier
-        mode = MODES[self.signal]
+        from hfmodem.station import ohfd_tally
+        mode = weak_mode(self.signal)
         path, cfg, _ = station_setup(power_w)
         watts = air.power_for(cfg, mode, power_w)[0]
         turns = turns or Turns()
         try:
             air.check(cfg, mode, watts)
+            if not mode.clocked:
+                air.introductions(mode, cfg.station.mycall.upper(), cfg.station.grid, watts)
         except RigError as error:
             raise RuntimeError(str(error)) from error
         asked = self.reports(cfg.station.mycall.upper())
         dials, why_not = dials_for(cfg, mode, bands_m, watts)
         left_out = {band: f'not sounded: {why}' for band, why in why_not.items()}
         sent, ended, whole, heard, stopped = {}, {}, set(), [], False
+        beacons = {}
 
         def so_far(why=YET):
             return [replace(self.told(band, ended.get(band), sent[band], heard, asked, [], [], cfg, air),
-                            listeners=None, note=stop_note(ended, band, why)) for band in bands_m if sent.get(band)]
+                            listeners=None, note=stop_note(ended, band, why if sent[band] else ''))
+                    for band in sent if sent[band] or any(h.band_m == band for h in heard)]
         if dials:
             def session(on):
-                # The transmissions are timed by this clock, which a time server has put right.
+                # Reports and transmissions use the same clock.
                 asked.wall = on.clock
 
-                with harrier.reports(report, cfg, make=self.reporter, clock=on.clock,
-                                     to_wsprnet=to_wsprnet if self.signal == 'wspr' else False) as tell:
+                with weak_reports(on, self.signal, cfg, report, to_wsprnet if self.signal == 'wspr' else False,
+                                  make=self.reporter, clock=on.clock) as tell:
                     def take(h):
                         print(air.spell(h), flush=True)
                         heard.append(h)
                         tell(h)
-                    air.sounding(on, dials, None, heard=take, sent=sent, ended=ended,
-                                 whole=whole, turns=turns)
+                    try:
+                        air.sounding(on, dials, None, heard=take, sent=sent, ended=ended,
+                                     whole=whole, turns=turns)
+                    finally:
+                        if not mode.clocked:
+                            from hfmodem.harrier import ohfd_message
+                            for end, hz, text in on.went:
+                                msg = ohfd_message.unpack(ohfd_message.pack(text))
+                                beacons[air.band_of(hz)] = ohfd_tally.Sent(end, hz, mode.name, msg.call, msg.power_dbm)
             stopped = on_air(
                 lambda: (self.fly or fly)(cfg, path, mode, session, watts if power_w is not None else None,
                                           letting_go(turns, so_far)),
                 dials, sent, ended, left_out)
         turns.over()
         times = sorted(at for band in sent.values() for at in band)
-        found, spots, self.unanswered = None, [], ''
-        if times and not stopped:
-            try:
-                found = self.ask(asked, times[0] - mode.slot_s)
-                spots = self.ask_wsprnet(cfg.station.mycall.upper(), times) if self.wsprnet else []
-            except KeyboardInterrupt:
-                stopped = True
         if stopped:
             raise Stopped(so_far(UNASKED))
-        return [counted(self.told(band, left_out.get(band) or ended.get(band), sent.get(band), heard, asked, found,
-                                  spots, cfg, air), whole)
-                for band in bands_m if band in left_out or band in sent]
+
+        def finish(found):
+            from http.client import HTTPException
+            self.unanswered = ''
+            spots = self.ask_wsprnet(cfg.station.mycall.upper(), times) if times and self.wsprnet else []
+            for band, one in beacons.items():
+                if band in whole:
+                    try:
+                        spots.extend(ohfd_tally.receptions(one))
+                    except (OSError, ValueError, HTTPException) as error:
+                        ended[band] = stop_note(ended, band, f'ohfd.org did not answer: {error}')
+            return [counted(self.told(band, left_out.get(band) or ended.get(band), sent.get(band), heard, asked, found,
+                                      spots, cfg, air), whole)
+                    for band in bands_m if band in left_out or band in sent]
+        return self.gather(turns, asked, times[0] - mode.slot_s if times else None, finish, so_far)
 
     def ask_wsprnet(self, call, times):
         self.unanswered = ''
@@ -330,16 +383,29 @@ class SlotSounder(Asker):
             notes.append(self.unasked(asked))
         if self.unanswered:
             notes.append(self.unanswered)
-        mode, listeners = self.signal.upper(), None
+        mode, listeners = weak_mode(self.signal).name.upper(), None
+        modes = (mode, 'OHFD') if self.signal == 'ohfd' else (mode,)
         if found is not None and not self.wsprnet:
-            listeners = (mode, band) in asked.listening
+            listeners = any((name, band) in asked.listening for name in modes)
             if not listeners:
                 notes.append(f'nobody reports {mode} to PSKReporter on this band')
-        ours = [r for r in (found or []) if (r.mode, r.band_m) == (mode, band)]
-        known = {r.call for r in ours}
-        ours = [replace(r, source='PSKReporter') for r in ours]
-        ours += [replace(r, source='WSPRnet') for r in spots if r.band_m == band and r.call not in known]
+        ours = [replace(r, source='PSKReporter') for r in found or [] if r.mode in modes and r.band_m == band]
+        if self.signal == 'ohfd':
+            ours = [r for r in ours if sent[0] - 1 <= r.at.timestamp() <= sent[0] + 90]
+            ours = combined(ours, [r for r in spots if r.band_m == band])
+        else:
+            known = {r.call for r in ours}
+            ours += [replace(r, source='WSPRnet') for r in spots if r.band_m == band and r.call not in known]
         return replace(result, heard_us=ours, listeners=listeners, note='; '.join(notes))
+
+
+def combined(primary, other):
+    """One report per receiver, preferring one with a locator."""
+    found = {}
+    for r in (*primary, *other):
+        if r.call not in found or not found[r.call].grid and r.grid:
+            found[r.call] = r
+    return list(found.values())
 
 
 class Spotted:
@@ -595,16 +661,14 @@ class ChatSounder(Asker):
         if dials:
             stopped = on_air(run, dials, sent, ended, left_out)
         turns.over()
-        times, found = [at for band in sent.values() for at in band], None
-        if times and asked and not stopped:
-            try:
-                found = self.ask(asked, min(times))
-            except KeyboardInterrupt:
-                stopped = True
+        times = [at for band in sent.values() for at in band]
         if stopped:
             raise Stopped(so_far(UNASKED))
-        return [self.told(band, left_out.get(band) or ended.get(band), sent.get(band), heard.get(band, []), asked,
-                          found) for band in bands_m if band in left_out or band in sent]
+
+        def finish(found):
+            return [self.told(band, left_out.get(band) or ended.get(band), sent.get(band), heard.get(band, []), asked,
+                              found) for band in bands_m if band in left_out or band in sent]
+        return self.gather(turns, asked, min(times) if times and asked else None, finish, so_far)
 
     def beacon(self, roam, rig, said, band, dial, sent, ended, heard, turns):
         sent[band], said.wrong = [], ''
@@ -635,6 +699,7 @@ class ChatSounder(Asker):
             if rig.keyed or history().sequence > overs:
                 sent[band].append(wall)
             raise
+        roam.tick()  # the chat shows why it sent nothing on the tick after
         if self.sent_at(roam, band) == before:
             ended[band] = f'not sent: {skipped or said.wrong or "the chat did not say why"}'
         else:
@@ -682,15 +747,14 @@ def received(heard, band, air):
 
 
 class EarSounder:
-    """FT8 or WSPR heard on each band in turn. It never opens the transmitter, and asks nobody anything."""
+    """FT8, OHFD or WSPR heard on each band in turn. It never opens the transmitter, and asks nobody anything."""
     asking = 0.0
 
     def __init__(self, signal, slots, *, hear=None, clock=time.time):
-        from hfmodem.harrier.slot import MODES
         self.signal, self.slots, self.hear, self.clock = signal, slots, hear, clock
-        self.mode = MODES[signal.removeprefix('hear-')]
+        self.mode = weak_mode(signal)
         #: Up to a slot goes by before the first whole one.
-        self.minutes = (slots + 1) * self.mode.slot_s / 60
+        self.minutes = (slots + int(self.mode.clocked)) * self.mode.slot_s / 60
 
     def preview(self, bands_m, power_w, cfg):
         return slot_preview(self.signal, bands_m, power_w, cfg)
@@ -700,14 +764,14 @@ class EarSounder:
         from hfmodem.core.audio import AudioError, BurstInvalidated
         from hfmodem.core.rig import RigError
         from hfmodem.harrier import station_runtime as air
-        from . import harrier, operator
+        from . import operator
         path = operator.station_file()
         cfg, turns = config.load(path), turns or Turns()
         dials, left_out = dials_for(cfg, self.mode, bands_m, None, sends=False)
         heard, began, ended, code = [], {}, {}, 0
 
         def session(on):
-            with harrier.reports(report, cfg, to_wsprnet=to_wsprnet if self.signal == 'hear-wspr' else False) as tell:
+            with weak_reports(on, self.signal, cfg, report, to_wsprnet if self.signal == 'hear-wspr' else False) as tell:
                 def take(h):
                     print(air.spell(h), flush=True)
                     heard.append(h)
@@ -739,6 +803,115 @@ class EarSounder:
         if code >= 128:
             raise Stopped([replace(one, note='stopped while listening') for one in found if one.band_m in began])
         return found
+
+
+class VoiceSounder(Asker):
+    minutes = 1.0
+
+    def __init__(self, signal, *, reports=HeardUs, clock=time.time, sleep=time.sleep):
+        self.signal, self.reports, self.clock, self.sleep = signal, reports, clock, sleep
+        self.mode = signal.removeprefix('hear-')
+        self.sends = signal == self.mode
+        self.asking = self.UPLOAD_S / 60 if self.sends else 0.
+
+    def preview(self, bands_m, power_w, cfg, *, choices=None):
+        from . import radev2_sound as voice
+        watts = stated_power(cfg, power_w)
+        if choices is None:
+            with voice.viewer(cfg, self.mode) as client:
+                choices = {b: voice.choose(client, b, cfg, watts, self.sends, self.mode) for b in bands_m}
+        return list(voice.preview(self.signal, bands_m, cfg, watts, choices))
+
+    def sound(self, bands_m, *, power_w=None, report=None, turns=None, previewed=None):
+        from contextlib import ExitStack
+        from hfmodem.station import errand
+        from . import claim, radev2_sound as voice, harrier
+        path, cfg, watts = station_setup(power_w)
+        mode = voice.MODES[self.mode]
+        about = cfg.hamdv if mode.hamdv else cfg.freedv_reporter
+        call, turns = cfg.station.mycall.upper(), turns or Turns()
+        sent, began, ended, heard, whole = {}, {}, {}, {}, set()
+        live, listening, notes, changes = {}, set(), {}, {}
+
+        def so_far(why=YET):
+            return [Sounding(band, self.signal, datetime.fromtimestamp(start, timezone.utc),
+                             heard_us=live.get(band, []), we_heard=list(heard[band].values()),
+                             note=stop_note(changes, band, stop_note(ended, band, why if sent[band] else '')))
+                    for band, start in began.items()]
+
+        def work(station):
+            turns.halt = station.stop_transmit if self.sends else lambda: None
+            with ExitStack() as stack:
+                offer = stack.enter_context(harrier.offering(report, cfg))
+                client = viewer
+                for band in bands:
+                    if station._stop.is_set() or not turns.next(band):
+                        continue
+                    choice = voice.choose(viewer, band, cfg, watts, self.sends, self.mode)
+                    if 'why_not' in choice:
+                        left_out[band] = choice['why_not']
+                        continue
+                    dial = choice['dial_hz']
+                    if choice['listener_count']:
+                        listening.add(band)
+                    if previewed and band in previewed and previewed[band] != dial:
+                        before = f'{previewed[band] / 1000:.8g} kHz' if previewed[band] else 'no dial'
+                        changes[band] = f'preview was {before}, now {choice["dial_reason"]}'
+                        print(f'  {band} m {mode.label}: {changes[band]}', flush=True)
+                    began[band], sent[band], heard[band] = self.clock(), [], {}
+                    retune(station, dial, protocol=self.mode)
+                    if viewer and client is viewer and about.report:
+                        client = voice.reporter(cfg, dial, self.sends, self.mode)
+                        stack.callback(client.close)
+                    elif client:
+                        client.tuned(dial)
+                    try:
+                        voice.visit(station, wave, audio, band, dial, watts, turns, sent=sent, ended=ended, whole=whole,
+                                     heard=heard, client=client, offer=offer, clock=self.clock)
+                    finally:
+                        if client and sent[band]:
+                            now = datetime.fromtimestamp(self.clock(), timezone.utc)
+                            live[band] = voice.reports(viewer.roster, call, band, dial, sent[band][0], now,
+                                                       self.mode, cfg.station.grid)
+                            if not viewer.ready.is_set():
+                                notes[band] = f'{viewer.title} did not answer'
+
+        def run():
+            claim.release(path)
+            return (errand.run if self.sends else errand.receive)(cfg, path, work, hand_on=letting_go(turns, so_far))
+
+        with voice.viewer(cfg, self.mode) as viewer:
+            choices = {b: voice.choose(viewer, b, cfg, watts, self.sends, self.mode) for b in bands_m}
+            rows = self.preview(bands_m, power_w, cfg, choices=choices)
+            bands = [row['band_m'] for row in rows if not row['why_not']]
+            left_out = {row['band_m']: row['why_not'] for row in rows if row['why_not']}
+            asked = self.reports(call) if self.sends and bands else None
+            if bands:
+                wave, audio = voice.prepare(cfg, self.sends, self.mode)
+                if on_air(run, bands, sent if self.sends else began, ended, left_out):
+                    turns.over()
+                    raise Stopped(so_far(UNASKED))
+        turns.over()
+
+        def finish(found):
+            results = {r.band_m: r for r in so_far('')}
+            for band, why in left_out.items():
+                results[band] = Sounding(band, self.signal, datetime.fromtimestamp(self.clock(), timezone.utc), note=why)
+            for band, times in sent.items():
+                if not times:
+                    continue
+                result = results[band]
+                psk = [replace(r, source='PSKReporter', mode=self.mode.upper()) for r in found or []
+                       if (r.mode, r.band_m) == (mode.spotted, band)
+                       and times[0] - 1 <= r.at.timestamp() <= times[0] + 60]
+                ours = combined(result.heard_us, psk)
+                # A PSKReporter band alone cannot place a listener on this dial.
+                listeners = True if ours or band in listening else None
+                note = '; '.join(filter(None, (result.note, notes.get(band), self.unasked(asked) if found is None else '')))
+                results[band] = counted(replace(result, heard_us=ours, listeners=listeners, note=note), whole)
+            return [results[b] for b in bands_m if b in results]
+        times = [t for values in sent.values() for t in values]
+        return self.gather(turns, asked, min(times) - 1 if times else None, finish, so_far)
 
 
 class BeaconEar:
@@ -828,7 +1001,8 @@ def fly(cfg, path, mode, session, watts, hand_on):
     from hfmodem.harrier import station_runtime as air
     from . import claim
     clock = air.Clock()
-    clock.check(timecheck.SERVER)
+    if mode.clocked:
+        clock.check(timecheck.SERVER)
     claim.release(path)
     return air.fly(cfg, path, mode, session, dial_hz=None, watts=watts, clock=clock, hand_on=hand_on)
 
@@ -921,7 +1095,8 @@ def hear(cfg, path, mode, session, hand_on):
     from hfmodem.harrier import station_runtime as air
     from . import claim
     clock = air.Clock()
-    clock.check(timecheck.SERVER)
+    if mode.clocked:
+        clock.check(timecheck.SERVER)
     claim.release(path)
     return air.hear(cfg, path, mode, session, clock=clock, hand_on=hand_on)
 
@@ -929,6 +1104,8 @@ def hear(cfg, path, mode, session, hand_on):
 #: The sounders this station has, by signal.
 SOUNDERS: dict[str, Sounder] = {
     'wspr': SlotSounder('wspr', 5.0, wsprnet=wsprnet.heard_us), 'ft8': SlotSounder('ft8', 1.5),
+    'ohfd': SlotSounder('ohfd', 1.25), 'hear-ohfd': EarSounder('hear-ohfd', 130),
+    **{name: VoiceSounder(name) for name in ('radev2', 'hear-radev2', 'pacev1', 'hear-pacev1')},
     'cw': SkimmerSounder('cw', 1.5), 'rtty': SkimmerSounder('rtty', 1.0),
     'vara-chat': ChatSounder('vara-chat', 2.0), 'pactor-chat': ChatSounder('pactor-chat', 2.0),
     'ardop-chat': ChatSounder('ardop-chat', 2.0),

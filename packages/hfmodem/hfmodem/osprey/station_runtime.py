@@ -170,7 +170,9 @@ class MercuryRuntime:
             width = getattr(state, "bandwidth", state.width) if state.seed else state.width
             if state.state == "cq":
                 width = state.cq_width
-            end, reason = self.emit(audio, width, latest, not state.caller, self._ptt,
+            from hfmodem.station.bursts import carrying
+            about = carrying(burst.source, 'parity') if burst.source is not None else None
+            end, reason = self.emit(audio, width, latest, not state.caller, self._ptt, about=about,
                                     **host.binding)
         finally:
             self.transmitting = False
@@ -232,7 +234,17 @@ class MercuryRuntime:
 
     def _tell(self, way, text, at=None):
         """A line about the contact, ahead of the link events from `at` on."""
-        events = self.state.events
+        state = self.state
+        events = state.events
+        if state.active and text.startswith(('answer,', 'data,')):
+            if way == 'rx' and state.tx and (state.tx.window or state.tx.confirmed):
+                if 'still to arrive' in text or 'has all we sent' in text or 'carry on with new data' in text:
+                    text += f' ack={state.tx.confirmed + state.tx.pending - state.tx.left}'
+            elif way == 'tx' and state.rx and (state.rx.window or state.rx.delivered):
+                if (text.startswith('answer,') or 'after an answer' in text) and 'confirms the close' not in text:
+                    held = sum(len(b.data) if b.data is not None else len(b.have)*state.size
+                               for b in state.rx.window.values())
+                    text += f' ack={state.rx.delivered}+{held}'
         events.insert(len(events) if at is None else at, ("told", way, text))
 
     def _turn(self, burst):
@@ -252,7 +264,9 @@ class MercuryRuntime:
         left = state.tx.left if sent else 0
         self._link(state.heard, name, result, end, self.now)
         if sent and state.tx and state.tx.left != left:
-            state.events.append(("arrived", state.tx.left))
+            # Deliver the receipt before data from the same frame. Its callback
+            # can queue a reply, changing the total this remainder belongs to.
+            state.events.insert(at, ("arrived", state.tx.left))
         if (state.state, state.last) == was:
             return
         if not result.seed:
@@ -440,6 +454,18 @@ class Attachment:
     def disconnect(self):
         with self.runtime._lock:
             self.state.close()
+            self.runtime._publish()
+
+    def sign_off(self):
+        """Give the last bytes one turn and listen for their answer."""
+        with self.runtime._lock:
+            self.state.close(sign_off=True)
+            self.runtime._publish()
+
+    def hang_up(self):
+        """Close now, leaving behind any bytes the peer has not confirmed."""
+        with self.runtime._lock:
+            self.state.hang_up(self.runtime.now)
             self.runtime._publish()
 
     def abort(self):

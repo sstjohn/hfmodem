@@ -172,6 +172,7 @@ class MailClient:
             if outdir is not None:
                 say_written(write_inbox(session, outdir))
         else:
+            session.link_lost()
             session.store.close()
             print(f'  result: RadioPost, {len(session.sent)} sent, {len(session.received)} received'
                   + (f' — {session.failure}' if session.failure else ''), flush=True)
@@ -193,9 +194,10 @@ class MailClient:
         """The link delivered payload: feed it, transmit the answer."""
         with self._lock:
             self.delivered += len(blob)
-            if self.screen is not None and blob:
-                self.screen.delivered(blob)
+            before = self.traffic.incoming
             self._on_link_data(blob)
+            if self.screen is not None and blob:
+                self.screen.delivered(blob, self.traffic.incoming if before != self.traffic.incoming else ())
         self._drain()
 
     def _on_link_data(self, blob):
@@ -474,6 +476,8 @@ def summarize(session: B2FSession) -> str:
         action = "queued" if ours and protocol else "sent" if protocol else "said"
         lines.append(f"mail: {who} {action}: {one_line(said)}")
     for m in session.proposals:
+        if m.packed and m.packed.original_mid:
+            lines.append(f"mail: {m.mid} for remaining recipients of {one_line(m.packed.original_mid)}")
         lines.append("mail: " + _delivery(session, m))
     for msg in session.inbox:
         lines.append(f"mail: received {one_line(msg.mid)} {msg.subject!r}")
@@ -553,8 +557,9 @@ def write_inbox(session: B2FSession, outdir: str | Path) -> list[Path]:
     if session.partial_block:
         partials.append((session.in_flight[0], session.partial_block))
     store = session.inbox_store
+    store.finish(session)
     written = []
-    for msg in session.inbox:
+    for msg in session.inbox if store.room is None else ():
         p = store.saved.get(msg.mid)
         if p is None:
             p = out / f"{file_stem(msg.mid or 'NOMID')}.b2f"
@@ -566,6 +571,8 @@ def write_inbox(session: B2FSession, outdir: str | Path) -> list[Path]:
             p = out / f"{file_stem(mid or 'NOMID')}.lzh"
             write_durably(p, blob)
             written.append(p)
+        if store.room is not None:
+            return written
         store.remove_discarded(out)
         for mid, partial in partials:
             p = out / f"{file_stem(mid)}.partial.lzh"

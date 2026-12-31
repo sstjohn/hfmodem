@@ -105,7 +105,8 @@ def test_two_messages_each_way_count_to_their_sizes():
         def attach(self, client):
             super().attach(client)
             arq = self.host.arq
-            self.screen = MailScreen(client, lambda: arq.payload_ledger.reached, lambda: arq.keyed_bytes)
+            self.screen = MailScreen(client, lambda: arq.payload_ledger.reached, lambda: arq.keyed_bytes,
+                                     display_confirmed=lambda: arq.payload_ledger.in_order)
     link = Mail('W9SSJ', 'N0CALL', rms_outbox=[message('N0CALL', 'W9SSJ', n) for n in (3, 4)])
     session = B2FSession('W9SSJ', target='N0CALL', outbox=[message('W9SSJ', 'N0CALL', n) for n in (1, 2)])
     report = MailExchange(session, link, max_steps=1500).run()
@@ -125,3 +126,6 @@ def test_bytes_a_changeover_left_unanswered_count_with_the_next_that_are():
     assert ledger.reached == 0
     ledger.settle(4)
     assert ledger.confirmed == 4 and ledger.reached == 8
+    assert ledger.in_order == 0
+    assert ledger.settle_held() == b'body'
+    assert ledger.in_order == ledger.reached == ledger.confirmed == 8

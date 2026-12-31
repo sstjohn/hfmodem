@@ -4,7 +4,6 @@
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import replace
-import json
 import threading
 from types import SimpleNamespace
 
@@ -14,7 +13,8 @@ from hfhost.ptc import PtcClient
 from hfmodem.contact import pchat, vchat
 from hfmodem.contact.chat_channels import Channel
 from hfmodem.contact.chat_roam import Roam, Stack, Stopped, builtin
-from hfmodem.contact.vchat import HostError, Mailbox
+from hfmodem.contact.vchat import HostError
+from hfmodem.mailroom.chat import ChatRows
 from hfmodem.core import band
 from hfmodem.shrike.ptc import PtcHost, SimPeer
 from hfmodem.station.arbiter import ERRAND, Refused, TxArbiter, TxRequest
@@ -58,7 +58,7 @@ def private_ptc(tmp_path, **clock):
     link = pchat.PtcLink(PtcClient(Memory(host), channel=31), 'N0CALL', **clock)
     link.open(idle=True)
     said = []
-    session = pchat.chat(link, builtin('pchat20'), say=said.append, mailbox=Mailbox(tmp_path / 'vmail'),
+    session = pchat.chat(link, builtin('pchat20'), say=said.append, mailbox=ChatRows(tmp_path / 'vmail'),
                                     sleep=lambda seconds: host.tick())
     return SimpleNamespace(host=host, peer=peer, link=link, session=session, said=said)
 
@@ -175,7 +175,7 @@ def test_a_pactor_cq_owes_no_id_on_leaving(roam, desk, ptc):
         roam.tick()
     assert ptc.peer.unproto
     # A PTC job that did not name us, as an unproto broadcast's would.
-    ptc.session.client.command_socket.incoming += b'PTT ON\rPTT OFF\r'
+    ptc.session.client.direct.events.append(('keyed', 0))
     roam.tick()
     assert ptc.session.owed
     unproto = len(ptc.peer.unproto)
@@ -673,7 +673,8 @@ def test_a_refused_hop_names_the_word_it_did_not_understand(roam, suffix, word):
     roam, station, said = roam
     roam.command('/beacon hop ' + suffix)
     assert said[-1] == (f"error: didn't understand {word!r} in /beacon hop; "
-                        'use /beacon hop [auto] BANDS [vara|pactor|ardop|aether] [every MINUTES], bands named once')
+                        'use /beacon hop [auto] BANDS [vara|pactor|ardop|mercury|data2g|aether|ion|ohf2800|modem73|js8|rpr|packet|sitor|sabir] '
+                        '[every MINUTES], bands named once')
     assert not roam.hop.channels
 
 
@@ -1072,7 +1073,7 @@ def test_auto_and_verbose_follow_the_operator_and_power_reaches_the_rigs_cat(roa
 def test_one_console_has_one_parking_store_and_both_stacks_park_vmail(tmp_path, wall):
     desk = Desk(mailbox=tmp_path / 'vmail', **{BEACON: CQ_DONE})
     ptc = private_ptc(tmp_path)
-    assert desk.session.parking.store.available and not ptc.session.parking.store.available
+    assert desk.session.parking.store.available and ptc.session.parking.store.available
     roam = Roam(FakeStation(), [Stack('vara', desk.session), Stack('pactor', ptc.session, ptc=ptc.link)],
                 builtin('vchat20'), say=[].append, clock=lambda: wall[0])
     store = desk.session.parking.store
@@ -1085,8 +1086,8 @@ def test_one_console_has_one_parking_store_and_both_stacks_park_vmail(tmp_path, 
     roam.command('/status')
     assert any('VMail parking on' in line for line in ptc.said)
     assert not any('VMail parking unavailable' in line for line in ptc.said)
-    on_disk = json.loads((tmp_path / 'vmail' / 'parked-mail.json').read_text())
-    assert [(row['owner'], row['subject']) for row in on_disk['records']] == [
+    on_disk = ChatRows(tmp_path / 'vmail').records
+    assert [(row['owner'], row['subject']) for row in on_disk] == [
         ('W9SSJ', 'from vchat20'), ('N0CALL', 'from pchat20')]
 
 
@@ -1185,7 +1186,7 @@ def test_a_bare_station_broadcasts_only_in_the_active_mode(roam, desk):
     roam, _, said = roam
     desk.session.broadcast.idle = lambda **kw: None
     roam.command('/all pactor cf')
-    assert said[-1] == 'error: /all pactor goes from a pactor channel; /band N pactor moves there'
+    assert said[-1] == 'error: /all pactor needs pactor active. Use /band N pactor'
     assert desk.session.broadcast.selected is None
     roam.command('/all cf vara')
     assert desk.session.broadcast.selected == desk.flow.dial

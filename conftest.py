@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent
 
 #: Load average per core at which a live rendezvous test in this repository has
 #: already failed for want of CPU rather than for cause: 7.97 on 18 cores, with
-#: seven of `creance`'s twenty probes reporting no session established between the
+#: seven of twenty probes reporting no session established between the
 #: pair, where the same test alone passes in 27 s four times out of four. Per core
 #: so it carries to another machine.
 _CONTENDED_PER_CORE = 0.4

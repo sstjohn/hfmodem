@@ -21,7 +21,7 @@ HELP = ('/game [invite GAME [NUMBER] | accept [GAME] | is GAME | decline [GAME] 
 class Kind:
     """A game two stations can play, in `KINDS` under its name. A `match` it is given is saved when it returns."""
     name = title = ''
-    #: The other program's number for it, until a station's own game shows another.
+    #: The CHAT game number, until a station's own game shows another.
     number = None
 
     def claims(self, value):
@@ -424,7 +424,7 @@ class GameDesk:
         from .vchat import HostError
         session = self.session
         if session.client.unmarked:
-            return Sent(False, f'{session.client.peer.call} has shown no chat program; {raw} was not sent')
+            return Sent(False, f'{session.client.peer.call} has sent no CHAT records; {raw} was not sent')
         self._sending = True
         try:
             if session.client.connected and session.on_calling_channel():

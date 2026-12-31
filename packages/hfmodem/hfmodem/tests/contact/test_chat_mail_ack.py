@@ -211,11 +211,7 @@ def test_parking_queries_observe_committed_state_across_expiration_without_write
                           via='W9SSJ', subject='expires', body='body', origin='direct')
     parking.started = desk.host.client.link_generation
     writes = []
-    commit = store._commit
-    def track(data):
-        writes.append(data)
-        commit(data)
-    monkeypatch.setattr(store, '_commit', track)
+    store.room._db.set_trace_callback(lambda sql: writes.append(sql) if sql.startswith('UPDATE') else None)
     before = store.path.read_bytes()
     for at in (row['expires_unix'] - 1, row['expires_unix'] + 1):
         now[0] = at
@@ -251,7 +247,7 @@ def test_failed_durable_ack_commit_is_unknown_not_delivered(monkeypatch):
     desk, port, events, req = vmail_adapter()
     def fail(*args):
         raise OSError('disk full')
-    monkeypatch.setattr(desk.session.parking.store, 'resolve', fail)
+    monkeypatch.setattr(desk.session.parking.store, 'outcome', fail)
     desk.receive('<SMR>')
     result = terminal(port, events, req)
     assert result.state == 'unknown' and result.detail == 'disk full'

@@ -33,6 +33,10 @@ class LinkEntrance(Entrance):
     def name(self):
         return self.link.dialect
 
+    def link_busy(self):
+        return (super().link_busy() or not self.link.connected or self.link.queue_bytes > 0
+                or not self.link_events.empty())
+
     def _run(self):
         link = self.link
         try:

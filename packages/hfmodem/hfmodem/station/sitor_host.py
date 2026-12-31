@@ -10,8 +10,10 @@ import re
 import time
 import unicodedata
 
+import numpy as np
+
 from hfmodem.core.spelling import SPELLED
-from hfmodem.lanner import ita2
+from hfmodem.lanner import ita2, sitor
 from hfmodem.lanner.identity import Identity
 
 ON = ('ON', 'TRUE', 'CQ')
@@ -45,6 +47,35 @@ def telex(text):
     return re.sub(r'\+(?=\?)', '+ ', text)
 
 
+class Collective:
+    """Read complete SITOR-B lines on the shared capture, off the ARQ thread."""
+
+    def __init__(self, receive):
+        self.receive = receive
+        self.cursor = None
+
+    def __call__(self, at, samples, gap):
+        rate = sitor.FS
+        if gap or self.cursor is None:
+            self.cursor = sitor.Resume()
+            self.audio = np.empty(0, np.float32)
+            self.next = at + rate
+            self.done = 0
+        end = at + len(samples)
+        self.audio = np.concatenate((self.audio, samples))
+        if end < self.next:
+            return
+        sitor.transmissions(self.audio, origin=end - len(self.audio), resume=self.cursor, final=False)
+        self.next = end + rate
+        self.audio = self.audio[-7 * rate:]
+        while self.done < len(self.cursor.texts) - int(self.cursor.locked):
+            _, text = self.cursor.texts[self.done]
+            self.done += 1
+            self.receive(text.strip())
+        if self.done >= 64 and not self.cursor.locked:
+            self.cursor = None
+
+
 class SitorHost:
     def __init__(self, modem, emit, *, say=print, clock=time.monotonic):
         self.modem, self.link, self.emit, self.say, self.clock = modem, modem.link, emit, say, clock
@@ -67,6 +98,7 @@ class SitorHost:
         self._wrote = None                      # when our last text still without its `over` was queued
         self._naming = self._named_last = False
         self._after = 0                         # characters queued behind our callsign
+        self._written = self._delivered = 0
         self._shown = (0, 0.)
         self._closing = False
 
@@ -97,9 +129,13 @@ class SitorHost:
         elif ev.kind == 'SENDING':
             self._idle = None
             self._line()
-        elif ev.kind == 'DELIVERED' and self._naming:
-            self._naming, self._named_last = False, True
-            self.emit('line', 'IDENTIFIED')
+        elif ev.kind == 'DELIVERED':
+            if self._naming:
+                self._naming, self._named_last = False, True
+                self.emit('line', 'IDENTIFIED')
+            if self._written > self._delivered:
+                self._delivered = self._written
+                self.emit('delivered', self._delivered)
         elif ev.kind == 'TX_REFUSED':
             self.say(f'SITOR-A: a burst was not sent: {ev.text}')
         elif ev.kind == 'ENDED':
@@ -208,6 +244,7 @@ class SitorHost:
 
     def _forget(self):
         """Drop the text that waits, but not our callsign."""
+        self._written = self._delivered
         text = self._held if self._lost else self.link.forget()
         kept = ''
         if self._naming:
@@ -276,8 +313,10 @@ class SitorHost:
             self.emit('line', 'WRONG')
 
     def _write(self, text):
+        size = len(text.encode())
         text = telex(text)
         if text and self.link.linked and not self._closing:
+            self._written += size
             self._named_last = False
             self._after += len(text)
             if self._lost:

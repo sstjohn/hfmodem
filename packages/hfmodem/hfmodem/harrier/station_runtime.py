@@ -18,7 +18,7 @@ from itertools import count
 import numpy as np
 
 from hfmodem.core import timecheck
-from hfmodem.core.audio import BurstInvalidated, StreamLane
+from hfmodem.core.audio import BurstInvalidated, StreamLane, arm_notice
 from hfmodem.core.band import AMATEUR_HF_BANDS, QSY_TOLERANCE_HZ
 from hfmodem.core.cat import power_scale
 from hfmodem.core.config import clamp_power, spell_power
@@ -28,12 +28,12 @@ from hfmodem.core.regulatory import Emission, NotPermitted
 from hfmodem.core.rig import RigError
 from hfmodem.harrier.calls import Calls, standard
 from hfmodem.harrier.message import unpack as ft8_unpack
-from hfmodem.harrier import ohfd_message
+from hfmodem.harrier import ohfd, ohfd_message
 from hfmodem.harrier.ohfd_message import POWERS_DBM
 from hfmodem.harrier.ohfd_message import series as counted
 from hfmodem.harrier.ohfd_message import unpack as ohfd_unpack
 from hfmodem.harrier.ramp import nearest_dbm
-from hfmodem.harrier.slot import FT8, MODES, READY_S, WSPR, Anytime, Heard, Listener, Mode, clock_remark, pack, render
+from hfmodem.harrier.slot import FT8, MODES, READY_S, WSPR, Anytime, Decoder, Heard, Listener, Mode, clock_remark, pack, render
 from hfmodem.harrier.turns import Turns
 from hfmodem.harrier.wspr_message import POWERS
 from hfmodem.harrier.wspr_message import unpack as wspr_unpack
@@ -41,10 +41,13 @@ from hfmodem.station import borrowed, errand, ohfd_org, power, pskreporter
 from hfmodem.station.arbiter import LIVE, MissedIndex, Refused, TxRequest, longest_burst_s
 from hfmodem.station.tuning import retune
 
-#: The most of a transmission given up to a late start. The rest goes out in its place.
+#: The most a busy computer may delay a whole transmission; receivers still find it in its slot.
+SLIP_S = 1.0
+#: Time to get the next try to the card.
+SLIP_LEAD_S = 0.1
+#: The most of an immediate FT8 transmission given up to a late start.
 LATE_S = 2.0
-#: How long after the usual end of a transmission the FT8 decoder waits: long enough for
-#: most clocks, and short enough to answer in the next slot.
+#: How long after the last on-time symbol to look again for late FT8 signals.
 FT8_LATE_S = 1.1
 #: What a slow beacon mode may stay keyed beyond its own length before the watchdog ends it.
 OVER_S = 3.0
@@ -264,22 +267,40 @@ def spot(h) -> pskreporter.Spot | None:
 
 #: ohfd.org's names for the measurements a message can carry.
 _MEASURED = dict(volts="voltage_v", temp="temp_c", hpa="pressure_hpa", humidity="humidity_pct", wind="wind_kt",
-                 alt="altitude_m", speed="speed_kt", course="course_deg", alarm="alarm_flags", status="status_bits",
-                 category="category")
+                 alt="altitude_m", speed="speed_kt", course="course_deg")
+_CODES = dict(sub="grid8_suffix", alarm="alarm_flags", category="category", mode="mode", activity="activity_ref",
+              lat="lat_sub7", lon="lon_sub7", status="check_in_status", sub_id="sub_id", reason="reason",
+              severity="severity", needs="needs_mask", headcount="headcount_bucket", net="net_mode", aux="aux11")
 
 
 def _telemetry(schema: int, said: dict[str, str]) -> dict:
-    told = {_MEASURED[name]: float(value) for name, value in said.items() if name in _MEASURED}
+    told = {_MEASURED[name]: float(value) for name, value in said.items() if name in _MEASURED and value != "?"}
+    told |= {_CODES[name]: int(value) for name, value in said.items() if name in _CODES and value != "?"}
     told |= {name: said[name] for name in ("tag", "text") if said.get(name)}
     if caps := said.get("caps"):
         told["caps"] = sum(1 << ohfd_message.CAPS.index(cap) for cap in caps.split(","))
-    kind = ohfd_message.SCHEMAS[schema][0]
-    if kind == "balloon":
-        told["gps_live"] = "fix" in said
-    elif kind == "telemetry":
-        told |= dict(channels=[int(said.get(c, 0)) for c in "abcd"], digital_bits=int(said.get("bits", 0)))
-    elif kind == "raw" and "bits" in said:
-        told["bits38"] = said["bits"]
+    if schema == 1:
+        gps = said.get("gps")
+        told.update(gps_live=gps is not None and gps != "stale", gps_stale=gps == "stale")
+        if told["gps_live"]:
+            told["gps_even_sec"] = int(gps)
+    elif schema == 3:
+        told.update(channels=[int(said[c]) for c in "abcd"], digital_bits=int(said["bits"]))
+    elif schema == 7:
+        sub = told["sub_id"]
+        if sub == 0 and said["target"] != "?":
+            told["target_call"] = said["target"]
+        elif sub == 1 and "voltage_v" in told:
+            told["battery_v"] = told.pop("voltage_v")
+        elif sub == 2:
+            told["call_suffix"] = said["suffix"]
+        elif sub == 7:
+            told["bits35"] = said["bits"]
+    if "freq" in said and said["freq"] != "?":
+        index = int(said["freq"])
+        prefix = "net_" if schema == 7 else ""
+        told[prefix + "freq_idx"] = index
+        told[prefix + "freq_hz"] = ohfd_message.frequency_hz(index)
     return told
 
 
@@ -288,11 +309,9 @@ def ohfd_spot(h) -> ohfd_org.Spot | None:
     if not h.mode.startswith("ohfd") or h.dial_hz is None or not h.sure:
         return None
     try:
-        bits = ohfd_message.pack(h.message)
-        said = ohfd_unpack(bits)
-        schema, fields = ohfd_message.payload(bits)
-        return ohfd_org.Spot(said.call, ohfd_message.ssid(bits), h.mode.upper(), round(h.dial_hz + h.offset_hz), h.snr_db,
-                             round(h.slot + MODES[h.mode].duration_s), said.grid, said.power_dbm, schema,
+        schema, fields = ohfd_message.payload(h.bits)
+        return ohfd_org.Spot(h.call, ohfd_message.ssid(h.bits), h.mode.upper(), round(h.dial_hz + h.offset_hz), h.snr_db,
+                             round(h.slot + MODES[h.mode].duration_s), h.grid, h.power_dbm, schema,
                              _telemetry(schema, fields))
     except ValueError:
         return None
@@ -309,10 +328,81 @@ def js8_spot(message, dial_hz) -> pskreporter.Spot | None:
         return None
 
 
+class _Slots(Listener):
+    def _read(self, begun, start, lead):
+        focus = self.partner if self.search == "partner" else None
+        if focus and round(focus.slot / FT8.slot_s) % 2 != round(begun / FT8.slot_s) % 2:
+            return []
+        label = f"{self.mode.name} slot={begun:.3f} pass={self.search}"
+        self.emit(f"{label} begin={self.clock():.6f}")
+        heard = super()._read(begun, start, lead, focus_hz=focus.offset_hz if focus else None,
+                              check_clock=self.search in ("late", "wspr"))
+        self.emit(f"{label} end={self.clock():.6f}")
+        return [h for h in heard if h.call == focus.call] if focus else heard
+
+
+class _Receiver:
+    def __init__(self, mode, call, search):
+        self.name, self.calls, self.search = mode.name, Calls(call), search
+        self.visit = None
+        self.partner = None
+
+    def __call__(self, visit, dial, samples, now, partner, correction, emit):
+        mode = MODES[self.name]
+        if self.visit != visit or (self.search == "partner" and self.partner != partner.call):
+            self.visit = visit
+            if mode.clocked:
+                self.ear = _Slots(mode, CARD_RATE_HZ, dial_hz=dial)
+                self.ear.calls = self.calls
+                self.ear.search = self.search
+            else:
+                self.ear = Anytime(CARD_RATE_HZ, dial_hz=dial, mode=mode)
+        ear = self.ear
+
+        def clock():
+            return time.monotonic() + correction
+
+        def log(line):
+            emit((visit, line))
+
+        if mode is FT8:
+            late = FT8_LATE_S if self.search == "late" else 0
+            if self.search == "partner":
+                if self.partner != partner.call:
+                    self.partner = partner.call
+                    self.calls.learn(self.partner)
+                late = partner.dt_s or 0
+            ear.due_s = mode.start_s + mode.duration_s + late
+        if mode.clocked:
+            ear.partner, ear.emit, ear.clock = partner, log, clock
+            heard = ear.push(samples, now)
+        else:
+            heard = []
+            step = round(ohfd.LOOK_S * CARD_RATE_HZ)
+            while len(samples):
+                n = step - ear._samples % step
+                chunk, samples = samples[:n], samples[n:]
+                end = now - len(samples) / CARD_RATE_HZ
+                if len(chunk) == n:
+                    label = f"{mode.name} slot={end:.3f} pass=band"
+                    log(f"{label} begin={clock():.6f}")
+                heard += ear.push(chunk, end)
+                if len(chunk) == n:
+                    log(f"{label} end={clock():.6f}")
+        if heard or ear.clock_off_s is not None:
+            emit((visit, (heard, ear.clock_off_s)))
+
+
+def receiver(mode, call, say):
+    searches = ("partner", "band", "late") if mode is FT8 else (mode.name,)
+    return Decoder(say, *(_Receiver(mode, call, search) for search in searches))
+
+
 class OnAir:
     """One mode on one dial: sends in the slots it is told to, and hears in the rest."""
 
-    def __init__(self, station, mode: Mode, *, watts: float | None = None, low=False, clock=time.time, say=print):
+    def __init__(self, station, mode: Mode, *, watts: float | None = None, low=False,
+                 clock=time.time, say=print, decoder=None):
         self.station, self.mode, self.watts = station, mode, watts
         #: Whether `watts` is below the radio's lowest setting and is made by lowering the audio.
         self.low = low
@@ -335,7 +425,14 @@ class OnAir:
         #: Called each time received audio has been read.
         self.listened = lambda: None
         self._told = False
-        self._calls = Calls(self.call)
+        self.partner: Heard | None = None
+        self._visit = 0
+        self._seen = {}
+        self.decoder = decoder or receiver(mode, self.call, say)
+        self.due_s = (min(mode.slot_s, mode.start_s + mode.duration_s +
+                          (FT8_LATE_S if mode is FT8 else Listener.LATE_S)) if mode.clocked
+                      else 2 * mode.duration_s + ohfd.LOOK_S)
+        self._prepared = {}
         station.details = []
         self._lost = 0
         self._lane = station.audio.subscribe(StreamLane(CARD_RATE_HZ, depth=65536))
@@ -346,10 +443,8 @@ class OnAir:
         self._lane.poll()
         self._next = None
         self.dial_hz = self.station.rig.dial()
-        self._ear = (Listener(self.mode, CARD_RATE_HZ, dial_hz=self.dial_hz,
-                              late_s=FT8_LATE_S if self.mode is FT8 else Listener.LATE_S)
-                     if self.mode.clocked else Anytime(CARD_RATE_HZ, dial_hz=self.dial_hz, mode=self.mode))
-        self._ear.calls = self._calls
+        self._visit += 1
+        self.partner = None
 
     def tune(self, dial_hz: int) -> None:
         if self.low and (why := too_low(self.station.cfg, self.watts, dial_hz)):
@@ -380,19 +475,24 @@ class OnAir:
     def begins(self, slot: int) -> float:
         return slot * self.mode.slot_s
 
-    def next_slot(self) -> int:
+    def next_slot(self, now=None) -> int:
         """The next slot a whole transmission still fits."""
-        return math.ceil((self.clock() + READY_S - self.mode.start_s) / self.mode.slot_s)
+        now = self.clock() if now is None else now
+        return math.ceil((now + READY_S - self.mode.start_s) / self.mode.slot_s)
 
-    def open_slot(self) -> int | None:
+    def open_slot(self, now=None) -> int | None:
         """The slot to hand a transmission over for now, up to `LATE_S` after its start."""
-        now, mode = self.clock(), self.mode
+        now, mode = self.clock() if now is None else now, self.mode
         slot = math.ceil((now + READY_S - mode.start_s - LATE_S) / mode.slot_s)
-        return slot if now >= self.begins(slot) + mode.start_s - 2 * READY_S else None
+        card = self.station.audio
+        lead = (card.loop_lat or 0) / CARD_RATE_HZ + max(self.station.cfg.rig.ptt.settle_s,
+                                                         arm_notice(card.blocksize) / CARD_RATE_HZ)
+        # Leave a poll and the cost of admission before the card needs the waveform.
+        return slot if now >= self.begins(slot) + mode.start_s - lead - .12 else None
 
     def listen(self) -> list[Heard]:
         """Who was heard in the slots that ended since the last call, ourselves aside."""
-        audio, heard = self.station.audio, []
+        audio = self.station.audio
         for chunk in self._lane.poll():
             samples, end = chunk.samples, chunk.at + len(chunk.samples)
             if self._next is not None and chunk.at > self._next:
@@ -401,20 +501,53 @@ class OnAir:
                 gap = min(chunk.at - self._next, round(2 * self.mode.period_s * CARD_RATE_HZ))
                 samples = np.concatenate([np.zeros(gap, np.float32), samples])
             self._next = end
-            heard += self._ear.push(samples,
-                                    self.clock() - (audio.sample_now() - end) / CARD_RATE_HZ)
+            now = self.clock() - (audio.sample_now() - end) / CARD_RATE_HZ
+            correction = self.clock() - time.monotonic()
+            for lane, reader in enumerate(self.decoder.readers):
+                if reader.search != "partner" or self.partner:
+                    self.decoder.put(lane, self._visit, self.dial_hz, samples, now, self.partner, correction)
             self.listened()
-        if heard and self.station.rig.dial() != self.dial_hz:
-            # Which dial these were heard on is no longer certain.
-            heard = [replace(h, dial_hz=None) for h in heard]
-            self.moved()
-            self.say(f"the dial has moved to {self.dial_hz / 1e3:g} kHz")
-        off = self._ear.clock_off_s
-        if off is not None and not self._told:
-            self.say(clock_remark(off) + "; `hfmodem clock --set` sets it from WWV")
-        if heard or off is not None:
-            self._told = off is not None
-        return [h for h in heard if h.call != self.call]
+        return self.received()
+
+    def received(self) -> list[Heard]:
+        heard = []
+        for visit, item in self.decoder.poll():
+            if isinstance(item, str):
+                self.station.details.append(item)
+                continue
+            found, off = item
+            if visit == self._visit:
+                if found and self.station.rig.dial() != self.dial_hz:
+                    found = [replace(h, dial_hz=None) for h in found]
+                    self.moved()
+                    self.say(f"the dial has moved to {self.dial_hz / 1e3:g} kHz")
+                if off is not None and not self._told:
+                    self.say(clock_remark(off) + "; `hfmodem clock --set` sets it from WWV")
+                self._told = off is not None
+            for h in found:
+                if h.call == self.call:
+                    continue
+                if self.mode is FT8:
+                    key = visit, h.slot
+                    seen = self._seen.setdefault(key, set())
+                    if h.bits in seen:
+                        continue
+                    seen.add(h.bits)
+                    if len(self._seen) > 16:
+                        del self._seen[next(iter(self._seen))]
+                heard.append(h)
+        return heard
+
+    def finish(self, heard):
+        """Collect the last listening interval only after all scheduled keying."""
+        deadline = time.monotonic() + 5
+        while self.decoder.pending and not self.decoder.failed and not self.stopped:
+            for h in self.received():
+                heard(h)
+            if time.monotonic() >= deadline:
+                self.say("decoder still busy, last reports incomplete")
+                break
+            time.sleep(.01)
 
     def wait(self, seconds: float) -> None:
         audio = self.station.audio
@@ -435,7 +568,7 @@ class OnAir:
                 if lost > 0:
                     self.say(f"the computer was busy: {lost / CARD_RATE_HZ * 1e3:.0f} ms of received audio lost")
                 return
-            self.wait(min(left, 0.25))
+            self.wait(min(left, .02 if self.mode is FT8 else .25))
 
     def next_text(self, texts, n: int) -> str:
         """What to send as transmission `n`, with the radio set to the power that it states.
@@ -449,35 +582,66 @@ class OnAir:
         # Where two WSPR messages take turns, each power gets both of them.
         return texts[(rounds + step if self.mode.clocked else n) % len(texts)]
 
-    def send(self, text: str, slot: int, hz: float, *, given_up=lambda: False, keyed=lambda: None) -> bool:
-        """Key one message in its slot. False if the slot was too far gone to use; a mode
-        without slots begins late instead.
+    def prepare(self, text: str, hz: float):
+        key = text, hz
+        if key not in self._prepared:
+            bits = pack(self.mode, text)
+            audio = render(self.mode, bits, hz, CARD_RATE_HZ).audio
+            if len(self._prepared) >= (6 if self.mode is FT8 else 1):
+                del self._prepared[next(iter(self._prepared))]
+            self._prepared[key] = bits, audio
+        return self._prepared[key]
 
-        `given_up` is asked last of all before the key goes down, and `keyed` is told once it is."""
+    def send(self, text: str, slot: int, hz: float, *, manual=True, given_up=lambda: False, keyed=lambda: None) -> bool:
+        """Only an immediate FT8 command can join a slot already in progress."""
         def admit():
             if why := given_up() or self.stopped and "stopped":
                 raise Refused(str(why))
-        bits = pack(self.mode, text)
-        audio = render(self.mode, bits, hz, CARD_RATE_HZ).audio
+
+        def missed(seconds):
+            nonlocal slip
+            slip += seconds + SLIP_LEAD_S
+            if slip <= SLIP_S:
+                return True
+            line = f"{self.mode.name} computer too late by {(slip - SLIP_LEAD_S) * 1000:.0f} ms, nothing sent"
+            self.station.details.append(f"due={begins:.6f} {line}")
+            self.say(line)
+            return False
+
+        arbiter, cfg, card = self.station.arbiter, self.station.cfg, self.station.audio
+        begins = self.begins(slot) + self.mode.start_s
+        join = manual and self.mode is FT8 and self.clock() + READY_S > begins
+        bits, audio = self.prepare(text, hz)
         if self.low:
             audio = self._lowered(audio)
-        arbiter, cfg = self.station.arbiter, self.station.cfg
-        begins, ready = self.begins(slot) + self.mode.start_s, READY_S
+        settle = cfg.rig.ptt.settle_s
+        ready, slip = READY_S, 0.
         while True:
-            late = max(0.0, self.clock() + ready - begins)
-            if late > LATE_S and self.mode.clocked:
-                self.say(f"too late for {dt.datetime.fromtimestamp(self.begins(slot), dt.timezone.utc):%H:%M:%S}; "
-                         "nothing sent")
+            now = self.clock()
+            late = max(0.0, now + ready - begins) if join or not self.mode.clocked else slip
+            if join and late > LATE_S:
+                self.say(f"too late by {late * 1000:.0f} ms, nothing sent")
                 return False
-            card = self.station.audio
+            key = begins + late - settle - (card.loop_lat or 0) / CARD_RATE_HZ
+            if now > key and self.mode.clocked and not join:
+                if missed(now - key):
+                    continue
+                return False
             at = round(card.sample_now() + (begins + late - self.clock()) * CARD_RATE_HZ)
+
+            def ptt(on):
+                if on:
+                    key = self.clock()
+                    sound = key + (at - card.sample_now()) / CARD_RATE_HZ
+                    self.station.details.append(f"{self.mode.name} due={begins:.6f} key={key:.6f} "
+                                                f"sound={sound:.6f} sample={at}")
+                    keyed()
+
             request = TxRequest(
                 priority=LIVE, seq=self.sent, protocol=self.mode.name,
-                audio=_from(audio, late) if self.mode.clocked else audio, rate=CARD_RATE_HZ, at=at,
+                audio=_from(audio, late) if join else audio, rate=CARD_RATE_HZ, at=at,
                 emission=emission(self.mode, self.station.rig.dial(), hz, self.watts),
-                settle_s=cfg.rig.ptt.settle_s, admit=admit,
-                key_limit_s=key_limit_s(self.mode, cfg.rig.ptt.settle_s), gaps_ok=True,
-                on_ptt=lambda on: on and keyed())
+                settle_s=settle, admit=admit, key_limit_s=key_limit_s(self.mode, settle), gaps_ok=True, on_ptt=ptt)
             if self.halted.is_set():
                 raise RigError("stopped")
             if self.may_send_on is not None and band_of(request.emission.dial_hz) not in self.may_send_on:
@@ -486,10 +650,16 @@ class OnAir:
             try:
                 arbiter.submit(request)
                 break
-            except MissedIndex:
+            except MissedIndex as exc:
+                if self.mode.clocked and not join:
+                    if missed(exc.shortfall / CARD_RATE_HZ):
+                        continue
+                    return False
                 ready += READY_S
             except Refused as exc:
                 raise RigError(str(exc)) from exc
+        if late:
+            self.say(("the computer was busy: " if slip else "") + f"started {late * 1000:.0f} ms late")
         self.sent += 1
         self.went.append((self.clock(), request.emission.dial_hz + hz, text))
         self._lost = card.air_lost
@@ -525,17 +695,25 @@ def series(air: OnAir, texts, hz: float, *, times: int | None, every: int, heard
     in the others and for one slot after the last. `texts` are as for `OnAir.next_text`."""
     slot = air.next_slot()
     for n in count() if times is None else range(times):
-        air.until(air.begins(slot) + air.mode.start_s - 2 * READY_S, heard)
         if air.stopped:
             break
         text = air.next_text(texts, n)
+        if air.mode.clocked:
+            air.prepare(text, hz)
+        air.until(air.begins(slot) + air.mode.start_s - 2 * READY_S, heard)
+        if air.stopped:
+            break
         air.say(f"sending {n + 1}" + (f" of {times}" if times else "")
                 + (f" at {spell_power(air.watts)}" if air.ramp else "") + f": {text}")
-        air.send(text, slot, hz)
+        if air.mode is FT8:
+            air.send(text, slot, hz, manual=False)
+        else:
+            air.send(text, slot, hz)
         slot = max(slot + every, air.next_slot())
     if not air.stopped and every > 1:
         ends = air.begins(slot - every + 2)
-        air.until(ends + max(0, air._ear.due_s - air.mode.slot_s) + 0.3, heard)
+        air.until(ends + max(0, air.due_s - air.mode.slot_s) + 0.3, heard)
+    air.finish(heard)
     return air.sent
 
 
@@ -569,7 +747,7 @@ def sounding(air: OnAir, dials: dict[int, int], hz: float | None, *, heard,
     """Name ourselves on each band's dial and listen there.
 
     FT8 listens for a slot first and then calls CQ twice, on `hz` or in the widest space
-    it found. WSPR sends once. Each transmission is followed by a slot of listening.
+    it found. WSPR and OHFD send once. Each transmission is followed by listening.
     `sent` is given, as they happen, the times each band's transmissions began, whole or cut
     short, so a fault or a stop leaves them known. `ended` says why a band was cut short, and `whole` is given the
     bands a whole transmission went out on. `turns` is asked before each band, and may leave one at any moment."""
@@ -592,22 +770,38 @@ def sounding(air: OnAir, dials: dict[int, int], hz: float | None, *, heard,
             return True
 
         def take(h):
-            taken.append(h.offset_hz + 25)
+            if h.dial_hz == dial:
+                taken.append(h.offset_hz + 25)
             heard(h)
         if air.mode is FT8:
             slot = air.next_slot()
-            hear_until(air, turns, band_m, air.begins(slot) + air._ear.due_s + 0.3, take)
+            hear_until(air, turns, band_m, air.begins(slot) + air.due_s + 0.3, take)
             texts, at = [cq(call, grid)] * 2, hz or clear_hz(taken)
-        else:
+        elif air.mode is WSPR:
             texts, at = beacons(call, grid, air.watts)[:1], hz or anywhere(WSPR)
+        else:
+            from hfmodem.core import busy
+            from hfmodem.station import skimmed
+            air.set_power()
+            texts = introductions(air.mode, call, grid, air.watts)[:1]
+            at = hz or sum(air.mode.usual_hz) / 2
+            skimmed.listen(air.station, skimmed.SETTLE_S, lambda: left(air, turns, band_m, ended))
+            samples = skimmed.listen(air.station, skimmed.SENSE_S, lambda: left(air, turns, band_m, ended))
+            if left(air, turns, band_m, ended):
+                continue
+            if busy.is_busy(samples, CARD_RATE_HZ, tuple(at + edge for edge in air.mode.spread_hz))[0]:
+                ended[band_m] = "not sent: the channel was busy"
+                hear_until(air, turns, band_m, air.clock() + air.due_s, take)
+                continue
         for text in texts:
             slot = air.next_slot()
+            air.prepare(text, at)
             hear_until(air, turns, band_m, air.begins(slot) + air.mode.start_s - 2 * READY_S, take)
             if left(air, turns, band_m, ended) or moved():
                 break
             air.say(f"{band_m} m, {(air.dial_hz + at) / 1e6:.6f} MHz: sending {text}")
             try:
-                went = air.send(text, slot, at, given_up=lambda: turns.left(band_m),
+                went = air.send(text, slot, at, manual=False, given_up=lambda: turns.left(band_m),
                                 keyed=lambda: sent[band_m].append(air.begins(slot)))
             except (BurstInvalidated, RigError):
                 if not turns.left(band_m):
@@ -624,9 +818,11 @@ def sounding(air: OnAir, dials: dict[int, int], hz: float | None, *, heard,
                 if went:
                     sent[band_m].pop()
                 break
-            hear_until(air, turns, band_m, air.begins(slot + 1) + air._ear.due_s + 0.3, take)
+            hear_until(air, turns, band_m, air.begins(slot + 1) + air.due_s + 0.3, take)
             if left(air, turns, band_m, ended):
                 break
+
+    air.finish(heard)
 
 
 def listening(air: OnAir, dials: dict[int, int], slots: int, *, heard, began: dict[int, float],
@@ -639,14 +835,21 @@ def listening(air: OnAir, dials: dict[int, int], slots: int, *, heard, began: di
             continue
         air.tune(dial_hz)
         dial, slot = air.dial_hz, math.ceil(air.clock() / air.mode.slot_s)
-        began[band_m] = air.begins(slot)
-        air.say(f"{band_m} m, dial {dial / 1e3:g} kHz: listening for {slots * air.mode.slot_s / 60:g} min")
-        hear_until(air, turns, band_m, air.begins(slot + slots - 1) + air._ear.due_s + 0.3, heard)
+        if not air.mode.clocked:
+            began[band_m] = air.clock()
+            air.say(f"{band_m} m, dial {dial / 1e3:g} kHz: listening for {slots} s")
+            hear_until(air, turns, band_m, began[band_m] + slots, heard)
+        else:
+            began[band_m] = air.begins(slot)
+            air.say(f"{band_m} m, dial {dial / 1e3:g} kHz: listening for {slots * air.mode.slot_s / 60:g} min")
+            hear_until(air, turns, band_m, air.begins(slot + slots - 1) + air.due_s + 0.3, heard)
         if left(air, turns, band_m, ended):
             continue
         if (now := air.station.rig.dial()) != dial:
             ended[band_m] = f"cut short: the dial was moved to {now / 1e3:g} kHz"
             air.say(f"{band_m} m {ended[band_m]}")
+
+    air.finish(heard)
 
 
 def unhurried(cfg, mode: Mode):
@@ -660,7 +863,11 @@ def hear(cfg, path, mode: Mode, session, *, clock=time.time, say=print, hand_on=
     """Take the station's receiver and run `session(air)`. The transmitter is never opened.
 
     With `hand_on` the radio is borrowed: see `Station.borrow`."""
-    return errand.receive(unhurried(cfg, mode), path, lambda station: session(OnAir(station, mode, clock=clock, say=say)), hand_on=hand_on)
+    def work(station):
+        return session(OnAir(station, mode, clock=clock, say=say, decoder=decoder))
+
+    with receiver(mode, cfg.station.mycall.upper(), say) as decoder:
+        return errand.receive(unhurried(cfg, mode), path, work, hand_on=hand_on)
 
 
 def fly(cfg, path, mode: Mode, session, *, dial_hz: int | None, watts: float | None = None,
@@ -701,7 +908,7 @@ def fly(cfg, path, mode: Mode, session, *, dial_hz: int | None, watts: float | N
                 say("warning: the radio's power did not read, so nothing will put it back afterwards")
             station.borrow(found=borrowed.Found(power_w=was))
 
-        on = OnAir(station, mode, watts=watts, clock=clock, say=say)
+        on = OnAir(station, mode, watts=watts, clock=clock, say=say, decoder=decoder)
         on.ramp, drive = ramp, station.arbiter.drive
 
         def set_power(step: float | None = watts) -> None:
@@ -729,9 +936,13 @@ def fly(cfg, path, mode: Mode, session, *, dial_hz: int | None, watts: float | N
         set_power(*ramp[:1])
         if on.low and not ramp:
             say(f"the radio is at {spell_power(cfg.lowest_power_w)}, and the audio is lowered for an expected {spell_power(watts)}")
-        session(on)
+        try:
+            session(on)
+        finally:
+            on.received()
 
-    return errand.run(unhurried(cfg, mode), path, work, hand_on=hand_on)
+    with receiver(mode, cfg.station.mycall.upper(), say) as decoder:
+        return errand.run(unhurried(cfg, mode), path, work, hand_on=hand_on)
 
 
 def anywhere(mode: Mode) -> float:

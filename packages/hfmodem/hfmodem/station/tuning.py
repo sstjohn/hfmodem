@@ -6,14 +6,14 @@ from __future__ import annotations
 import time
 from contextlib import nullcontext
 
-from hfmodem.core import keying
+from hfmodem.core import dialcheck, keying, rxwidth
 from hfmodem.core.band import QSY_TOLERANCE_HZ, centre_hz
 from hfmodem.core.rig import RigError
 from hfmodem.core.rigs import RIGS
 
 
 def tune(station, hz, *, deadline, check=lambda: None, say=print, bandwidth=500, lane=None,
-         retuned=lambda: None, error=RuntimeError):
+         retuned=lambda: None, error=RuntimeError, report_filter=None):
     """Tune, set packet mode and its filters, then read dial, mode and filters back.
 
     The caller holds the arbiter's retune lease. Raises `error` unless the
@@ -32,58 +32,70 @@ def tune(station, hz, *, deadline, check=lambda: None, say=print, bandwidth=500,
                     rig.cat.clock() + max(0., deadline-time.monotonic()) * 48000) as cat_held:
                 if not cat_held:
                     raise error('station CAT lease refused')
-                check()
+                def guard():
+                    check()
+                    if time.monotonic() >= deadline:
+                        raise error('station tune readback deadline expired')
+
+                guard()
                 attempted = True
-                rig.tune(centre_hz(hz))
-                if rig.cat.set_mode(packet, 0 if 'rx_width_hz' in profile else desired_width) is False:
-                    if rig.model != 'generic':
+                moved = rig.tune(centre_hz(hz))
+                asynchronous = getattr(rig, 'asynchronous', False)
+
+                def confirm():
+                    guard()
+                    dial = rig.dial() if asynchronous else rig.cat.freq()
+                    if asynchronous and rig.dial_provenance != 'read':
+                        return
+                    if abs(dial - hz) > QSY_TOLERANCE_HZ:
+                        rig.tune(centre_hz(hz))
+                        if abs(rig.cat.freq() - hz) > QSY_TOLERANCE_HZ:
+                            raise error('station tune readback failed')
+
+                if moved is None:
+                    confirm()
+
+                def read():
+                    try:
+                        return rig.cat.receiver_filters()[0]
+                    except RigError as exc:
+                        if not asynchronous and rig.model != 'generic':
+                            raise
+                        say(f'warning: CAT mode/filter readback unavailable ({exc}); requested packet mode unverified')
+
+                def write(name, width):
+                    if rig.cat.set_mode(name, width) is False and rig.model != 'generic':
                         raise error('station CAT refused packet mode')
-                if rig.model == 'ftdx10':
-                    from hfmodem.core.ftdx10 import filter_commands
-                    for command in filter_commands(profile):
-                        rig.cat.write(command)
-                    # The band's filter stack answers setters before it
-                    # settles. Recheck authority throughout that interval.
-                    settle = time.monotonic() + 1.
-                    while time.monotonic() < settle:
-                        check()
-                        if time.monotonic() >= deadline:
-                            raise error('station band setup deadline expired')
-                        time.sleep(max(0., min(.05, settle-time.monotonic())))
-                try:
-                    mode, roof = rig.cat.receiver_filters()
-                except RigError as exc:
-                    if not getattr(rig, "asynchronous", False) and rig.model != 'generic':
-                        raise
-                    say(f'warning: CAT mode/filter readback unavailable ({exc}); requested packet mode unverified')
-                    mode, roof = None, None
-                read = rig.dial if getattr(rig, "asynchronous", False) else rig.cat.freq
-                dial = read()
-                assumed = getattr(rig, "asynchronous", False) and rig.dial_provenance != 'read'
-                if not assumed and abs(dial - hz) > QSY_TOLERANCE_HZ:
-                    rig.tune(centre_hz(hz))     # The mode change can have moved it.
-                    dial = read()
-                if rig.model == 'generic' and mode is not None and mode.mode != packet:
-                    say(f'warning: the radio reads {mode.mode}; set {packet} on it by hand')
-                    mode = None
-                if (not assumed and abs(dial - hz) > QSY_TOLERANCE_HZ
-                        or mode is not None and rig.model != 'generic'
-                        and (mode.mode != packet or (mode.passband_hz or 0) < 500)):
-                    raise error('station tune/mode/filter readback failed')
-                if rig.model == 'ftdx10':
-                    shift = rig.cat.read('IS0;', 'IS0')
-                    if (mode.passband_hz != desired_width or roof != profile['roofing_hz']
-                            or shift != f"0{profile['if_shift_hz']:+05d}"):
-                        raise error('station band filter/roofing/shift readback failed')
-                check()
-                if time.monotonic() >= deadline:
-                    raise error('station tune readback deadline expired')
+
+                if profile.get('rx_filters'):
+                    from hfmodem.core.rxreadiness import RadioMode
+                    exchange = dialcheck.raw_exchange(rig.cat)
+                    if (profile['answers_vs'] and rig.cat.read('VS;', 'VS') != '0'
+                            or dialcheck.raw_mode(exchange, 'C', confirm, check=guard) != 'C'):
+                        raise error('station VFO/mode readback failed')
+                    try:
+                        rxwidth.apply_filter(exchange, profile, rxwidth.listening(profile),
+                                             shift='if_shift_hz' in profile, check=guard)
+                    except RigError as exc:
+                        raise error(f'station band filter/roofing/shift readback failed: {exc}') from exc
+                    mode = RadioMode(packet, desired_width, '')
+                else:
+                    mode = dialcheck.mode(packet, desired_width, read, write, after=confirm, check=guard)
+                    if rig.model == 'generic' and mode is not None and mode.mode != packet:
+                        say(f'warning: the radio reads {mode.mode}; set {packet} on it by hand')
+                        mode = None
+                    if mode is not None and rig.model != 'generic' and (
+                            mode.mode != packet or (mode.passband_hz or 0) < 500):
+                        raise error('station tune/mode/filter readback failed')
+                guard()
                 if mode is not None and mode.passband_hz < int(bandwidth):
                     say(f'warning: rig passband {mode.passband_hz} Hz is narrower than '
                         f'the {bandwidth} Hz session')
         finally:
             if attempted:
                 retuned()
+    if report_filter is not None:
+        report_filter(mode.passband_hz if mode else None)
     return dict(verified=(mode is not None and
                 (not getattr(rig, "asynchronous", False) or rig.dial_provenance == 'read')),
                 atu_match_known=False)

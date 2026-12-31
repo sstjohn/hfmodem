@@ -36,7 +36,9 @@ def raw(owner, seconds=1):
         for _ in range(seconds):
             session.stop.clear()
             owner.state.clock.now += 1
-            session._capture(np.full((48000, 1), .125, np.float32), 48000, NS(), False)
+            now = owner.state.clock.now
+            times = NS(inputBufferAdcTime=now - 1, currentTime=now)
+            session._capture(np.full((48000, 1), .125, np.float32), 48000, times, False)
             bounded(session._receive)
             assert session.receive_failure is None
             flush_all(owner.state)
@@ -235,8 +237,8 @@ def test_voice_adc_loss_preserves_absolute_contact_bounds(voice_owner, stage4, t
     session = owner.session
     rate = runtime.RATE
     n = rate // 4
-    first = NS(inputBufferAdcTime=100., currentTime=100.) if timestamped else NS()
-    second = NS(inputBufferAdcTime=101., currentTime=101.) if timestamped else NS()
+    first = NS(inputBufferAdcTime=100., currentTime=100.25) if timestamped else None
+    second = NS(inputBufferAdcTime=101., currentTime=101.25) if timestamped else None
     session._capture(np.full((n, 1), .125, np.float32), n, first, False)
     flush_all(stage4)
     select(owner)

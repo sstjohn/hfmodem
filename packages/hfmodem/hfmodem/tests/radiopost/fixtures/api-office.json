@@ -1,0 +1,3406 @@
+{
+  "radiopost_vectors": "Post office API: applications and the operator endpoints",
+  "format": 1,
+  "specs": {
+    "RP-5": "§3.2, §6.1, §6.7, §7",
+    "RP-0": "§9.2"
+  },
+  "made_by": "tools/vectors/make.py",
+  "rule": "As in api-exchanges.json: each exchange is a request to the post office at its clock and its answer, compared as JSON values. Application IDs, codes and tokens come from the published stream in the order drawn; a credential issued is new bytes from the post office's key (`po:radiopost.org`) for the application's or enrollment's device key.",
+  "context": {
+    "post_office": "radiopost.org",
+    "operators": [
+      "KK4ODA"
+    ],
+    "applications": "open",
+    "next_serial": 1050,
+    "codes_at_start": {
+      "7Q4F-AZ9K": {
+        "address": "facundo@radiopost.org",
+        "operator": "KK4ODA",
+        "flags": 2,
+        "expires": 1794096000
+      }
+    },
+    "cases": "Each case starts from the same post office, except where it says: the applications closed, or other operators. A note that a callsign becomes an operator's adds it to the operators from then on."
+  },
+  "story": [
+    {
+      "note": "José applies for jose@radiopost.org from his laptop, and asks how it stands."
+    },
+    {
+      "at": 1794494400,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/applications",
+        "body": {
+          "address": "jose@radiopost.org",
+          "operator": "N5CALL",
+          "name": "José Pérez",
+          "contact": "jose.perez@example.net",
+          "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+          "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+        }
+      },
+      "response": {
+        "status": 202,
+        "body": {
+          "application": "ap_uLlzQGd0WRe67exop0woBg",
+          "status": "pending",
+          "expires": 1797086400
+        }
+      }
+    },
+    {
+      "at": 1794494460,
+      "who": "José's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/applications/ap_uLlzQGd0WRe67exop0woBg"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "application": "ap_uLlzQGd0WRe67exop0woBg",
+          "status": "pending",
+          "expires": 1797086400
+        }
+      }
+    },
+    {
+      "note": "Facundo, KK4ODA, the operator, logs in: his token may use the operator endpoints."
+    },
+    {
+      "at": 1794498000,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+          "expires": 1794498300
+        }
+      }
+    },
+    {
+      "at": 1794498000,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+          "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+          "signature": "rTwEpukm9wTJLh6R7QESlzaUMNm3FXnJYKOxjHJr-IFY0Mtf42O-hZ3tB7Cncs1zhDITc5hV1-T1Y7l4KINlCA"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_skMsW9nGmZM8RzzMKhc16yRv",
+          "expires": 1794501600,
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "flags": 3,
+          "office": true
+        }
+      }
+    },
+    {
+      "at": 1794498001,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/office/status",
+        "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "accounts": 1,
+          "applications": 1,
+          "codes": 0,
+          "sessions": 0
+        }
+      }
+    },
+    {
+      "at": 1794498002,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/office/applications",
+        "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "applications": [
+            {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "pending",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "received": 1794494400,
+              "expires": 1797086400
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "He has checked N5CALL's licence and approves, with the usual flags."
+    },
+    {
+      "at": 1794498100,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+        "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+        "body": {
+          "decision": "approve"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "application": "ap_uLlzQGd0WRe67exop0woBg",
+          "status": "approved",
+          "address": "jose@radiopost.org",
+          "operator": "N5CALL",
+          "name": "José Pérez",
+          "contact": "jose.perez@example.net",
+          "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+          "received": 1794494400,
+          "decided": 1794498100,
+          "flags": 3
+        }
+      }
+    },
+    {
+      "note": "José's laptop asks again, takes its credential and logs in with it."
+    },
+    {
+      "at": 1794498160,
+      "who": "José's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/applications/ap_uLlzQGd0WRe67exop0woBg"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "application": "ap_uLlzQGd0WRe67exop0woBg",
+          "status": "approved",
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq9d40BxprbIU0CQNYQBKAZ0YI-eQqMIxgzw64Agms99FHMh8PHLqtqmEvjnIu8wGOJY8fZp1chdQKTFhdWoZCm_rxWWeSev0dt9YO3w0"
+        }
+      }
+    },
+    {
+      "at": 1794498170,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+          "expires": 1794498470
+        }
+      }
+    },
+    {
+      "at": 1794498170,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq9d40BxprbIU0CQNYQBKAZ0YI-eQqMIxgzw64Agms99FHMh8PHLqtqmEvjnIu8wGOJY8fZp1chdQKTFhdWoZCm_rxWWeSev0dt9YO3w0",
+          "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+          "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+          "expires": 1794501770,
+          "address": "jose@radiopost.org",
+          "operator": "N5CALL",
+          "flags": 3
+        }
+      }
+    },
+    {
+      "note": "Facundo makes a code for his own tablet, which enrolls with it (RP-5 §6.1)."
+    },
+    {
+      "at": 1794498200,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/office/codes",
+        "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+        "body": {
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "flags": [
+            "receive"
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "code": "9KTX-NGP3",
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "flags": 2,
+          "expires": 1795103000,
+          "operates": true
+        }
+      }
+    },
+    {
+      "at": 1794498300,
+      "who": "Facundo's tablet",
+      "request": {
+        "method": "POST",
+        "path": "/enroll",
+        "body": {
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "code": "9KTX-NGP3",
+          "device": "q7O8gAmcRYbdIXkWcpnZecUyH_DJcPY0M3Zh9Zextl8",
+          "signature": "cwQ-FGjFBMph6X-rZPP27aG_mFigpKEVwXFbIh9LvqZ7zOzvgiMHMWGjLXzVoIOsgzbM4lkjcoMsVWxIjkJPAw"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIKuzvIAJnEWG3SF5FnKZ2XnFMh_wyXD2NDN2YfWXsbZfBhpq9d78BxprbIX8CQJYQOfXfOo4HjyG1lQKmGn-rwQcq-CRcbzNCIEjDX3HAm8J9WFXfcLCZw1DVFf7tX35FUx_xTTT6A7qX_ldLzZhzwE"
+        }
+      }
+    },
+    {
+      "note": "Lena applies; no licence in her name holds N6CALL, so Facundo declines."
+    },
+    {
+      "at": 1794498400,
+      "who": "Lena's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/applications",
+        "body": {
+          "address": "lena@radiopost.org",
+          "operator": "N6CALL",
+          "name": "Lena Ortiz",
+          "contact": "lena@example.org",
+          "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+          "signature": "E6UVYvJ0ztHtVYlGbdfopXa8gwqiqn7HxT1946nFdq0jgX99_6dGtGV_mMhsUTtmFugTOiF10Rbq-kC_h8V9DQ"
+        }
+      },
+      "response": {
+        "status": 202,
+        "body": {
+          "application": "ap_QxZ69YO9jwOAXWSxImKbrg",
+          "status": "pending",
+          "expires": 1797090400
+        }
+      }
+    },
+    {
+      "at": 1794498500,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/office/applications/ap_QxZ69YO9jwOAXWSxImKbrg",
+        "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+        "body": {
+          "decision": "decline",
+          "text": "N6CALL is not licensed to Lena Ortiz."
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "application": "ap_QxZ69YO9jwOAXWSxImKbrg",
+          "status": "declined",
+          "address": "lena@radiopost.org",
+          "operator": "N6CALL",
+          "name": "Lena Ortiz",
+          "contact": "lena@example.org",
+          "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+          "received": 1794498400,
+          "decided": 1794498500,
+          "text": "N6CALL is not licensed to Lena Ortiz."
+        }
+      }
+    },
+    {
+      "at": 1794498600,
+      "who": "Lena's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/applications/ap_QxZ69YO9jwOAXWSxImKbrg"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "application": "ap_QxZ69YO9jwOAXWSxImKbrg",
+          "status": "declined",
+          "text": "N6CALL is not licensed to Lena Ortiz."
+        }
+      }
+    },
+    {
+      "note": "Ruth applies. Facundo cannot tell from the licence database alone that she holds N7CALL, so he sends a code by post to the address on her licence."
+    },
+    {
+      "at": 1794499400,
+      "who": "Ruth's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/applications",
+        "body": {
+          "address": "ruth@radiopost.org",
+          "operator": "N7CALL",
+          "name": "Ruth Bell",
+          "contact": "ruth.bell@example.com",
+          "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+          "signature": "3ZcgfsuwgeGL__XODw2L2cMYqT4d6PxFzbAVnfZueVTDR-Wl3j3JsGaqcWZeu68V7aqruPO-T-P3O_8aH4qYDg"
+        }
+      },
+      "response": {
+        "status": 202,
+        "body": {
+          "application": "ap_rfmChLNSNcScx5UZBKxuPw",
+          "status": "pending",
+          "expires": 1797091400
+        }
+      }
+    },
+    {
+      "at": 1794499500,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/office/applications/ap_rfmChLNSNcScx5UZBKxuPw",
+        "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+        "body": {
+          "decision": "postcard"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "application": "ap_rfmChLNSNcScx5UZBKxuPw",
+          "status": "postcard",
+          "address": "ruth@radiopost.org",
+          "operator": "N7CALL",
+          "name": "Ruth Bell",
+          "contact": "ruth.bell@example.com",
+          "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+          "received": 1794499400,
+          "decided": 1794499500,
+          "code": "WKJV-CU7D",
+          "code_expires": 1797091500
+        }
+      }
+    },
+    {
+      "at": 1794499600,
+      "who": "Ruth's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/applications/ap_rfmChLNSNcScx5UZBKxuPw"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "application": "ap_rfmChLNSNcScx5UZBKxuPw",
+          "status": "postcard"
+        }
+      }
+    },
+    {
+      "note": "Five days later the card arrives, and Ruth enrolls with its code."
+    },
+    {
+      "at": 1794926400,
+      "who": "Ruth's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/enroll",
+        "body": {
+          "address": "ruth@radiopost.org",
+          "operator": "N7CALL",
+          "code": "WKJV-CU7D",
+          "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+          "signature": "U7md4_vrsXQFLbLvrVdxSawrqJIg8A0F1gn0xzETMV28fNg-gD4sRS1gyBZEQ1Pd1cgMw08wvw2HCPbdrLpODg"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQcA3JydXRoQHJhZGlvcG9zdC5vcmcEZk43Q0FMTAVYICv1tREsgVP8OhUkggKmGFjwBAR5ZUuZ8JgkNAojCKaOBhpq_GdABxprcw5ACQNYQBz73NaOeF7TMeIER882UQp1cMJhMBZpzje-Oqg0ixF39zqswuFbC5Y9zjszXm_-DKDzo39MXN50ivroif6dsQY"
+        }
+      }
+    },
+    {
+      "note": "A new token for Facundo; he makes a code for a shelter's role mailbox."
+    },
+    {
+      "at": 1794926500,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "QRp5ATWQ5VJ7XZLwi46gWEYGFjN-U4deypAwvXmlkuM",
+          "expires": 1794926800
+        }
+      }
+    },
+    {
+      "at": 1794926500,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+          "nonce": "QRp5ATWQ5VJ7XZLwi46gWEYGFjN-U4deypAwvXmlkuM",
+          "signature": "Y4MKrNnEKNDXX6k8RLM0I6OZiEIIakuaHw6hroh5lSZhD1kablaVC4JJizXi9wwWIrZ4E9P-f4-0B86nseoXDg"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_szAAaV4ZvCcUHXSRznTqBaUm",
+          "expires": 1794930100,
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "flags": 3,
+          "office": true
+        }
+      }
+    },
+    {
+      "at": 1794926501,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/office/codes",
+        "authorization": "Bearer tok_szAAaV4ZvCcUHXSRznTqBaUm",
+        "body": {
+          "address": "shelter5@radiopost.org",
+          "operator": "N5CALL",
+          "flags": [
+            "send",
+            "receive",
+            "role"
+          ],
+          "name": "Shelter 5"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "code": "UNR6-8DP4",
+          "address": "shelter5@radiopost.org",
+          "operator": "N5CALL",
+          "flags": 7,
+          "expires": 1795531301
+        }
+      }
+    },
+    {
+      "note": "Facundo's tablet is lost: he revokes it, and it can no longer log in."
+    },
+    {
+      "at": 1794926600,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/office/revoke",
+        "authorization": "Bearer tok_szAAaV4ZvCcUHXSRznTqBaUm",
+        "body": {
+          "device": "q7O8gAmcRYbdIXkWcpnZecUyH_DJcPY0M3Zh9Zextl8"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "revoked": [
+            1051
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794926601,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/office/accounts",
+        "authorization": "Bearer tok_szAAaV4ZvCcUHXSRznTqBaUm"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "accounts": [
+            {
+              "address": "facundo@radiopost.org",
+              "waiting": 0,
+              "credentials": [
+                {
+                  "serial": 1051,
+                  "operator": "KK4ODA",
+                  "device": "q7O8gAmcRYbdIXkWcpnZecUyH_DJcPY0M3Zh9Zextl8",
+                  "flags": 2,
+                  "expires": 1802274300,
+                  "revoked": true
+                }
+              ]
+            },
+            {
+              "address": "jose@radiopost.org",
+              "waiting": 0,
+              "credentials": [
+                {
+                  "serial": 1050,
+                  "operator": "N5CALL",
+                  "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+                  "flags": 3,
+                  "expires": 1802274100,
+                  "revoked": false
+                }
+              ],
+              "name": "José Pérez"
+            },
+            {
+              "address": "ruth@radiopost.org",
+              "waiting": 0,
+              "credentials": [
+                {
+                  "serial": 1052,
+                  "operator": "N7CALL",
+                  "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+                  "flags": 3,
+                  "expires": 1802702400,
+                  "revoked": false
+                }
+              ],
+              "name": "Ruth Bell"
+            },
+            {
+              "address": "shelter5@radiopost.org",
+              "waiting": 0,
+              "credentials": [],
+              "name": "Shelter 5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794926602,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/office/applications",
+        "authorization": "Bearer tok_szAAaV4ZvCcUHXSRznTqBaUm"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "applications": [
+            {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "approved",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "received": 1794494400,
+              "decided": 1794498100,
+              "flags": 3
+            },
+            {
+              "application": "ap_QxZ69YO9jwOAXWSxImKbrg",
+              "status": "declined",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "name": "Lena Ortiz",
+              "contact": "lena@example.org",
+              "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+              "received": 1794498400,
+              "decided": 1794498500,
+              "text": "N6CALL is not licensed to Lena Ortiz."
+            },
+            {
+              "application": "ap_rfmChLNSNcScx5UZBKxuPw",
+              "status": "postcard",
+              "address": "ruth@radiopost.org",
+              "operator": "N7CALL",
+              "name": "Ruth Bell",
+              "contact": "ruth.bell@example.com",
+              "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+              "received": 1794499400,
+              "decided": 1794499500,
+              "code": "WKJV-CU7D",
+              "code_expires": 1797091500
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794926603,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/office/status",
+        "authorization": "Bearer tok_szAAaV4ZvCcUHXSRznTqBaUm"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "accounts": 4,
+          "applications": 0,
+          "codes": 1,
+          "sessions": 0
+        }
+      }
+    },
+    {
+      "at": 1794926700,
+      "who": "Facundo's tablet",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "g3eRjWM6rYTcsm_Ft0opUWb8FD8Nv5kNaBf9-XpaDSQ",
+          "expires": 1794927000
+        }
+      }
+    },
+    {
+      "at": 1794926700,
+      "who": "Facundo's tablet",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIKuzvIAJnEWG3SF5FnKZ2XnFMh_wyXD2NDN2YfWXsbZfBhpq9d78BxprbIX8CQJYQOfXfOo4HjyG1lQKmGn-rwQcq-CRcbzNCIEjDX3HAm8J9WFXfcLCZw1DVFf7tX35FUx_xTTT6A7qX_ldLzZhzwE",
+          "nonce": "g3eRjWM6rYTcsm_Ft0opUWb8FD8Nv5kNaBf9-XpaDSQ",
+          "signature": "iQ0Zp_uROBM03tgRNNPmqf8tEkeNvPARtEj05h_ARFE8f1fTYPBfLucpUSBjzAjgUT70i8QISLa35Gy8SE-vBg"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "type": "about:blank",
+          "title": "Credential revoked",
+          "status": 422,
+          "code": 5,
+          "name": "credential-revoked"
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "what": "a post office that takes no applications",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "an address at another post office's domain",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@hampost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "y_izpkGj7AKI44Xx7fRVMMw_AxsEz1Ce99Qg_omQIDNdgu37qFAugKPZW_hkSb5Y93fzj_SRF-nr9FpRIXvdAg"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "an address that is an account already",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "facundo@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "AbxkVaBoPmZs6VGnF9uMkQaM_Oc2flym7hXMnhG4KKAxXBuYICYV8LFQzqC-yyo-VHiIFUs35TZNZABoOSXuAQ"
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "type": "about:blank",
+              "title": "Already have",
+              "status": 409,
+              "code": 14,
+              "name": "already-have"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "an address in capitals",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "Jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "Fy6cfWLoLFM6t9MSYC27z_Mb2ldp8sNVQ7rd1upQS5UqIssU3oojM12kU8vm9L1aez2_TdXpaP8cFOcbKV4GBA"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a callsign with an SSID",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL-1",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "kNQTQQLeAxU7VRQLZtvtZkxitc1VY8a6KuGRbY2qsjVfBgg8Y2aPIjqBMxhbgG0pRjpNNN2e7bActKDTxy2YAA"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "no contact address",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "signed for another post office's base URL",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "kt5Avs4d8dk-xg2XcQpubyslpgDSnzCT1yVAUF9Polpk25oLlZxJa-XTwbMG7dArE5sMaAxVL6UbeP79DFG3AQ"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "type": "about:blank",
+              "title": "Signature invalid",
+              "status": 422,
+              "code": 8,
+              "name": "signature-invalid"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "an address asked for by an application still pending",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+            }
+          },
+          "response": {
+            "status": 202,
+            "body": {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "pending",
+              "expires": 1797086400
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "Lena's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N6CALL",
+              "name": "Lena Ortiz",
+              "contact": "lena@example.org",
+              "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+              "signature": "fUS9wq_wA-_ZQnSuRWSc37STx-8vEOxBGrSmPw29YDelR7PLY5E-HR6gcthJdrm-REYVZhumhxjDzNr4WYapBA"
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "type": "about:blank",
+              "title": "Already have",
+              "status": 409,
+              "code": 14,
+              "name": "already-have"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a pending application forgotten after 30 days, then made again",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+            }
+          },
+          "response": {
+            "status": 202,
+            "body": {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "pending",
+              "expires": 1797086400
+            }
+          }
+        },
+        {
+          "at": 1797086399,
+          "who": "José's laptop",
+          "request": {
+            "method": "GET",
+            "path": "/applications/ap_uLlzQGd0WRe67exop0woBg"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "pending",
+              "expires": 1797086400
+            }
+          }
+        },
+        {
+          "at": 1797086400,
+          "who": "José's laptop",
+          "request": {
+            "method": "GET",
+            "path": "/applications/ap_uLlzQGd0WRe67exop0woBg"
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "type": "about:blank",
+              "title": "Unknown message",
+              "status": 404,
+              "code": 15,
+              "name": "unknown-message"
+            }
+          }
+        },
+        {
+          "at": 1797086400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+            }
+          },
+          "response": {
+            "status": 202,
+            "body": {
+              "application": "ap_OD3-Cg96Lc0uvRtfwJARWg",
+              "status": "pending",
+              "expires": 1799678400
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "an unknown application",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "GET",
+            "path": "/applications/ap_AAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "type": "about:blank",
+              "title": "Unknown message",
+              "status": 404,
+              "code": 15,
+              "name": "unknown-message"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a user who is not an operator",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "Shelter 3 (N3CALL)",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "Shelter 3 (N3CALL)",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "TqxWfE31N87vDNgZeYWYw_ag5KAAh8aFl6h_hu4CxhJjyHEiVGaoyE8-P6SkI7_7D_5YvUIAxM9nkJzHyCbIBA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "shelter3@radiopost.org",
+              "operator": "N3CALL",
+              "flags": 7
+            }
+          }
+        },
+        {
+          "at": 1794494401,
+          "who": "Shelter 3 (N3CALL)",
+          "request": {
+            "method": "GET",
+            "path": "/office/status",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34"
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a credential from another post office, with an operator's callsign",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "Ana's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "Ana's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERIQhnQCgWFGoAQECGQfRA29hbmFAaGFtcG9zdC5vcmcEZk4wQ0FMTAVYINZYGmp6E9hGqIstIDsd-4fjW8LAtFA6wT9WvKLoCs6cBhpq5oEABxprXSgACQNYQGvdZL0i0sKBC212pHzKv5W30mP1nXgXfU7UtznsYIX3yGN8pm2aQ0y6lxy9W8xT6Q6NDG33zbEPbC9Q6KjemwE",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "8UHPKRaWYnMmEGbb2tBpNHFTJD_Wp8AkwZRGUySy6MhOdIFObcH7KG-CrgixOG0WIy4BvKmxoyWllF6hWWY9DA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "ana@hampost.org",
+              "operator": "N0CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794494401,
+          "who": "Ana's laptop",
+          "request": {
+            "method": "GET",
+            "path": "/office/status",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34"
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a gateway's credential, with an operator's callsign",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494401,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "GET",
+            "path": "/office/status",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34"
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "no token",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "nobody",
+          "request": {
+            "method": "GET",
+            "path": "/office/applications"
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 401,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a post office that offers no operator endpoints",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794494401,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "GET",
+            "path": "/office/status",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34"
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "type": "about:blank",
+              "title": "Unknown message",
+              "status": 404,
+              "code": 15,
+              "name": "unknown-message"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "an application decided twice",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+            }
+          },
+          "response": {
+            "status": 202,
+            "body": {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "pending",
+              "expires": 1797086400
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+              "expires": 1794494710
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+              "signature": "rTwEpukm9wTJLh6R7QESlzaUMNm3FXnJYKOxjHJr-IFY0Mtf42O-hZ3tB7Cncs1zhDITc5hV1-T1Y7l4KINlCA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_skMsW9nGmZM8RzzMKhc16yRv",
+              "expires": 1794498010,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494411,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "decision": "decline",
+              "text": "No."
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "declined",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "received": 1794494400,
+              "decided": 1794494411,
+              "text": "No."
+            }
+          }
+        },
+        {
+          "at": 1794494412,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "decision": "approve"
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "type": "about:blank",
+              "title": "Already have",
+              "status": 409,
+              "code": 14,
+              "name": "already-have"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "decisions with the gateway flag, without a reason, unknown, missing; an unknown ID",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+            }
+          },
+          "response": {
+            "status": 202,
+            "body": {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "pending",
+              "expires": 1797086400
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+              "expires": 1794494710
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+              "signature": "rTwEpukm9wTJLh6R7QESlzaUMNm3FXnJYKOxjHJr-IFY0Mtf42O-hZ3tB7Cncs1zhDITc5hV1-T1Y7l4KINlCA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_skMsW9nGmZM8RzzMKhc16yRv",
+              "expires": 1794498010,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494411,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "decision": "approve",
+              "flags": [
+                "send",
+                "gateway"
+              ]
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494412,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "decision": "decline"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494413,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "decision": "maybe"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494414,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {}
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494420,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_AAAAAAAAAAAAAAAAAAAAAA",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "decision": "approve"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "type": "about:blank",
+              "title": "Unknown message",
+              "status": 404,
+              "code": 15,
+              "name": "unknown-message"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "approving an address that has become an account since",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+            }
+          },
+          "response": {
+            "status": 202,
+            "body": {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "pending",
+              "expires": 1797086400
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+              "expires": 1794494710
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+              "signature": "rTwEpukm9wTJLh6R7QESlzaUMNm3FXnJYKOxjHJr-IFY0Mtf42O-hZ3tB7Cncs1zhDITc5hV1-T1Y7l4KINlCA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_skMsW9nGmZM8RzzMKhc16yRv",
+              "expires": 1794498010,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494411,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "MY54-N97E",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795099211
+            }
+          }
+        },
+        {
+          "at": 1794494412,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "decision": "approve"
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "type": "about:blank",
+              "title": "Already have",
+              "status": 409,
+              "code": 14,
+              "name": "already-have"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "codes for another domain, a lowercase callsign, the gateway flag; a short key",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494401,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "ana@hampost.org",
+              "operator": "N0CALL"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494402,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "ana@radiopost.org",
+              "operator": "n0call"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494403,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "ana@radiopost.org",
+              "operator": "N0CALL",
+              "flags": [
+                "gateway"
+              ]
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/revoke",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "device": "AAAA"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "an application with an operator's callsign",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "KK4ODA",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "-_MdXmq18V-EXQ7-IdiNi6WYgnJIdVm89HwcmQ2qpLQQAXd-gBC58AXKU7frx8r8qo3ObRBbQnLv8V7bS4jUAw"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy",
+              "operates": "KK4ODA"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "an application whose callsign has become an operator's since",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/applications",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+            }
+          },
+          "response": {
+            "status": 202,
+            "body": {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "pending",
+              "expires": 1797086400
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+              "expires": 1794494710
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+              "signature": "rTwEpukm9wTJLh6R7QESlzaUMNm3FXnJYKOxjHJr-IFY0Mtf42O-hZ3tB7Cncs1zhDITc5hV1-T1Y7l4KINlCA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_skMsW9nGmZM8RzzMKhc16yRv",
+              "expires": 1794498010,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "note": "N5CALL becomes one of the post office's operators (RP-5 §7.1)."
+        },
+        {
+          "at": 1794494411,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "decision": "approve"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy",
+              "operates": "N5CALL"
+            }
+          }
+        },
+        {
+          "at": 1794494412,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "decision": "postcard"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy",
+              "operates": "N5CALL"
+            }
+          }
+        },
+        {
+          "at": 1794494413,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/applications/ap_uLlzQGd0WRe67exop0woBg",
+            "authorization": "Bearer tok_skMsW9nGmZM8RzzMKhc16yRv",
+            "body": {
+              "decision": "decline",
+              "text": "N5CALL operates this post office."
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "application": "ap_uLlzQGd0WRe67exop0woBg",
+              "status": "declined",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez",
+              "contact": "jose.perez@example.net",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "received": 1794494400,
+              "decided": 1794494413,
+              "text": "N5CALL operates this post office."
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "codes naming an operator's callsign: for another account, confirmed, `operates` not a boolean; for the operator's own account",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494401,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "club@radiopost.org",
+              "operator": "KK4ODA"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy",
+              "operates": "KK4ODA"
+            }
+          }
+        },
+        {
+          "at": 1794494402,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "club@radiopost.org",
+              "operator": "KK4ODA",
+              "operates": true
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "club@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "expires": 1795099202,
+              "operates": true
+            }
+          }
+        },
+        {
+          "at": 1794494403,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "club@radiopost.org",
+              "operator": "KK4ODA",
+              "operates": "yes"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494404,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "MY54-N97E",
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "expires": 1795099204,
+              "operates": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a gateway's registration withdrawn by an operator: not by a user who is not one; the callsign in lower case; then unknown; its credential revoked",
+      "exchanges": [
+        {
+          "note": "Shelter 3 registers N3CALL-1 under its account, by mistake (RP-5 §6.4)."
+        },
+        {
+          "at": 1794494400,
+          "who": "Shelter 3 (N3CALL)",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "Shelter 3 (N3CALL)",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "TqxWfE31N87vDNgZeYWYw_ag5KAAh8aFl6h_hu4CxhJjyHEiVGaoyE8-P6SkI7_7D_5YvUIAxM9nkJzHyCbIBA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "shelter3@radiopost.org",
+              "operator": "N3CALL",
+              "flags": 7
+            }
+          }
+        },
+        {
+          "at": 1794494401,
+          "who": "Shelter 3 (N3CALL)",
+          "request": {
+            "method": "POST",
+            "path": "/gateways",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "record": {
+                "callsign": "N3CALL-1",
+                "operator": "N3CALL",
+                "grid": "EM73",
+                "place": "Shelter 3, Decatur, GA",
+                "channels": [
+                  {
+                    "dial_hz": 7101000,
+                    "mode": "USB",
+                    "modem": "aether",
+                    "bandwidth_hz": 2300
+                  }
+                ],
+                "hours": "always",
+                "internet": true
+              },
+              "device": "tw2x_nv7FL9qiH7Gxj8Bwtwrm2NY6Kwwk-nb-193aLI",
+              "signature": "i0xXq-4YTXObjqdbpLvxkH82rG6GIsyDu3ftNPpzGPnXvXmBlq1yqSUVbc8NEpEEyQe9KrOFIlUpOxbibuNCBw"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFqoAQECGQQaA3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGhOM0NBTEwtMQVYILcNsf57-xS_aoh-xsY_AcLcK5tjWOisMJPp2_tfd2iyBhpq9c_BBxprbHbBCQlYQKKL7QVCgktiv7IQ8R8fFORXZTmRqloLK5EbOD7RBdHG8cdLPkL6ZpVsCgmaiLE_Ex_aBDX6u-bHZUS1Q0p05Qs"
+            }
+          }
+        },
+        {
+          "note": "Shelter 3 is no operator: the operators' withdrawal is not for it (RP-5 §7.1)."
+        },
+        {
+          "at": 1794494402,
+          "who": "Shelter 3 (N3CALL)",
+          "request": {
+            "method": "DELETE",
+            "path": "/office/gateways/N3CALL-1",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34"
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        },
+        {
+          "note": "KK4ODA, an operator, withdraws it (RP-5 §7.7), the callsign typed in lower case: its credential is revoked, and the accounts show it."
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "expires": 1794494710
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "signature": "1QxRwE8d_kktAeQWmIttwufV8hxxq1WsxywIbXoxGA2Btb_VSXT64JjetiZIavY_jRovPWFiUkuLVZQr229UAg"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+              "expires": 1794498010,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494411,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "DELETE",
+            "path": "/office/gateways/n3call-1",
+            "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "callsign": "N3CALL-1",
+              "revoked": [
+                1050
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794494412,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "DELETE",
+            "path": "/office/gateways/N3CALL-1",
+            "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc"
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "type": "about:blank",
+              "title": "Unknown message",
+              "status": 404,
+              "code": 15,
+              "name": "unknown-message"
+            }
+          }
+        },
+        {
+          "at": 1794494413,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "GET",
+            "path": "/office/accounts",
+            "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "accounts": [
+                {
+                  "address": "facundo@radiopost.org",
+                  "waiting": 0,
+                  "credentials": []
+                },
+                {
+                  "address": "shelter3@radiopost.org",
+                  "waiting": 0,
+                  "credentials": [
+                    {
+                      "serial": 1050,
+                      "operator": "N3CALL-1",
+                      "device": "tw2x_nv7FL9qiH7Gxj8Bwtwrm2NY6Kwwk-nb-193aLI",
+                      "flags": 9,
+                      "expires": 1802270401,
+                      "revoked": true
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794494420,
+          "who": "N3CALL-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "KdVDtVMXFVJDLCJc-DBQaG1CekuqA0Y2T4Wekk_y9ns",
+              "expires": 1794494720
+            }
+          }
+        },
+        {
+          "at": 1794494420,
+          "who": "N3CALL-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFqoAQECGQQaA3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGhOM0NBTEwtMQVYILcNsf57-xS_aoh-xsY_AcLcK5tjWOisMJPp2_tfd2iyBhpq9c_BBxprbHbBCQlYQKKL7QVCgktiv7IQ8R8fFORXZTmRqloLK5EbOD7RBdHG8cdLPkL6ZpVsCgmaiLE_Ex_aBDX6u-bHZUS1Q0p05Qs",
+              "nonce": "KdVDtVMXFVJDLCJc-DBQaG1CekuqA0Y2T4Wekk_y9ns",
+              "signature": "SqkAkggX_JtbazXhI7V576X4wyZTHpC6xjxgSfSkqKCzfxRdlW4W0kh6tRr60ejq_EZs-mVQ72WP9Vl3F9IPAA"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "type": "about:blank",
+              "title": "Credential revoked",
+              "status": 422,
+              "code": 5,
+              "name": "credential-revoked"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "grants": [
+    {
+      "note": "Facundo's laptop makes a grant for his new phone, good for ten minutes (RP-5 §6.10)."
+    },
+    {
+      "at": 1794494520,
+      "who": "Facundo's phone",
+      "request": {
+        "method": "POST",
+        "path": "/enroll",
+        "body": {
+          "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1DVjhhN2JPGe5NsmTwmDKJEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEDxgJtuLnSpWuZRvdJkbX39y046xgMcqpxWEw2wuf-7GiXt0pJ-x3zmHeBzFjoQD932jMA3Pb18YJC18ZCPv5cC",
+          "device": "PnJ4UjZ6okqJO3Y5AdBq5B6AdsEZdyJQkiZ9ZefvDFY",
+          "signature": "T9hAsSR-7JhIEUDoJnzG1SugzJbkjp4Z7-b77bfi2ylh4hmOA-pNubOsjKHJQampmWZYtioFeaCNSlD4JJA0AQ"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQaA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYID5yeFI2eqJKiTt2OQHQauQegHbBGXciUJImfWXn7wxWBhpq9dA4BxprbHc4CQNYQDlajjGzSjUTZ3BGVTtoDYB1MLQ6M-LREID1Qb0Hkl2quwyQB9DgB3Bj2SESpNKHHNYMJxgWWE9cDNo-h9uV5AM"
+        }
+      }
+    },
+    {
+      "at": 1794494530,
+      "who": "Facundo's phone",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "expires": 1794494830
+        }
+      }
+    },
+    {
+      "at": 1794494530,
+      "who": "Facundo's phone",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQaA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYID5yeFI2eqJKiTt2OQHQauQegHbBGXciUJImfWXn7wxWBhpq9dA4BxprbHc4CQNYQDlajjGzSjUTZ3BGVTtoDYB1MLQ6M-LREID1Qb0Hkl2quwyQB9DgB3Bj2SESpNKHHNYMJxgWWE9cDNo-h9uV5AM",
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "signature": "CdFHzpyijvr0pakVxkGw6t-7gKN15KwfK7-qGwaVro96I4mrd0KFWYBi5cCY-NA-bhrPRGkECrc9Ws7hFJtmBw"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+          "expires": 1794498130,
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "flags": 3,
+          "office": true
+        }
+      }
+    },
+    {
+      "note": "A simulator is given the same grant: it has been used."
+    },
+    {
+      "at": 1794494600,
+      "who": "A simulator",
+      "request": {
+        "method": "POST",
+        "path": "/enroll",
+        "body": {
+          "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1DVjhhN2JPGe5NsmTwmDKJEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEDxgJtuLnSpWuZRvdJkbX39y046xgMcqpxWEw2wuf-7GiXt0pJ-x3zmHeBzFjoQD932jMA3Pb18YJC18ZCPv5cC",
+          "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+          "signature": "t3iev9QuBA5kkzx343WzKbxMmzc_k4aDIOJUS73_0DByESL6R0hWrNekS-04UFLno9hHHwPRDZfnNlnwUvVMDw"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "type": "about:blank",
+          "title": "Not authorized",
+          "status": 403,
+          "code": 10,
+          "name": "not-authorized"
+        }
+      }
+    },
+    {
+      "note": "The phone makes a grant of its own for the simulator, which names the account."
+    },
+    {
+      "at": 1794494700,
+      "who": "A simulator",
+      "request": {
+        "method": "POST",
+        "path": "/enroll",
+        "body": {
+          "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEGgN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCA-cnhSNnqiSok7djkB0GrkHoB2wRl3IlCSJn1l5-8MVgYaavXQOAcaa2x3OAkDWEA5Wo4xs0o1E2dwRlU7aA2AdTC0OjPi0RCA9UG9B5JdqrsMkAfQ4AdwY9khEqTShxzWDCcYFlhPXAzaPofbleQDA1CPMBmtg8RKj9XMa07W0cbyBBpq9dNEBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEBfb3P2C5vmBcjygyB4iwX_QBzUb6jUo-Yaxbx_jQ-_pYcbpzgO83nRsSauDibmZxDcASzYDHnOf6JFedgh1XgL",
+          "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+          "signature": "q8nzXGglA6101Sgqhte0yNZvB6y9rJSJXH4KzWwtJITAAI53uOEM-coULNhmCWwWk7fcNqx7iGXj9cAlC5cyBw",
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIKMB11z5_kHGuG1o5aG_io8J5fEmDINe5noQSO1LlfIOBhpq9dDsBxprbHfsCQNYQPEYGJZpL-rDCymYNflhZuot-vv5wue0RROS26K-rULlAGJ1yRoxta-JShzF50FuYncpbuMc2bLHwM7avUGTMQc"
+        }
+      }
+    },
+    {
+      "note": "Facundo, the operator, sees which device granted which, and revokes the simulator."
+    },
+    {
+      "at": 1794494800,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+          "expires": 1794495100
+        }
+      }
+    },
+    {
+      "at": 1794494800,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+          "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+          "signature": "1QxRwE8d_kktAeQWmIttwufV8hxxq1WsxywIbXoxGA2Btb_VSXT64JjetiZIavY_jRovPWFiUkuLVZQr229UAg"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+          "expires": 1794498400,
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "flags": 3,
+          "office": true
+        }
+      }
+    },
+    {
+      "at": 1794494801,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/office/accounts",
+        "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "accounts": [
+            {
+              "address": "facundo@radiopost.org",
+              "waiting": 0,
+              "credentials": [
+                {
+                  "serial": 1050,
+                  "operator": "KK4ODA",
+                  "device": "PnJ4UjZ6okqJO3Y5AdBq5B6AdsEZdyJQkiZ9ZefvDFY",
+                  "flags": 3,
+                  "expires": 1802270520,
+                  "revoked": false,
+                  "granted_by": 1041
+                },
+                {
+                  "serial": 1051,
+                  "operator": "KK4ODA",
+                  "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+                  "flags": 3,
+                  "expires": 1802270700,
+                  "revoked": false,
+                  "granted_by": 1050
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794494802,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/office/revoke",
+        "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+        "body": {
+          "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "revoked": [
+            1051
+          ]
+        }
+      }
+    },
+    {
+      "note": "A grant the simulator made before it was revoked is refused."
+    },
+    {
+      "at": 1794495000,
+      "who": "Another simulator",
+      "request": {
+        "method": "POST",
+        "path": "/enroll",
+        "body": {
+          "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEGwN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCCjAddc-f5BxrhtaOWhv4qPCeXxJgyDXuZ6EEjtS5XyDgYaavXQ7Acaa2x37AkDWEDxGBiWaS_qwwspmDX5YWbqLfr7-cLntEUTktuivq1C5QBidckaMbWviUocxedBbmJ3KW7jHNmyx8DO2r1BkzEHA1A5GO9_kTaOtqxK65SnvunvBBpq9dRwBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWECjIyzYlovWrSpD4VbgYPLQkXqp6N-lMPst3xVVnhrHlrMsEx2Wm9uHMi0Rv1FucovnqUVfU6V1kEuDLruM7kwD",
+          "device": "KHiLbIcQKMHA4LgUSiocF7WCphPiWuvz5Az34cPoy74",
+          "signature": "YXLLty8XdS7_QXyW4DXLjwL8PvqGHeirO6W0AtiFIMY2vwp-W-qrealWmvZRAcr4ggG7Ln6PbjCmjumXX7cnDQ"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "type": "about:blank",
+          "title": "Credential revoked",
+          "status": 422,
+          "code": 5,
+          "name": "credential-revoked"
+        }
+      }
+    }
+  ],
+  "grant_cases": [
+    {
+      "what": "a post office that takes no grants",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEBrRrcGyARi9hputrtHdk59rDsBVsnh1Cj9L-K8F_fU7MedIbieUVxbxPaYFc3_IdTo4P6FKXx8z2npmmXHOisD",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "SdHI0dfQJ93k6e1LCQA68S2vDFHuF5t9FqDhMgpJmUwMPyJW2RYSxr_c0a-snm9JDmgPPBYvkoBWzvKzLcJiDg"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a grant past its expiry",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9c_ABXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEBC3oEWP4-o8hBg20dlMInhDxoQOLwH4clg1LY9a4GfFuHzPcqQi-09oPIj8cChkCzuaxj5PcQnfqgU_empi38M",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "125S1Wo09nNLoEG-LuicpgEKZjuyY-IzClTS1Sdx1RGfycc0z1PXM3r9Wp77GullJqaMgzHYn6ABnhBqJ_u0Aw"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a grant that lasts more than an hour",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9d3RBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEBP8KzP5-MRSOV9tCmq_lh-CBHlV16U4mH33abCsUkZJi1mGwTugFa3Y5I5oGZcd_ZtLQ2w19ghZxcnldDgJ7oF",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "cF62_iw9Y6qVC11eM8rA0MRxlL6HsykHT4MMFQ-pAwgH5VCJhCu8Crexh412tQ0dDgFxMSa4XGYhcFTDaVgPCQ"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a grant for another post office's base URL",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgfaHR0cHM6Ly9lbHNld2hlcmUuZXhhbXBsZS9ycC92MVhAynxejvuWbUUc9GXOQDZrQpQHJdWMNPOrElSwWS9Rx6WcfN6zJFxqXRQMZPFt3ulOvzimGEVGD45mtyP-wjB6Cw",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "_8Tc_FBdxpyokiMfC0hcvjN9W4B7Ve906fW51FjgtnMgabFog8kzF3V2RU6mwPneH_8HGPtEqYfSUpaAXlxCBQ"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a grant signed by a device that is not its credential's",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWED7M2fawUa683Cq4-QBMohRPU21Pm4VBln11edku2S9N0RbGB-QclMeJ7YRE5orUMp3ayLC6rtjdfcuL4bjV78O",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "xkp9wxGKSVQEzW_8x1jzZC2ISbUVFcQFOUDHKRzMXs0xKxZSacZjGOpy_nx56QDPSWx1C7oBSi9jg-OeyPc1AQ"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "type": "about:blank",
+              "title": "Signature invalid",
+              "status": 422,
+              "code": 8,
+              "name": "signature-invalid"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a grant from a gateway's credential",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYpYRJogEyBET7vV9coFhVqAEBAhkEJQNxZW9jQHJhZGlvcG9zdC5vcmcEaE4yQ0FMTC01BVggum9tGOyCvXUH3EcPqvA1ATv1c3ZD7NJrG0sb6aF2KwgGGmrmgQAHGmtdKAAJCVhA8HC0Cpw4Rl5dA4b7XWyrntozMI8F4HENuujpfQFy54Njmn-hDJ6fIUSveLV50px5oAOxqtGypn0eBcEmc2PGCwNQs5ipi8o6TMLgcnLIHmhsRAQaavXSGAV4Hmh0dHBzOi8vcG8ucmFkaW9wb3N0Lm9yZy9ycC92MVhARmcOdcbf8NaBPB8VsrMsZtKM9d8hgFpI6RyfSsHJslFq6Rc6l4HWTwUPLucVCPr9xLAMsuSGTkWdQbQmsguxDQ",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "4HdhxjXDv1cVcaKv5liRW8DRWxlaPgYOb8s_F8hkg9xrvWbTv2RnXJsLIxDpdh4pIpOA9XTRaYk2c5dfTC72CA"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a grant from another post office's credential",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYoYRJogEyBESEIZ0AoFhRqAEBAhkH0QNvYW5hQGhhbXBvc3Qub3JnBGZOMENBTEwFWCDWWBpqehPYRqiLLSA7HfuH41vCwLRQOsE_Vryi6ArOnAYaauaBAAcaa10oAAkDWEBr3WS9ItLCgQttdqR8yr-Vt9Jj9Z14F31O1Lc57GCF98hjfKZtmkNMupccvVvMU-kOjQxt982xD2wvUOio3psBA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEB057Wo6U7oJJ6jv8GYKiU870xE_aU9uy_MEn85n0WtMeH2-lpf2kypS_G7-p6sKaFJrE-v8g8T0IBAx79izCUD",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "ikqvb5sliMxkPIu_JVsOj2o5ImqTwD9rMeXyVm5ub9Q431EhyCEzBF0GlXdLHkCs-7JzmlQZgVJC2vxLRtjuDg"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a grant whose credential has expired",
+      "exchanges": [
+        {
+          "at": 1801267260,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBprXSqUBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEC8g1Fd1dFN4E2rl6krGfzrBu0JX8b2pSbtbkSpqrptCxV5MHRAxHEcItcuKeF6yFtluHreFa2QgyxnLyjB3cAH",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "rCJCJ9RWkuNA45h_Q4NTFmgnPfMhhJ1VCL2S9JwVDV3jtRKXVc4R1MohcvLRKTm8B44u8PNJV0ee42zuOzsSBA"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "type": "about:blank",
+              "title": "Credential expired",
+              "status": 422,
+              "code": 4,
+              "name": "credential-expired"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "an address or an operator that is not the credential's",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEBrRrcGyARi9hputrtHdk59rDsBVsnh1Cj9L-K8F_fU7MedIbieUVxbxPaYFc3_IdTo4P6FKXx8z2npmmXHOisD",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "SdHI0dfQJ93k6e1LCQA68S2vDFHuF5t9FqDhMgpJmUwMPyJW2RYSxr_c0a-snm9JDmgPPBYvkoBWzvKzLcJiDg",
+              "address": "ana@radiopost.org"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        },
+        {
+          "at": 1794494401,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEBrRrcGyARi9hputrtHdk59rDsBVsnh1Cj9L-K8F_fU7MedIbieUVxbxPaYFc3_IdTo4P6FKXx8z2npmmXHOisD",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "SdHI0dfQJ93k6e1LCQA68S2vDFHuF5t9FqDhMgpJmUwMPyJW2RYSxr_c0a-snm9JDmgPPBYvkoBWzvKzLcJiDg",
+              "operator": "N0CALL"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        },
+        {
+          "at": 1794494402,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEBrRrcGyARi9hputrtHdk59rDsBVsnh1Cj9L-K8F_fU7MedIbieUVxbxPaYFc3_IdTo4P6FKXx8z2npmmXHOisD",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "SdHI0dfQJ93k6e1LCQA68S2vDFHuF5t9FqDhMgpJmUwMPyJW2RYSxr_c0a-snm9JDmgPPBYvkoBWzvKzLcJiDg",
+              "address": "Facundo@RadioPost.org"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQaA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIKMB11z5_kHGuG1o5aG_io8J5fEmDINe5noQSO1LlfIOBhpq9c_CBxprbHbCCQNYQFikz6Qhyo4GMbq44I5Vj-aubO9YurvnkTGL8iQpeCc-N6rvK-BzZkgqcLG3iNPsJIACYZAkph6rAW4lUnHP3go"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "the new device's signature by another key: refused, then the grant taken",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEBrRrcGyARi9hputrtHdk59rDsBVsnh1Cj9L-K8F_fU7MedIbieUVxbxPaYFc3_IdTo4P6FKXx8z2npmmXHOisD",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "kLVxrrebHjGRvaN1l3rvFK6IRxL8Z_ejQGB2-1JH0Slv4FLqhTO7scTwxKiw65_aNYALLe47IEQI3odjpAIRBw"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "type": "about:blank",
+              "title": "Signature invalid",
+              "status": 422,
+              "code": 8,
+              "name": "signature-invalid"
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEBrRrcGyARi9hputrtHdk59rDsBVsnh1Cj9L-K8F_fU7MedIbieUVxbxPaYFc3_IdTo4P6FKXx8z2npmmXHOisD",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "SdHI0dfQJ93k6e1LCQA68S2vDFHuF5t9FqDhMgpJmUwMPyJW2RYSxr_c0a-snm9JDmgPPBYvkoBWzvKzLcJiDg"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQaA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIKMB11z5_kHGuG1o5aG_io8J5fEmDINe5noQSO1LlfIOBhpq9c_KBxprbHbKCQNYQH_3tFPBPCbLeIiCEbleQArcTOIoRmYo2mJjqr_vxqI10pND5c13cfCKaRCqNsUQrkJs1xRFH_GEyQyEN28SVwE"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "grants that are not one: not CBOR, a sixth member, a short id, not deterministic, not base64url",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "bm90IGEgZ3JhbnQ",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "NTEahqebWlqHOBe-dh4Zr99HJOqP_uNIb70eGQKdg8g4GhV7Z9RUW3yyCvF8IWQ8dP3yhbejG6JBUA4IqaO0Bg"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494401,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqYBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxBgBYQPzKWqQvbD5S4wCYDVVz3SaE3902wC4ln2ghhiAIHObg33BawvxE93Gop7jUVBa54shvaVA3n8xDg0fUSrgmAw4",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "PGeG3trDvBt7vFoh4hbvRc7FQUKMAueJZ52Cmtj-lRCq4rBq-3Au4cC7rhhDDSoC6ODvgjA6jon2EDR7eDLpAQ"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494402,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA0VzaG9ydAQaavXSGAV4Hmh0dHBzOi8vcG8ucmFkaW9wb3N0Lm9yZy9ycC92MVhANoGuTyId24YX0-LUOd2dpyFiFenfy1PebpdQrzkyRDbocnGoP9gnJb7Muq4HXF9BMl9Z_p6SZ_PPJPbuuzf7Cw",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "fLE2Nkw5TVRdggcU0KFZLWrAxTKODylOJ2dIb6QmtACC9_xHvZLuD-c5qeP7Hu5aOG7_27iy56BogkHjj79bCw"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494403,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "grgFAQECWKeESaIBMgRE-71fXKBYV6gBAQIZBBEDdWZhY3VuZG9AcmFkaW9wb3N0Lm9yZwRmS0s0T0RBBVgg40fNEc-GmzBWaOX_j8U3i2gn9HmhjCoZmPbU6EoZxkEGGmrmgQAHGmtdKAAJA1hA1Nxne0x6fGa-zV6ipopT7jl-p5Iv69-67gwWr0Z4zu6a4XXXJYNOWd5A0xNzMlbYnNkzqz-sFCc_VfiZ_AgHCgNQs5ipi8o6TMLgcnLIHmhsRAQaavXSGAV4Hmh0dHBzOi8vcG8ucmFkaW9wb3N0Lm9yZy9ycC92MVhAa0a3BsgEYvYabra7R3ZOfaw7AVbJ4dQo_S_ivBf31OzHnSG4nlFcW8T2mBXN_yHU6OD-hSl8fM9p6ZplxzorAw",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "mzGzjf-fYm6lRF7r10SVEhvhOEd5mmxbnGOCZnYJKtHMht0Y3KEohd28-GUNumaHepkFyOoIw2TXTc7stHPECQ"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        },
+        {
+          "at": 1794494409,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "%%%",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "8Dp8-_FLop1jxjgT8UGIEFeAIVqtFxYqfk13ICJ7iN4BZWVQYxW71INjrv0Aits2q9JWlT5MV-m9darhQJtsAA"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a body with both a code and a grant",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEEQN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCDjR80Rz4abMFZo5f-PxTeLaCf0eaGMKhmY9tToShnGQQYaauaBAAcaa10oAAkDWEDU3Gd7THp8Zr7NXqKmilPuOX6nki_r37ruDBavRnjO7prhddclg05Z3kDTE3MyVtic2TOrP6wUJz9V-Jn8CAcKA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEBrRrcGyARi9hputrtHdk59rDsBVsnh1Cj9L-K8F_fU7MedIbieUVxbxPaYFc3_IdTo4P6FKXx8z2npmmXHOisD",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "SdHI0dfQJ93k6e1LCQA68S2vDFHuF5t9FqDhMgpJmUwMPyJW2RYSxr_c0a-snm9JDmgPPBYvkoBWzvKzLcJiDg",
+              "code": "7Q4F-AZ9K"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a device that receives only grants a device that receives only",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "A simulator",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "grant": "gqUBAQJYp4RJogEyBET7vV9coFhXqAEBAhkEGgN1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBGZLSzRPREEFWCCrs7yACZxFht0heRZymdl5xTIf8Mlw9jQzdmH1l7G2XwYaauaBAAcaa10oAAkCWEDwrwB4Aza_hrKbAUW9ZWozviPwdsMSq-0wCMgmAyuiN0Z3Yzegij1puA7DpqzGakw4mQsMxU-2X-TwYkS25XYPA1CzmKmLyjpMwuBycsgeaGxEBBpq9dIYBXgeaHR0cHM6Ly9wby5yYWRpb3Bvc3Qub3JnL3JwL3YxWEAmbefhQO0ltr57TQ3La0IQfa-XrZT1J1VlF1TD9Yc268-tEShxFF4CijkTen5LsPXYWMEBFsnCKZtM4YF_ZrUP",
+              "device": "owHXXPn-Qca4bWjlob-Kjwnl8SYMg17mehBI7UuV8g4",
+              "signature": "sT30bIt6wuiGo-mhX-FzZYj7Po465NUU6L6hYdhXppHpzWQlYQQl6FHORSV_XEEHjfUsARWx13_70gs6Ugw5CA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQaA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIKMB11z5_kHGuG1o5aG_io8J5fEmDINe5noQSO1LlfIOBhpq9c_ABxprbHbACQJYQED8FxIomNZhUnk-RGtvD2yCKuF2cH5G2rEqYRheO8T_V2XqFPlY4dCcgro89cCM-JPH5vzz2299EgYVw5dA4wI"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "automatic": [
+    {
+      "note": "A test post office: José's client applies and has its credential in the answer."
+    },
+    {
+      "at": 1794494400,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/applications",
+        "body": {
+          "address": "jose@radiopost.org",
+          "operator": "N5CALL",
+          "name": "José Pérez",
+          "contact": "jose.perez@example.net",
+          "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+          "signature": "pUYxxi9SURY7gnUISw_VWI8fcfUkMmHe72FAJv_0po7M3bcGLhawS6-KEBn0vDI1zBz6xTFyXmenDJ09xa1zDw"
+        }
+      },
+      "response": {
+        "status": 202,
+        "body": {
+          "application": "ap_uLlzQGd0WRe67exop0woBg",
+          "status": "approved",
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq9c_ABxprbHbACQNYQOa-8NYwjD_l-2xLhV8QshpztfOUkiUN6yiS2t5x0DjBxq5F6enKrYINanpJDrrHyOJtuyWYRKqyliPTr1wBew0"
+        }
+      }
+    },
+    {
+      "at": 1794494401,
+      "who": "José's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/applications/ap_uLlzQGd0WRe67exop0woBg"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "application": "ap_uLlzQGd0WRe67exop0woBg",
+          "status": "approved",
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq9c_ABxprbHbACQNYQOa-8NYwjD_l-2xLhV8QshpztfOUkiUN6yiS2t5x0DjBxq5F6enKrYINanpJDrrHyOJtuyWYRKqyliPTr1wBew0"
+        }
+      }
+    },
+    {
+      "at": 1794494402,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+          "expires": 1794494702
+        }
+      }
+    },
+    {
+      "at": 1794494402,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq9c_ABxprbHbACQNYQOa-8NYwjD_l-2xLhV8QshpztfOUkiUN6yiS2t5x0DjBxq5F6enKrYINanpJDrrHyOJtuyWYRKqyliPTr1wBew0",
+          "nonce": "Tpl3O8xerTnWMiELlUa15pbuJqEiO1csDTeHFr11Dpk",
+          "signature": "xKAKyF3r57A_FnR6vElKUZovxyZjwaNLiYuRyok0noREq9v_esTq5Xm5c5IO27mihNoxb9JYPM8GkdOvmSCFDQ"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_skMsW9nGmZM8RzzMKhc16yRv",
+          "expires": 1794498002,
+          "address": "jose@radiopost.org",
+          "operator": "N5CALL",
+          "flags": 3
+        }
+      }
+    },
+    {
+      "note": "It still refuses an operator's callsign, and an address that is an account."
+    },
+    {
+      "at": 1794494403,
+      "who": "Lena's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/applications",
+        "body": {
+          "address": "lena@radiopost.org",
+          "operator": "KK4ODA",
+          "name": "Lena Ortiz",
+          "contact": "lena@example.org",
+          "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+          "signature": "YSLfdLGhWv9N5Mi5U6ZGf11N2aqiVOg-ayhXxnxZpKqcv8-DXXnawRKHkpwvDwMQg65tDpNIvhYJsUIMs17uAw"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "type": "about:blank",
+          "title": "Refused by policy",
+          "status": 403,
+          "code": 13,
+          "name": "refused-by-policy",
+          "operates": "KK4ODA"
+        }
+      }
+    },
+    {
+      "at": 1794494404,
+      "who": "Lena's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/applications",
+        "body": {
+          "address": "jose@radiopost.org",
+          "operator": "N6CALL",
+          "name": "Lena Ortiz",
+          "contact": "lena@example.org",
+          "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+          "signature": "fUS9wq_wA-_ZQnSuRWSc37STx-8vEOxBGrSmPw29YDelR7PLY5E-HR6gcthJdrm-REYVZhumhxjDzNr4WYapBA"
+        }
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "type": "about:blank",
+          "title": "Already have",
+          "status": 409,
+          "code": 14,
+          "name": "already-have"
+        }
+      }
+    }
+  ]
+}

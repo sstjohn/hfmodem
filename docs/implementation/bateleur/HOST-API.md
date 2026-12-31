@@ -28,7 +28,7 @@ request line is closed before any command or data in its body is handled.
 The check preserves the first command's bytes and framing; binary openings
 are released as soon as they cannot be an HTTP method prefix.
 
-Bateleur, ALE, selcall, DSC, HFDL and aviation SELCAL command lines are limited
+Bateleur, ALE, selcall, DSC, FLSU, HFDL and aviation SELCAL command lines are limited
 to 4096 bytes. Socket writers wait at 64 queued writes or 256 KiB; a client that
 takes nothing for two seconds while output waits, or lets 8 MiB build up, is
 disconnected.

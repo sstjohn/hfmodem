@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
 import os
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from . import claim, posix
+from . import claim, posix, radio_slots
 from .down import Inventory, Refusal, Settings as Settings, endpoint_inventory
 from .native import NativeChild, REAP_GRACE_S
 
@@ -190,6 +191,8 @@ class Processes:
         parent, uid, command, started = rows[pid]
         if uid != os.getuid() or pid in delegated:
             return False
+        if radio_slots.enabled():
+            return pid in matched
         words = command.split()
         daemon = any(Path(w).name == 'rigctld' for w in words) and any(
             w == '-m' and i + 1 < len(words) and words[i + 1] == self.model
@@ -258,7 +261,12 @@ class Posix(Processes):
         rows = self.table(deadline)
         identities = {pid: row[3] for pid, row in rows.items()}
         ancestors = {pid for pid in rows if within(self.root, pid, rows)}
-        delegates = listeners(settings.port) if settings.backend == 'rigctld' else set()
+        with ThreadPoolExecutor(3) as pool:
+            delegate = pool.submit(listeners, settings.port) if settings.backend == 'rigctld' else None
+            station_pids = pool.submit(listeners, settings.station_port)
+            holders = pool.submit(device_holders, devices, deadline)
+            published, matched = self._claim_holders(deadline)
+        delegates = delegate.result() if delegate else set()
         for pid in delegates:
             if pid not in rows or 'rigctld' not in rows[pid][2]:
                 raise claim.ClaimError(f'delegated CAT listener unidentified: pid {pid}')
@@ -266,29 +274,11 @@ class Posix(Processes):
             if identity not in self.reported_delegates:
                 print(f'delegated rigctld pid {pid} on {settings.host}:{settings.port}', flush=True)
                 self.reported_delegates.add(identity)
-        stations = {pid for pid, row in rows.items() if station(row[2])} | listeners(settings.station_port)
+        stations = {pid for pid, row in rows.items() if station(row[2])} | station_pids.result()
         protected = {pid for pid in rows if any(within(pid, s, rows) for s in stations)}
-        device_pids = device_holders(devices, deadline) - delegates
-        probe = None
-        try:
-            descriptor = self.descriptor
-            if descriptor is None:
-                probe = os.open(claim.claim_path(), os.O_RDWR | os.O_CREAT, 0o600)
-                try:
-                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    held = False
-                except BlockingIOError:
-                    held = True
-                descriptor = claim.ClaimDescriptor(probe)
-            else:
-                held = True
-            published = claim.holder(descriptor) if held else None
-            matched = {r.pid for r in claim.holders(descriptor, deadline=deadline)} if held else set()
-            if time.monotonic() >= deadline:
-                raise claim.ClaimError('cleanup inventory deadline expired')
-        finally:
-            if probe is not None:
-                os.close(probe)
+        device_pids = holders.result() - delegates
+        if time.monotonic() >= deadline:
+            raise claim.ClaimError('cleanup inventory deadline expired')
         candidates = device_pids | matched | stations | {
             pid for pid in rows if self.legacy_target(pid, rows, set(), delegates)}
         if not candidates <= rows.keys():
@@ -348,3 +338,24 @@ class Posix(Processes):
         if time.monotonic() >= deadline:
             raise claim.ClaimError('cleanup inventory deadline expired')
         return Inventory(targets)
+
+    def _claim_holders(self, deadline):
+        probe = None
+        try:
+            descriptor = self.descriptor
+            if descriptor is None:
+                probe = os.open(claim.claim_path(), os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held = False
+                except BlockingIOError:
+                    held = True
+                descriptor = claim.ClaimDescriptor(probe)
+            else:
+                held = True
+            published = claim.holder(descriptor) if held else None
+            matched = {r.pid for r in claim.holders(descriptor, deadline=deadline)} if held else set()
+            return published, matched
+        finally:
+            if probe is not None:
+                os.close(probe)

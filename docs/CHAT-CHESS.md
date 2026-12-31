@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # Chess
 
-Play chess with stations running hfmodem or VarAC. Connect to the station, move off the
+Play chess with another CHAT station. Connect to the station, move off the
 calling frequency, and open **Games** on the Chat page. Press Invite; when the other
 station accepts, the board is ready. Click a piece, then a square, or use the arrow keys
 and Enter. Your move goes out as you make it, and the other station's appears on the board.
@@ -72,7 +72,7 @@ engine you have installed for a move. It changes no game and sends nothing.
 
 ## Limits
 
-hfmodem invites with chess's place after Battleship in VarAC's game list, 4, and follows
-the number other stations use. If a station declines or starts another game, the chat offers
+CHAT names each game by a number. hfmodem invites to chess as game 4 and follows the
+number the other station uses. If a station declines or starts another game, the chat offers
 the next number. Moves start as `e2e4` until the other station's first move shows its form.
 A resume counts half-moves, and also accepts a count of whole moves.

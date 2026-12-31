@@ -73,7 +73,7 @@ def inbox_policy():
     """The words an ordinary mail flight carries: every proposal is taken, and the
     saved inboxes say which messages are already held or part-received."""
     return ['--mail-receive',
-            json.dumps({'inbox_dirs': [str(p) for p in mail.inbox_directories()]})]
+            json.dumps({'room': str(operator.data_root() / 'mailroom' / 'room.db'), 'outbox': str(mail.outbox_directory())})]
 
 
 def visible(directory):
@@ -180,6 +180,8 @@ def no_hardware(monkeypatch, tmp_path, operator_data):
     class ForbiddenPopen(station.subprocess.Popen):
         def __init__(self, *args, **kwargs):
             forbidden(*args, **kwargs)
+    from hfmodem.core import claim as process_claim
+    monkeypatch.setattr(process_claim, 'process_started', lambda pid: 'fixture')
     monkeypatch.setattr(station.subprocess, 'run', forbidden)
     monkeypatch.setattr(station.subprocess, 'Popen', ForbiddenPopen)
     monkeypatch.setattr(arm, 'git_head', lambda: dict(head='0' * 40, dirty=False))

@@ -48,7 +48,7 @@ smoke() (
         "$venv_python" -I - <<'PY'
 import hfmodem
 import hfhost
-import creance
+import creance.monitor
 from hfmodem.kestrel.banks import fit
 from hfmodem.shrike import p4longnative
 for module in (hfmodem, hfhost, creance, p4longnative, fit):
@@ -58,7 +58,7 @@ PY
     "$venv_python" -I - <<'PY'
 import hfmodem
 import hfhost
-import creance
+import creance.monitor
 from hfmodem.kestrel.banks import fit
 from hfmodem.shrike import p4longnative
 
@@ -68,6 +68,7 @@ for module in (hfmodem, hfhost, creance, p4longnative, fit):
     print(module.__name__, getattr(module, "__version__", None), module.__file__)
 PY
     fi
+    "$venv_python" -I -m creance.cli monitor --help
     "$venv_python" -I -c "from importlib.util import find_spec; from hfmodem.caracara import weights; assert find_spec('torch') is None; weights.load(weights.place())"
     # What a user gets: no compiler, and nothing generated beforehand.
     HFMODEM_C2_CACHE="$scratch/no-c2-cache" CC=no-compiler "$venv_python" -I - <<'PY'

@@ -92,6 +92,11 @@ class _Rig:
         self.stopped = False
         self.failure = None
         self.serial = os.devnull
+        self.dial = 0
+
+    def get_mode(self):
+        from hfmodem.core.rxreadiness import RadioMode
+        return RadioMode("PKTUSB", 2400, "")
 
     def set_mode(self, m, passband):
         return True
@@ -423,10 +428,10 @@ def ladder_rig(monkeypatch, events, *, interrupt=True):
     monkeypatch.setattr(ota, "LineKeyer", Keyer)
     rig = ota.Rig(1036, os.devnull, 38400, ptt_port=os.devnull)
     rig.set_mode = lambda *_a: True
-    rig.get_mode = lambda: ota.RadioMode("PKTUSB", 2400)
+    rig.get_mode = lambda: ota.RadioMode("PKTUSB", 2400, "")
     dial = []
     rig.set_freq = lambda hz: dial.append(hz) or True
-    rig.get_freq = lambda: str(dial[-1])
+    rig.get_freq = lambda: str(dial[-1]) if dial else "0"
     rig._close = lambda: events.append("close")
     return rig, deadmen
 
@@ -766,7 +771,7 @@ baud=19200
     assert seen == [(profile["model"], profile["baud"],
                      (("explicit-line" if explicit else "station-line") if name == "generic" or line
                       else "derived-line"), line or "rts")]
-    assert modes == [profile["mode"]]
+    assert modes == ([] if name == "ftdx10" else [profile["mode"]])
 
 
 def test_generic_cat_beacon_does_not_require_local_serial(monkeypatch):

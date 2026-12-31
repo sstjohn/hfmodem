@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""A focused CBOR codec (RFC 8949) for sabir's host interface and RadioPost.
+"""A focused CBOR codec (RFC 8949) for modem and mail frames.
 
 Unsigned and negative integers, byte and text strings, arrays, maps, the
-booleans, null, and float64. No tags, bignums, indefinite-length items, or
-half/single floats. Encoding is deterministic: shortest integer arguments,
-float64, and map keys sorted by their encoded bytes.
+booleans, null, and float64. Shorter floats are optional on input.
+No tags, bignums or indefinite-length items. The default encoder uses shortest
+integer arguments, float64 and map keys sorted by their encoded bytes.
 """
 
 from __future__ import annotations
@@ -47,16 +47,22 @@ def encode(obj: Any) -> bytes:
     if isinstance(obj, (list, tuple)):
         return _head(4, len(obj)) + b"".join(encode(x) for x in obj)
     if isinstance(obj, dict):
-        items = sorted(obj.items(), key=lambda item: encode(item[0]))
-        return _head(5, len(items)) + b"".join(
-            encode(k) + encode(v) for k, v in items)
+        return encode_map(obj, sort=True)
     raise TypeError(f"cannot CBOR-encode {type(obj).__name__}")
 
 
-class _Reader:
-    __slots__ = ("buf", "i")
+def encode_map(fields: dict, *, sort=False) -> bytes:
+    """Keep the order of the top-level fields when the wire format specifies it."""
+    items = sorted(fields.items(), key=lambda item: encode(item[0])) if sort else fields.items()
+    return _head(5, len(fields)) + b"".join(
+        encode(k) + encode(v) for k, v in items)
 
-    def __init__(self, buf: bytes):
+
+class _Reader:
+    __slots__ = ("buf", "i", "short_floats")
+
+    def __init__(self, buf: bytes, short_floats: bool):
+        self.short_floats = short_floats
         self.buf = buf
         self.i = 0
 
@@ -111,14 +117,16 @@ class _Reader:
                 return True
             if info == 22:
                 return None
+            if self.short_floats and info in (25, 26):
+                return struct.unpack(">e" if info == 25 else ">f", self._take(2 if info == 25 else 4))[0]
             if info == 27:
                 return struct.unpack(">d", self._take(8))[0]
             raise ValueError(f"unsupported CBOR simple/float {info}")
         raise ValueError(f"bad CBOR major type {major}")
 
 
-def decode(buf: bytes) -> Any:
-    r = _Reader(buf)
+def decode(buf: bytes, *, short_floats=False) -> Any:
+    r = _Reader(buf, short_floats)
     obj = r.item()
     if r.i != len(buf):
         raise ValueError("trailing bytes after CBOR item")

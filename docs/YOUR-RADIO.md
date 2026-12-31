@@ -54,6 +54,12 @@ doesn't answer, and writes what worked. An interface that takes its power from R
 Some radios show two serial ports on one USB cable, and setup lists them as such. The Elecraft K4 takes CAT on
 the first and can be keyed by RTS on the second, with its menu at Serial USB-PC2: RTS = PTT.
 
+Allow up to 30 seconds for Hamlib to open the K4. If the radio does not answer,
+check the CAT port and match the speed in the radio's menu to the baud rate in
+the message. Close other programs using that port. Run `rigctld --version` to
+check for Hamlib 4.6 or later. hfmodem needs its `get_conf` command to check
+how the radio is keyed.
+
 FlexRadio and SDR programs often give a pair of serial ports: choose the end that the
 program does not hold. For a radio on the network, start Hamlib with its address, and give setup
 the address of that `rigctld`:
@@ -75,7 +81,8 @@ hfmodem console setup --no-cat --ptt rts
 hfmodem console rig bench
 ```
 
-Connect a dummy load and set the lowest power. The bench says what it is going to do and
+Connect a dummy load and set the lowest power. Open the squelch and leave receiver
+noise audible so the bench can check the return to receive. The bench says what it is going to do and
 keys only when you type `yes`. In about a minute it measures:
 
 - key-down to a muted receiver, and unkey to a live one;
@@ -91,7 +98,10 @@ what it did not measure, in the station file. A mode that doesn't fit still runs
 
 ## Set the transmit drive
 
-Run `hfmodem console rig drive` with the usual data mode and RF power.
+On Windows, set a fixed `tx_drive` in `[audio]` and check ALC. Both drive
+measurements need a volume reading in dB that hfmodem cannot get from WASAPI.
+
+On macOS or Linux, run `hfmodem console rig drive` with the usual data mode and RF power.
 Connect a dummy load or choose a clear frequency. Confirm before transmitting.
 Watch ALC during each two-second tone and answer after it ends. With a separate
 PTT line you can choose CAT readings for this step. The tones rise by 1.5 dB

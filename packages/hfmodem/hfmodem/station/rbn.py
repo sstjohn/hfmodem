@@ -34,6 +34,7 @@ PROMPT = re.compile(rb'(?:call(?:sign)?|login)\b[^\n]*[:>?]\s*$', re.I)
 OPTIONS = re.compile(rb'\xff[\xfb-\xfe].', re.S)
 #: The node reports its filter as this command. Ours is in a case of its own, to tell an echo of it from the report.
 FILTER = 'Set DX Filter Skimmer'
+REPORT = re.compile(rf'(?:Filter:\s*)?{FILTER}', re.I)
 #: The longest line taken, far above any spot.
 LINE_AT_MOST = 4096
 
@@ -113,7 +114,7 @@ def connect(call, stopped=lambda: False, *, node, suffix, dial=socket.create_con
             read()
             for line in lines():
                 said = line or said
-                taken = taken or line != FILTER and ' '.join(line.split()).upper() == FILTER.upper()
+                taken = taken or line != FILTER and REPORT.fullmatch(' '.join(line.split())) is not None
         try:
             while not stopped():
                 read()

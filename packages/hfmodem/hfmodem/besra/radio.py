@@ -51,6 +51,7 @@ from .arq.modem import TransmissionRetired
 from .arq.session import peer_quality
 from .phy.demodulator import SAMPLE_RATE, Demodulator, RxFunnel, frame_span  # 12000
 from ..core import audio_copy, band, keying, levels, rates
+from ..core import busy as _busy  # noqa: F401  levels reads it during a call, too late to load it
 from ..core.audio import play_drained, warm_output
 from ..core.claim import ClaimError
 from ..core.native import NativeChild
@@ -226,8 +227,8 @@ class Rig:
         return False
 
     def set_freq(self, hz: int) -> None: self._write("F", str(int(hz)))
-    def set_mode(self, mode: str, passband: int = FILTER_HZ) -> None:
-        self._write("M", mode, str(int(passband)))
+    def set_mode(self, mode: str, passband: int = FILTER_HZ) -> bool:
+        return self._once("M", mode, str(int(passband))).returncode == 0
 
     def _once(self, *cmd: str) -> subprocess.CompletedProcess:
         """One rigctl invocation of its own, after the persistent child hands the
@@ -274,6 +275,11 @@ class Rig:
             return None
         audio_copy.dial_hz = int(out[-1])
         return audio_copy.dial_hz
+
+    def get_mode(self):
+        from ..core.dialcheck import rigctl_mode
+        result = self._once("m")
+        return rigctl_mode(result.stdout, result.returncode)
 
     def get_freq(self) -> int | None:
         try:

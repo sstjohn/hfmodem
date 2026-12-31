@@ -4,8 +4,6 @@
 """Grammar of the VARA-style TCP host interface: vocabulary and line classifier.
 
 Written from the host-API mapping in ``docs/protocols/vara/07-host-api-mapping.md``.
-This is the client half, written from the specification rather than from any
-server — which is what makes creance's grading mean anything.
 Where spec and both implementations diverge, this module follows the
 implementations and records the delta in SPEC_DELTAS.
 """

@@ -16,7 +16,7 @@ from typing import Callable
 
 import numpy as np
 
-from hfmodem.contact.chat_channels import MODES
+from hfmodem.contact.chat_channels import CARRIERS
 from hfmodem.core import cwid, levels, quiet, resample
 from hfmodem.core.audio import BurstInvalidated, StreamLane
 from hfmodem.core.identification import IDENT_WAIT_S, ID_QUIET_S, identifies
@@ -33,6 +33,8 @@ ERRAND = 1
 
 # Burst can wait for an abort reply until 590 s, 50 s past ARDOP's 540 s interval.
 _ARDOP_CLOSING_ID_S = 50.0
+# How long an owed ID waits for a retune to let go of the transmitter.
+_ID_TURN_S = 3.0
 
 _log = logging.getLogger(__name__)
 
@@ -151,12 +153,16 @@ class TxRequest:
     #: What the burst is, in its modem's own terms, for the operator's display.
     about: dict | None = field(compare=False, default=None)
     identifies: bool = field(compare=False, default=False)
+    contact_token: object | None = field(compare=False, default=None)
     #: The longest key-down of a slow beacon mode, in place of the rig's `max_key_s`.
     key_limit_s: float | None = field(compare=False, default=None)
     #: How long it may wait for received audio the computer is late in reading.
     wait_s: float = field(compare=False, default=math.inf)
     #: Whether a short gap in the audio leaves this transmission good.
     gaps_ok: bool = field(compare=False, default=False)
+    connectionless: bool = field(compare=False, default=False)
+    #: Bind a key receipt to its final check before crediting this transmission.
+    on_attempt: Callable | None = field(compare=False, default=None)
 
     @property
     def duration_s(self) -> float:
@@ -353,7 +359,7 @@ class Identity:
 class _Flight:
     def __init__(self, request):
         self.request = request
-        self.token = None
+        self.token = self.confirm = None
         self.key_started = None
         self.key_done = threading.Event()
         self.done = threading.Event()
@@ -412,6 +418,8 @@ class TxArbiter:
         #: Protocols whose chat is parked: refused like a disabled one, and a scanner
         #: hold one of them takes only keeps it from calls, so the rig stays with the rest.
         self.parked = set()
+        #: Protocols listening before they key on a dial they have just moved to with their link.
+        self.hushed = set()
         self.last_sent = {}
         self._history = TransmitHistory()
         self._polling = threading.local()
@@ -633,6 +641,14 @@ class TxArbiter:
         with self._admit:
             self.parked.add(protocol)
 
+    def hush(self, protocol):
+        with self._admit:
+            self.hushed.add(protocol)
+
+    def speak(self, protocol):
+        with self._admit:
+            self.hushed.discard(protocol)
+
     def unpark(self, protocol):
         with self._admit:
             self.parked.discard(protocol)
@@ -741,6 +757,8 @@ class TxArbiter:
             raise Refused(f"{request.protocol} is disabled on this station")
         if request.protocol in self.parked:
             raise Refused(f"{request.protocol} is parked")
+        if request.protocol in self.hushed:
+            raise Refused(f"{request.protocol} is listening before it keys")
         if request.expires is not None and time.monotonic() >= request.expires:
             raise Refused("request expired")
         if isinstance(request.state, RequestState) and request.state.value == "cancelled":
@@ -813,7 +831,7 @@ class TxArbiter:
         self._not_from_owner_poll()
         flight = None
         with self._admit, self._contact_lock:
-            if (protocol in MODES and token is not None
+            if (protocol in CARRIERS and token is not None
                     and (authority is not None or protocol == 'pactor')
                     and callable(fence) and callable(paused)
                     and self._contact == (protocol, token)
@@ -863,7 +881,7 @@ class TxArbiter:
     def submit(self, req):
         if req.state is not None or req.eligible is not None or req.lead_s is not None:
             raise ValueError("stateful requests use submit_result")
-        flight = self._acquire(req, wait=req.priority == LIVE)
+        flight = self._acquire(req, wait=req.priority == LIVE or (req.protocol == 'ident' and req.expires is not None))
         try:
             return self._send(req, flight)
         finally:
@@ -933,15 +951,21 @@ class TxArbiter:
             raise Refused(f"{req.protocol}: no emission described")
         session = req.authority[0]
         if (self.identity is not None and self.identity.due and self._contact is None
-                and req.protocol != "ident" and not self._attended(session)
-                and not (req.protocol == "sabir" and "sabir" in self.active_protocols())):
+                and req.protocol != "ident" and not self._attended(session)):
             raise _IdentificationDue(f"{req.protocol}: identification is due")
 
     def _check_active_protocols(self, req):
-        owners = set(self.active_protocols()) - {req.protocol}
+        active = set(self.active_protocols())
+        owners = active - {req.protocol}
         contact = self.contact_protocol
+        if req.protocol == "sabir":
+            token = getattr(req, "contact_token", None)
+            if getattr(req, "connectionless", False):
+                if token is not None or contact == "sabir" or "sabir" in active:
+                    raise Refused("sabir: contact in progress")
+            elif token is None or self.contact != ("sabir", token):
+                raise Refused("sabir: no matching contact")
         if req.protocol == "ident":
-            # Sabir has no token. PACTOR retains its token through the closing ID.
             owners.intersection_update({"sabir"})
             if contact == "pactor" and self.identity is not None and not self.identity._in_communication:
                 contact = None
@@ -1014,6 +1038,8 @@ class TxArbiter:
                                  responding=req.responding,
                                  attended=self._attended(req.authority[0]),
                                  sample_now=self.audio.sample_now, **kwargs)
+            if getattr(req, 'on_attempt', None) is not None:
+                flight.confirm = req.on_attempt(self.rig.attempts[token.seq])
             with flight.ptt_lock:
                 self._notify_ptt(req, True)
                 flight.ptt_announced = True
@@ -1158,6 +1184,8 @@ class TxArbiter:
             flight.finish.set()
             self._wake.set()
             end = self._await_finish(flight)
+            if flight.confirm:
+                flight.confirm()
             with self._admit:
                 if flight.stop.is_set():
                     raise BurstInvalidated("stopped")
@@ -1549,7 +1577,7 @@ class TxArbiter:
                         self._contact[0] != 'pactor' or self.identity.hold is None):
                     return True
                 held = self._contact_authority
-            return 'sabir' in self.active_protocols() or held is not None and self._attended(held[0])
+            return held is not None and self._attended(held[0])
 
         def admit():
             # One can begin before the errand has the transmitter, and none after.
@@ -1559,6 +1587,10 @@ class TxArbiter:
                 raise Refused("a contact began before the identification keyed")
             if isinstance(hold, _ChannelHold) and self.audio.samples < hold.place()[0]:
                 raise Refused("the channel became busy before the identification keyed")
+            request.expires = None
+            if callable(emission):
+                # A scan may have retuned while this waited its turn.
+                request.emission = emission()
         if contact_blocks():
             return False
         with self._admit:
@@ -1573,6 +1605,7 @@ class TxArbiter:
                     if callable(emission):
                         request.emission = emission()
                     request.audio = self.identity.burst()
+                    request.expires = time.monotonic() + _ID_TURN_S
                     self.submit(request)
                     self.identity.note_sent()
                 except Exception as exc:            # noqa: BLE001  done hears every failure, a dial read's too

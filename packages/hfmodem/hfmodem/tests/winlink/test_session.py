@@ -1051,6 +1051,19 @@ def test_a_rejected_proposal_sends_no_body():
     assert s.sent_mids == [] and not s.failure
 
 
+def test_unsent_names_each_message_left_when_the_peer_closes_after_one_batch():
+    mail = [compose("W9SSJ", "KC9GHZ", "hello", "test", mid=f"TEST{i:08d}") for i in range(6)]
+    session = B2FSession("W9SSJ", target="KC9GHZ", outbox=mail)
+    session.feed(KC9GHZ)
+    session.feed(b"FS YLRNE\r")
+    session.feed(b"FQ\r")
+    assert session.done and not session.failure
+    assert session.sent_mids == [mail[0].mid]
+    assert session.unsent == ("not sent: TEST00000001 (deferred), TEST00000002 (rejected), "
+                              "TEST00000003 (already held), TEST00000004 (unreadable offer), "
+                              "TEST00000005 (not reached)")
+
+
 def test_an_offset_answer_resumes_mid_blob():
     msg = compose("W9SSJ", "KC9GHZ", "hello", "test\r\n", mid="MIDMIDMID123")
     s = B2FSession("W9SSJ", role="calling", target="KC9GHZ", outbox=[msg])

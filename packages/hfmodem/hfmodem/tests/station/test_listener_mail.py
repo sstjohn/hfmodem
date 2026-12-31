@@ -23,7 +23,7 @@ from hfmodem.winlink.message import Attachment
 
 #: The modes a message can cross in.
 CARRY_MAIL = tuple(mode for mode in MODES if mode not in TYPED)
-COUNTED = ('vara', 'ardop', 'pactor')
+COUNTED = ('vara', 'ardop', 'pactor', 'sabir')
 
 
 @pytest.fixture
@@ -100,6 +100,7 @@ def test_a_mail_program_that_calls_the_plain_call_exchanges_after_the_greeting(l
     assert to_caller[0].split(b'\r') == [b'[LOCAL-7.3-B2FHM$]', b';FW: W9SSJ',
         b'W9SSJ BBS. Type H for help.' if board else b'W9SSJ chat. Type a line.', b'W9SSJ>', b'']
     assert others == [link]
+    assert not mail.prepared
     limit = time.monotonic() + 30
     while time.monotonic() < limit:
         while to_caller:
@@ -201,7 +202,7 @@ def test_a_message_left_in_one_mode_is_collected_in_another(listener, tmp_path, 
         listener.hosts[mode] = replace(listener.hosts[mode], write=to_caller.append)
         session = B2FSession(caller, target=called, outbox=list(outbox))
         client = MailClient(session, lambda data: listener.events[mode].append(('data', data)))
-        listener.events[mode] += ([('line', f'CONNECTED {caller} {called} 500')] if mode in VARA_HOSTS else
+        listener.events[mode] += ([('line', f'CONNECTED {caller} {called} 500')] if mode in VARA_HOSTS or mode == 'sabir' else
                                   [('line', f'TARGET {called}'), ('line', f'CONNECTED {caller} 500')]
                                   if mode == 'ardop' else [('line', f'(4) CONNECTED to {caller} via {called}')])
         if called == 'W9SSJ':
@@ -360,7 +361,7 @@ class Call:
 DATE = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
-@pytest.mark.parametrize('mode', [*COUNTED, 'ion'])
+@pytest.mark.parametrize('mode', [*COUNTED, 'ion', 'ohf2800', 'modem73'])
 def test_screen_both_ways(listener, mail, mode, capsys):
     outgoing = compose('W9SSJ', 'K1ABC', 'Net report', 'ready', date=DATE, mid='REPORT000001')
     incoming = compose('K1ABC', 'W9SSJ', 'Reply one', 'received', date=DATE, mid='REPLY0000001')
@@ -589,8 +590,8 @@ def test_held_mail_is_delivered_when_the_screen_says_sent(listener, tmp_path):
     assert not client.session.proposals[0].confirmed and not client.session.saves_finished
     mail.released(link)
     assert any(line.startswith('sent "byway" (BYWAY0000001)') for line in call.lines)
-    mail.close()
     assert [row['state'] for row in held.listing(('held', 'delivered'))] == ['delivered']
+    mail.close()
 
 
 def test_a_slow_save_ends_as_received(listener, mail, monkeypatch):
@@ -641,3 +642,41 @@ def test_a_display_error_does_not_stop_mail(listener, mail, where, monkeypatch):
     session, = mail.received
     assert session.done and not session.failure and session.proposals[0].confirmed
     assert listener.commands['vara'][-1] == 'DISCONNECT'
+
+
+def test_peer_lock_lasts_through_settlement(listener, mail, tmp_path):
+    from hfmodem.bbs.store import OwnerLock, OwnershipError
+    listener.mail_lock = lambda call: OwnerLock(tmp_path / f'{call}.lock')
+    listener.hosts['vara'] = replace(listener.hosts['vara'], write=lambda data: None)
+    connect(listener, 'vara', 'W9SSJ-10')
+    with pytest.raises(OwnershipError):
+        listener.mail_lock('K1ABC')
+    listener.events['vara'].append(('line', 'DISCONNECTED'))
+    listener.poll()
+    with listener.mail_lock('K1ABC'):
+        assert len(mail.received) == 1
+
+
+def test_ohf2800_greets_mail_and_chat_on_separate_streams(listener, mail):
+    from .test_ohf2800 import Lane, run
+
+    a, b = Lane('K1ABC', 2800), Lane('W9SSJ', 2800)
+    b.modem.set_chat(True)
+    a.modem.connect('K1ABC', 'W9SSJ')
+    run(a, b, lambda: a.modem.connected)
+    mode = 'ohf2800'
+    listener.hosts[mode] = replace(listener.hosts[mode], write=b.modem.transmit,
+                                   mail_banner=b.modem.mail_banner, routed=b.modem.routed)
+    listener.register(Service('bbs', lambda link: None))
+    link = connect(listener, mode)
+    listener.receive(mode, 'idle', None)
+    assert link.greeted
+    run(a, b, lambda: not b.runtime.session.link.outbox.ready())
+    assert a.host.data == b'[LOCAL-7.3-B2FHM$]\r;FW: W9SSJ\r; K1ABC DE W9SSJ>\r'
+    assert any('Type H for help' in text for way, text in a.host.told('told') if way == 'chat')
+    a.modem.transmit(b'[PEER-1-B2F$]\rFF\r')
+    run(a, b, lambda: b.host.data)
+    listener.events[mode].append(('data', bytes(b.host.data)))
+    listener.poll()
+    assert link.service == 'mail'
+    run(a, b, lambda: b'FC ' in a.host.data)

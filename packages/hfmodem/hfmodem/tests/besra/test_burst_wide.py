@@ -66,7 +66,8 @@ def test_direct_burst_call_checks_the_marks(marked, monkeypatch):
         return raw
 
     monkeypatch.setattr(wire.Control, 'pack', record)
-    _, frames = transfer(2400, marked=marked, verb='burst_connect')
+    # At this level a wide form is the fastest by more than one step of a level report.
+    _, frames = transfer(2400, marked=marked, verb='burst_connect', noise=900)
     assert flags and any(flags) == all(marked)
     assert any(25 <= fid <= 31 for fid, _ in frames) == all(marked)
 

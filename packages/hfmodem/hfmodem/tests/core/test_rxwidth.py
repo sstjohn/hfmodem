@@ -81,7 +81,8 @@ def test_contact(model):
             assert radio.replies['RF0;'] == 'RF07;'
             assert radio.replies['IS0;'] == 'IS00+0000;'
         else:
-            assert 'SH0112;' in radio.log and 'IS0+0000;' in radio.log
+            assert 'SH0112;' in radio.log and 'IS0+0000;' not in radio.log
+            assert radio.replies['IS0;'] == 'IS0+0000;'
             assert not any(word.startswith('RF') for word in radio.log)
         before = len(radio.log)
         width.connected('vara', 500)
@@ -204,8 +205,7 @@ def test_pactor_owner_batch(monkeypatch):
     assert not change(rig, DX, narrow, 4)
     keyer.transport.sense = lambda: False
     assert change(rig, DX, narrow, 4)
-    assert sent[0][1::2] == ('RF02;', 'NA00;', 'SH0013;', 'IS00+0000;',
-                             'RF0;', 'NA0;', 'SH0;', 'IS0;')
+    assert sent == [('w', 'RF0;', 'w', 'NA0;', 'w', 'SH0;', 'w', 'IS0;')]
     rig._down.set()
     assert not change(rig, DX, narrow, 4)
     assert len(sent) == 1

@@ -15,11 +15,34 @@ def place(named: str = '') -> Path | None:
     """The nets file: the one named, or the installed package's if there is one."""
     if named:
         return Path(named).expanduser()
+    return _installed()
+
+
+def _installed():
     try:
         import hfcaracara
     except ImportError:
         return None
     return hfcaracara.path()
+
+
+def nora_path() -> Path:
+    return _beside('nora.npz', 'NORA V2', 'Run pip install --upgrade hfcaracara')
+
+
+def mondrian_path() -> Path:
+    return _beside('mondrian.npz', 'Mondrian', 'Supply mondrian.npz from hfcaracara.train')
+
+
+def pace_path() -> Path:
+    return _beside('pace.npz', 'PACE V1', 'Run pip install --upgrade hfcaracara')
+
+
+def _beside(name, mode, hint):
+    installed = _installed()
+    if installed is None or not (path := installed.with_name(name)).is_file():
+        raise FileNotFoundError(f'{mode} needs its trained nets. {hint}')
+    return path
 
 
 def found(path) -> Path:

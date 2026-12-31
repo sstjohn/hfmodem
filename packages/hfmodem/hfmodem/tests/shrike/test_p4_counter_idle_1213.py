@@ -20,7 +20,7 @@ from hfmodem.tests.shrike.test_p4_client_turn_1125 import (
     GREETING, answer, client, hear_body, request_after_normal,
 )
 from hfmodem.tests.shrike.test_p4turn import (
-    FS, Registered, body, machine, propose_ack, short, word,
+    FS, Registered, ack_frame, body, machine, propose_ack, short, word,
 )
 
 
@@ -274,3 +274,36 @@ def test_row38_ve3kpg_1815_never_answers_only_plain_words_for_more_than_one_grou
     assert answered == 6  # Six distinct idle steps precede the taped v37.
     assert steps > 0
     assert longest <= 4
+
+
+def test_ws8eoc_v13_copies_keep_x27_across_missed_answers():
+    turn, queue = machine(role='irs', breakin='stock', answer_offset=.925)
+    for i in range(10):
+        at = n(102.826 + 1.25*i)
+        reg = short(at, 13)
+        p = propose_ack(turn, replace(reg, observation=replace(
+            reg.observation, header='B' if i else 'A', placed=True)))
+        assert (p.stream_sample, p.word, p.current_slot) == (at+n(.925), 'X27', at)
+        if i in (3, 8, 9):
+            turn.keyed()
+        else:
+            turn.refused('deadline')
+    assert propose_ack(turn, short(n(115.326), 49)).word == 'U27'
+    assert queue.tx_acked_bytes == 0
+
+
+def test_k4msu_idle_shorts_lead_to_a_normal_offer():
+    turn, _ = machine(role='irs', breakin='stock', answer_offset=.925)
+    for at, value, copies, expected in (
+            (152.172, 45, 2, 'X27'), (154.672, 44, 4, 'T27'),
+            (159.672, 11, 3, 'X27'), (163.422, 42, 2, 'V27'),
+            (165.922, 9, 5, 'T27')):
+        for i in range(copies):
+            if value == 9 and i == 3:
+                continue
+            onset = n(at+1.25*i)
+            p = propose_ack(turn, short(onset, value))
+            assert (p.stream_sample, p.word) == (onset+n(.925), expected)
+            turn.keyed()
+    p = propose_ack(turn, ack_frame(n(173.422), b'', 0x41, header='B'))
+    assert (p.kind, p.status, p.payload) == (Kind.BODY, 0x40, b'')

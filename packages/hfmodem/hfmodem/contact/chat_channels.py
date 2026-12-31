@@ -7,67 +7,84 @@ import os
 from pathlib import Path
 import tempfile
 
+from ..core.occupied import SABIR_FORMS
 from .chat_names import current
+from .chat_carrier import Mode, Vara, Ptc, Ardop, Transfer, Data2g, Granted, Ion, Ohf2800, Modem73, Js8, Packet, Sitor
+from . import mail_carriers as reports, wire_profile as wire
 
 
-@dataclass(frozen=True)
-class Mode:
-    """What chat needs to know of a modem. Its transmit forms are in `chat_geometry`,
-    and `station.listener_chat` starts it."""
-    #: What a person calls it.
-    name: str
-    #: Its wire profile, and what its calling channels are named after.
-    profile: str
-    #: A channel's slots where its plan does not say.
-    slot_width_hz: int
-    spacing_hz: int
-    #: The widest form heard on its calling frequency.
-    cf_widest: str
-    #: The host command that holds the modem to each form, narrowest first.
-    ceilings: tuple
-    #: Whether it has a frame a beacon can go in, and one for a broadcast.
-    beacons: bool = True
-    broadcasts: bool = True
-    #: The modes read in each of its channels' slots where the plan does not say.
-    slot_modes: tuple = ('vara', 'ardop')
+#: CHAT calling frequencies in USB dial Hz, with 750 and 2500 Hz slot spacing.
+CALLING_HZ = {80: 3_595_000, 40: 7_105_000, 30: 10_133_000,
+              20: 14_105_000, 17: 18_107_000, 15: 21_105_000,
+              12: 24_927_000, 10: 28_105_000, 6: 50_330_000}
+PCHAT_HZ = {160: 1_980_000, 80: 3_610_000, 60: 5_360_000, 40: 7_120_000, 20: 14_120_000,
+              17: 18_115_000, 15: 21_115_000, 12: 24_935_000, 10: 28_305_000, 6: 50_350_000}
 
 
 def _widths(mode, widths, command='BW{}'):
     return tuple((f'{mode}-{bw}', command.format(bw)) for bw in widths)
 
 
-MODES = {
-    'vara': Mode('VARA', 'vchat', 500, 750, 'vara-500-cq',
-                 (('vara-500-cq', 'BW500'), ('vara-2300', 'BW2300'), ('vara-2750', 'BW2750'))),
-    'pactor': Mode('PACTOR', 'pchat', 2500, 2500, 'p4-wide',
+def _sabir(*args):
+    from .sabir_chat import SabirChat
+    return SabirChat(*args)
+
+
+CARRIERS = {
+    'vara': Vara('VARA', wire.VaraWireProfile, 500, 750, 'vara-500-cq',
+                 (('vara-500-cq', 'BW500'), ('vara-2300', 'BW2300'), ('vara-2750', 'BW2750')),
+                 announcements=(reports.VARA,), beacon_form='vara-500-beacon', mail_notices=True, callback=True, hold_s=80),
+    'pactor': Ptc('PACTOR', wire.PchatWireProfile, 2500, 2500, 'p4-wide',
                    (('p1-unproto-200', 1), ('p3-wide', 3), ('p4-wide', 4)),
-                   slot_modes=('pactor', 'vara', 'ardop')),
-    'ardop': Mode('ARDOP', 'achat', 500, 750, 'ardop-500',
-                  _widths('ardop', (200, 500, 1000, 2000, 2400), '{}MAX')),
-    'mercury': Mode('Mercury', 'mchat', 500, 750, 'mercury-500',
-                    _widths('mercury', (500, 2300, 2750)), beacons=False, broadcasts=False),
-    'data2g': Mode('Data2G', 'dchat', 500, 750, 'data2g-500',
-                   _widths('data2g', (500, 1200, 2300)), beacons=False, broadcasts=False),
-    'aether': Mode('Aether HF', 'vchat', 500, 750, 'aether-500', _widths('aether', (500, 2300)),
-                   broadcasts=False),
-    'ion': Mode('Ion HF', 'vchat', 2450, 3000, 'ion-2450', _widths('ion', (2450,)),
-                beacons=False, broadcasts=False),
-    'js8': Mode('JS8', 'js8', 3000, 3000, 'js8', (('js8', 50),), beacons=False, broadcasts=False),
-    'rpr': Mode('Robust Packet', 'rchat', 500, 750, 'rpr-500', _widths('rpr', (500,)),
-                beacons=False, broadcasts=False),
-    'packet': Mode('HF packet', 'hchat', 500, 750, 'packet-500', _widths('packet', (500,)),
-                   beacons=False, broadcasts=False),
-    'sitor': Mode('SITOR-A', 'tchat', 500, 750, 'sitor', (('sitor', 500),), beacons=False,
-                  broadcasts=False),
+                   slot_modes=('pactor', 'vara', 'ardop'), levels=True, modem_id=True, drop_silent=False,
+                   announcements=(reports.PACTOR, reports.NARROW)),
+    'ardop': Ardop('ARDOP', wire.ArdopWireProfile, 500, 750, 'ardop-500',
+                  _widths('ardop', (200, 500, 1000, 2000, 2400), '{}MAX'), announcements=(reports.ARDOP,),
+                  calling_form='4FSK.500.100', callback=True, heard=True, shared_beacon=True, close_confirmed=True),
+    'mercury': Transfer('Mercury', wire.MercuryWireProfile, 500, 750, 'mercury-500',
+                    _widths('mercury', (500, 2300, 2750)),
+                   announcements=(reports.MERCURY, reports.MERCURY_WIDE, reports.MERCURY_SHORT),
+                   rendered_beacon=True, broadcasts=False),
+    'data2g': Data2g('Data2G', wire.Data2gWireProfile, 500, 750, 'data2g-500',
+                   _widths('data2g', (500, 1200, 2300)),
+                   announcements=(reports.DATA2G_WIDE, reports.DATA2G),
+                   rendered_beacon=True, broadcasts=False, connect_s=180),
+    'aether': Granted('Aether HF', lambda: wire.VaraWireProfile(protocol='aether'), 500, 750, 'aether-500', _widths('aether', (500, 2300)),
+                   broadcasts=False, announcements=(reports.AETHER_WIDE, reports.AETHER), calling_form='aether-500'),
+    'ion': Ion('Ion HF', lambda: wire.VaraWireProfile(protocol='ion', auto_qsy=False, follow_qsy=False, slot_hz=2450), 2450, 3000, 'ion-2450', _widths('ion', (2450,)),
+                announcements=(reports.ION, reports.ION_SLICE), rendered_beacon=True, broadcasts=False),
+    'ohf2800': Ohf2800('OHF 2800', lambda: wire.VaraWireProfile(protocol='ohf2800', close_s=45),
+                   500, 750, 'ohf2800-500', _widths('ohf2800', (500, 2800)),
+                   announcements=(reports.OHF_WIDE, reports.OHF), connect_s=180),
+    'modem73': Modem73('MODEM73', lambda: wire.VaraWireProfile(protocol='modem73', auto_qsy=False,
+                      follow_qsy=False, slot_hz=2400, close_s=90),
+                      2400, 3000, 'modem73-2400', _widths('modem73', (2400,)),
+                      announcements=(reports.MODEM73,), rendered_beacon=True, broadcasts=False, connect_s=180),
+    'js8': Js8('JS8', wire.Js8WireProfile, 3000, 3000, 'js8', (('js8', 50),), rendered_beacon=True, broadcasts=False,
+                announcements=(reports.JS8, reports.JS8_NORMAL), up_only=True, typed=True, cq=False, connect_s=600),
+    'rpr': Packet('Robust Packet', wire.PacketWireProfile, 500, 750, 'rpr-500', _widths('rpr', (500,)),
+                rendered_beacon=True, broadcasts=False, announcements=(reports.RPR,), route='via'),
+    'packet': Packet('HF packet', wire.HfPacketWireProfile, 500, 750, 'packet-500', _widths('packet', (500,)),
+                   rendered_beacon=True, broadcasts=False, announcements=(reports.PACKET,), route='via'),
+    'sitor': Sitor('SITOR-A', wire.SitorWireProfile, 500, 750, 'sitor', (('sitor', 500),), announcements=(reports.SITOR,),
+                  rendered_beacon=True, broadcasts=False, typed=True, cq=False, route='as'),
+    'sabir': Mode('Sabir', lambda: wire.VaraWireProfile(name='sabir', protocol='sabir', octets=True,
+                  width_spacing=True, cq_width=500, accept_before_move=True,
+                  close_s=90, pace=4, qsy_recovery_s=180), 500, 750, 'sabir-500', _widths('sabir', SABIR_FORMS),
+                  mount=_sabir, slots=True, heard=True, calling_form='sabir-500',
+                  shared_beacon=True, drop_silent=False, connect_s=180,
+                  speed=lambda cap: SABIR_FORMS[int(cap[2:])][0] if cap else 'no form fits',
+                  announcements=(reports.SABIR,)),
 }
+MODES = CARRIERS
+REPORTS = {mode: one.announcements[0] for mode, one in CARRIERS.items() if one.announcements}
 PROFILES = {mode: one.profile for mode, one in MODES.items()}
 
 
 def widths(mode):
     """The bandwidths an operator can name for a mode that is called at one, narrowest first."""
-    if mode == 'ardop':
-        return tuple(int(cap[:-3]) for _, cap in MODES[mode].ceilings)
-    return tuple(int(cap[2:]) for _, cap in MODES[mode].ceilings if str(cap).startswith('BW'))
+    return tuple(int(cap.removeprefix('BW').removesuffix('MAX'))
+                 for _, cap in MODES[mode].ceilings if isinstance(cap, str))
 
 
 def mode_list(text):
@@ -77,7 +94,7 @@ def mode_list(text):
         raise ValueError(f'{unknown[0]} is not a mode; choose from {", ".join(MODES)}')
     if not names:
         raise ValueError(f'name the modes, from {", ".join(MODES)}')
-    return tuple(MODES) if 'all' in names else tuple(mode for mode in MODES if mode in names)
+    return tuple(mode for mode in MODES if mode in names or 'all' in names)
 
 
 def spoken_modes(modes=MODES):
@@ -132,7 +149,7 @@ class Channel:
                    for low, high, b in (*AMATEUR_HF_BANDS, (50.0, 54.0, 6)))
 
     def profile_for(self, protocol):
-        return PROFILES[protocol]
+        return MODES[protocol].profile
 
     @property
     def slot_numbers(self):
@@ -142,7 +159,7 @@ class Channel:
     def slot_dials(self):
         """The saved slot plan, else the geometry's slots around the calling frequency.
 
-        PACTOR chat keeps `slots` empty so its CQ and QSY behaviour is unchanged;
+        CHAT over PACTOR keeps `slots` empty so its CQ and QSY behaviour is unchanged;
         placement still sees the channel's slots."""
         if self.slots or self.saved_slots or self.calling_hz is None:
             return self.slots or self.saved_slots
@@ -176,22 +193,19 @@ def _slots(dial, spacing):
     return tuple((n, dial + DEFAULT_CODEC.offset_hz(n, spacing)) for n in DEFAULT_CODEC.slots)
 
 
-def ion_channel(channel):
-    """`channel` as a console that runs only Ion HF uses it: one wide slot."""
-    return replace(channel, protocol='ion', profile=PROFILES['ion'], slots=(), slot_width_hz=None,
-                   spacing_hz=None, cf_widest=None, slot_modes=('ion',))
+def fixed_channel(channel, mode):
+    return replace(channel, protocol=mode, profile=PROFILES[mode], slots=(), slot_width_hz=None,
+                   spacing_hz=None, cf_widest=None, slot_modes=(mode,))
 
 
 def vara_channel(band=20):
-    from .vchat import CALLING_HZ
     dial = CALLING_HZ[band]
     return Channel(f'vara:{band}:{dial}', 'vara', band, dial, dial, 'vchat', _slots(dial, 750))
 
 
 def pchat_channel(band=20):
-    from .pchat import CALLING_HZ
     from .wire_profile import PchatWireProfile
-    dial = CALLING_HZ[band]
+    dial = PCHAT_HZ[band]
     return Channel(f'pchat{band}', 'pactor', band, dial, dial, 'pchat',
                    spacing_hz=PchatWireProfile.slot_hz)
 
@@ -242,7 +256,8 @@ class Channels:
                           'saved_slots': tuple(map(tuple, row.get('saved_slots', ())))}
                 if row.get('slot_modes'):
                     values['slot_modes'] = tuple(row['slot_modes'])
-                if 'spacing_hz' not in row and not values['slots'] and row['protocol'] == 'vara':
+                if ('spacing_hz' not in row and not values['slots'] and row['protocol'] in MODES
+                        and MODES[row['protocol']].legacy_slots):
                     try:
                         builtin = vara_channel(row['band'])
                     except KeyError:

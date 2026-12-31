@@ -104,6 +104,19 @@ def test_banner_without_sid_expires_and_closes(frames):
     assert 'banner ended without a SID' in session.failure
 
 
+@pytest.mark.parametrize('ending', [b'', b'\r'])
+def test_starred_banner_without_sid_can_stall_or_lose_the_link(ending):
+    frames = [(0x00, b'*** Welcome aboard' + ending)]
+    _, session, timer, _, _, _ = fly(frames)
+    assert timer.expired and 'banner ended without a SID' in session.failure
+    assert not session.remote_refusal and not session.sent_text
+
+    _, session, timer, _, _, _ = fly(frames, seconds=CYCLE)
+    timer.link_down()
+    assert 'link ended' in session.failure
+    assert not session.remote_refusal and not session.sent_text
+
+
 def test_banner_stall_keeps_its_reason_when_the_close_ends_the_link():
     a, session, timer, at, last, _ = fly(WS8EOC_1010, link=closing())
     assert timer.expired and a._qrt_pending

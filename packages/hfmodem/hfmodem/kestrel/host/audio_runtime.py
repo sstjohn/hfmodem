@@ -9,12 +9,16 @@ import queue
 import time
 import threading
 
+import numpy as np
+
 from hfhost.waits import wait_until
 
 from .vara_modem import VaraHostModem
 from .modem_core import ModemObserver
 from ..rx.receive_context import ReceiveContext
-from ..vara.vara_arq import VaraState
+from ..vara import vara_frames as VF, vara_mfsk as MK
+from ..vara.vara_arq import VaraState, _CLEAR_DB, _top3_track, _span
+from ..rx.bw500_features import payload_fit
 
 
 class KissObserver(ModemObserver):
@@ -60,6 +64,75 @@ class RetuneRequest:
             return True
         finally:
             self._lock.release()
+
+
+class Invitation(RetuneRequest):
+    """Watch one invited dial, then listen there for two idle intervals."""
+    moved = False
+    listen_s = 8
+
+    def __init__(self, callback, modem, unkeyed, valid, offset, record, deadline):
+        station = modem.station
+        super().__init__(callback, modem, station, 0, unkeyed, valid)
+        self.record = record
+        self.end = station.payload_ledger.accepted + len(record)
+        self.deadline = deadline
+        self.kind = VF.for_bw(VF.SESSION_TURN_IDLE_RESPONDER, station.bw)
+        self.tones = np.asarray(VF.handshake_tones(station.caller, self.kind))
+        self.reset(offset)
+
+    def reset(self, offset):
+        self.shift = round(offset * MK.NFFT / MK.FS)
+        low, high = min(self.kind.tones.carriers), max(self.kind.tones.carriers)
+        self.band = low + self.shift - 2, high + self.shift + 2
+        self.samples = np.empty(0)
+        self.cursor = None
+        self.next_scan = 0
+        self.fresh_until = None
+
+    def pending(self):
+        hs = self.station
+        ledger = hs.payload_ledger
+        return (ledger.accepted == self.end and 0 < ledger.pending <= len(self.record)
+                and hs._final_short_over() and hs._pending_answer_at is not None
+                and ledger.unconfirmed == self.record[-ledger.pending:])
+
+    def ready(self, now):
+        """Only the last keyed burst can be confirmed on the invited dial."""
+        if not self.pending():
+            self.station.qsy_watch = None
+            return False
+        self.station.qsy_watch = self
+        left = min(self.station.closes_in(), self.deadline - now)
+        return self.heard() or left <= self.listen_s + 1
+
+    def heard(self):
+        until, self.fresh_until = self.fresh_until, None
+        return until is not None and self.station._clock() <= until
+
+    def feed(self, samples, start, backlog):
+        if self.band[0] < 1 or self.band[1] >= MK.NFFT // 2:
+            return
+        if self.cursor != start:
+            self.samples = np.empty(0)
+            self.fresh_until = None
+        self.cursor = start + len(samples)
+        self.samples = np.concatenate((self.samples, samples))[-2 * MK.FS:]
+        if len(self.samples) < _span(self.kind) or self.cursor < self.next_scan:
+            return
+        # Four alignments per symbol, only the invited channel's bins.
+        self.next_scan = self.cursor + MK.FS // 5
+        grid = MK.HOP // 4
+        bins, clear, _ = _top3_track(self.samples, grid, self.band)
+        heard, at = payload_fit(bins[:, 0] - self.shift, clear[:, 0], self.tones,
+                                (-1, 0, 1), 1, len(self.samples), len(self.tones),
+                                MK.HOP, MK._WOFF, MK.STRIDE, grid, _CLEAR_DB)
+        live = heard >= 0
+        tail = (len(self.samples) - at - _span(self.kind)) / MK.FS
+        self.fresh_until = None
+        if (at >= 0 and tail >= .2 and live[0] and live[-1] and live.sum() >= 21
+                and np.array_equal(heard[live], self.tones[live])):
+            self.fresh_until = self.station._clock() + .5 - tail - backlog
 
 
 class AudioHostRuntime:
@@ -142,6 +215,35 @@ class AudioHostRuntime:
         self._retunes.put_nowait(request)
         return request
 
+    def watch_invitation(self, callback, *, unkeyed, valid, offset, record, timeout):
+        modem = self.modem
+        if modem is None or not offset:
+            return None
+        with modem._lock:
+            hs = modem.station
+            if not (hs.chat and hs.role == 'initiator' and hs.state == VaraState.CONNECTED
+                    and not modem.unacknowledged):
+                return None
+            request = Invitation(callback, modem, unkeyed, valid, offset, record, self.clock() + timeout)
+            self._retunes.put_nowait(request)
+            return request
+
+    def _listen_on_target(self, request):
+        hs = request.station
+        if not request.pending() or self.clock() >= request.deadline:
+            hs._disconnected('no answer on the invited frequency')
+        else:
+            if (not request.heard() or request.modem._ptt_active
+                    or not request.unkeyed() or self.transport.receiving
+                    or self.transport.channel_active(hs.bw)):
+                return False
+            hs.io.listen_only = False
+            hs._acknowledged_by_idle('on the invited frequency')
+        hs.qsy_watch = None
+        request.done = True
+        self._retune = None
+        return True
+
     def _service_retune(self):
         if self._retune is None:
             try:
@@ -149,20 +251,28 @@ class AudioHostRuntime:
             except queue.Empty:
                 return False
         request = self._retune
+        invitation = isinstance(request, Invitation)
         with request._lock, request.modem._lock:
-            if request.done:
-                self._retune = None
-                return False
             try:
                 modem = self.modem
-                if (modem is not request.modem or modem.station is not request.station
+                if (request.done or modem is not request.modem or modem.station is not request.station
                         or modem.observer is None or modem._stopping or not modem._intent_active
                         or modem._admission_closing
                         or modem.station.state != VaraState.CONNECTED or not request.valid()):
-                    request.error = RuntimeError('Link changed before receiver retune')
+                    if invitation:
+                        request.station.qsy_watch = None
+                        if request.moved and request.station.state == VaraState.CONNECTED:
+                            request.station._disconnected('invitation cancelled')
+                    if not request.done:
+                        request.error = RuntimeError('Link changed before receiver retune')
                     request.done = True
                     self._retune = None
                     return False
+                if invitation:
+                    if request.moved:
+                        return self._listen_on_target(request)
+                    if not request.ready(self.clock()):
+                        return False
                 if modem.received_ack_cursor < max(request.receive_cursor, modem.received_cursor):
                     return False
                 # A local DATA ACK only advances received_ack_cursor. The
@@ -186,8 +296,14 @@ class AudioHostRuntime:
                             modem.station.retuned(tune_epoch=self.transport.tune_epoch)
                     else:
                         modem.station.retuned()
-                request.done = True
-                self._retune = None
+                if invitation:
+                    modem.station.io.listen_only = True
+                    request.reset(0)
+                    request.deadline = self.clock() + request.listen_s
+                    request.moved = True
+                else:
+                    request.done = True
+                    self._retune = None
                 return True
             except BaseException as error:
                 request.error, request.done = error, True
@@ -306,6 +422,8 @@ class AudioHostRuntime:
                 or epoch != getattr(self.transport, 'receive_epoch',
                                     getattr(self.transport, '_rx_generation', None))):
             return  # The attachment was retired while the receiver waited.
+        if getattr(hs.io, 'listen_only', False):
+            return
         if burst is not None:
             start = getattr(self.transport, 'burst_start', None)
             if start is None:
@@ -376,6 +494,10 @@ class AudioHostRuntime:
                 self.modem.abort()
                 if not self.modem.connected and not self.modem.incoming_pending:
                     self.modem.observer.modem_disconnected()
+            elif hs.connect_request_pending and self.modem.channel_busy:
+                # A burst can dip below the detector for a moment, so a call is
+                # repeated only once the channel has stayed clear.
+                return
             elif not expired and now >= self._retry_at and not self.transport.receiving:
                 def retry_completed(_):
                     gap = quiet if quiet is not None and hs.connect_request_pending else 8

@@ -35,6 +35,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
 from scipy.signal import convolve
 
 
@@ -144,6 +145,64 @@ def timing_ramp(hp: np.ndarray, mask: np.ndarray, stag: int = 2,
     return slope
 
 
+def track_paths(Y: np.ndarray, mask: np.ndarray, pilot_value: complex,
+                robust: bool) -> FadingEstimate | None:
+    """Resolve delays on the wide (6, 2, 3) lattice, then fit each symbol.
+
+    A 2 ms echo rotates by more than pi across six carriers. A single
+    phase slope from same-row pairs can therefore point the wrong way.
+    Three staggered rows sample every second carrier, giving an unambiguous
+    delay range of +/- a quarter FFT. Only the delays need to persist.
+    """
+    rows, width = Y.shape
+    period = 3
+    hp = np.where(mask, Y / pilot_value, 0)
+    phase = common_phase(hp, mask, period)
+    hp *= np.exp(-1j * phase[:, None])
+    residual = hp
+    slopes = []
+    bins = 256
+    floor = 0.0
+    # Keep at least two pilot observations per fitted gain in every row.
+    for _ in range(width // 12):
+        samples = residual[:rows // period * period, ::2]
+        snapshots = samples.reshape(-1, period, width // 2).sum(axis=1)
+        power = np.mean(np.abs(np.fft.fft(snapshots, bins)) ** 2, axis=0)
+        peak = int(power.argmax())
+        if power[peak] <= max(floor, 4 * power.mean()):
+            break
+        floor = max(floor, 0.01 * power[peak])
+        # Parabolic interpolation of the delay peak, including DC.
+        a, b, c = power[peak - 1], power[peak], power[(peak + 1) % bins]
+        offset = 0.5 * (c - a) / (2 * b - a - c)
+        signed = (peak + bins // 2) % bins - bins // 2
+        slopes.append((signed + offset) * np.pi / bins)
+        basis = np.exp(1j * np.outer(slopes, np.arange(width)))
+        gains = np.empty((rows, len(slopes)), complex)
+        for i in range(period):
+            # Nearby or aliased delays can be indistinguishable in one row.
+            fit = np.linalg.pinv(basis[:, mask[i]], rcond=0.15)
+            gains[i::period] = hp[i::period, mask[i]] @ fit
+        residual = np.where(mask, hp - gains @ basis, 0)
+
+    if not slopes:
+        return None
+    # Shorten the averaging interval as the gains change faster. Compare
+    # like rows to keep the stagger out of the measured rate of change.
+    left, right = gains[:-period], gains[period:]
+    energy = np.sum(np.abs(left) ** 2) + np.sum(np.abs(right) ** 2)
+    change = np.sum(np.abs(left - right) ** 2) / max(energy, 1e-12)
+    sigma = 0.5 / np.sqrt(np.clip(change, 0.01, 1.0))
+    H = gaussian_filter1d(gains, sigma, axis=0) @ basis
+    # A static stop band can defeat a sparse delay model. Fall back to
+    # local interpolation if the fit invents power on a dead carrier.
+    if np.any(np.sum(np.abs(Y) ** 2, axis=0) < 0.2 * np.sum(np.abs(H) ** 2, axis=0)):
+        return None
+    errors = np.abs(hp[mask] - H[mask]) ** 2
+    noise = np.median(errors) / np.log(2) if robust else errors.mean()
+    return _weighted(Y, H, phase, max(float(noise), 1e-12))
+
+
 def estimate(Y: np.ndarray, mask: np.ndarray, pilot_value: complex = 1 + 0j,
              sigma_t: float = 2.5, sigma_f: float = 1.5, step: int = 3,
              mask_rel: float = 0.15, mask_cap: float = 0.25,
@@ -199,6 +258,10 @@ def estimate(Y: np.ndarray, mask: np.ndarray, pilot_value: complex = 1 + 0j,
         noise_var = float(d2.sum() / (6 * d2.size))
     noise_var = max(noise_var, 1e-12)
 
+    return _weighted(Y, H, c, noise_var, mask_rel, mask_cap)
+
+
+def _weighted(Y, H, c, noise_var, mask_rel=0.15, mask_cap=0.25):
     # Per-carrier SNR from raw received power -- data cells have unit average
     # energy just like pilots, so every cell is a power probe and every
     # carrier is measured at full resolution. The smoothed |H|^2 would leak

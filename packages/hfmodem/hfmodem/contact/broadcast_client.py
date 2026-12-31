@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Explicit unlinked broadcast workflow; never a connected application message."""
-from . import chat_help
+from . import chat_help, mailgate
 from ..kestrel.broadcast import encode_ui
 from ..kestrel.ui import UIFrame
 from ..kestrel.tx.ui import packetize
@@ -22,6 +22,7 @@ class BroadcastClient:
         self.waiting = None
         #: Whether what goes out now waits for a clear channel to the last moment.
         self.polite = False
+        self.announcement = None
 
     def help(self):
         for line in chat_help.explain('all'):
@@ -130,7 +131,7 @@ class BroadcastClient:
             place = 'calling frequency' if words == ['cf'] else f'slot {words[1]}'
             if target != self.selected and not self.confirm_retune('/all ' + text):
                 return
-            c.request('LISTEN OFF')
+            c.set_listening(False)
             self.selected = None
             s.flow._state(State.CALLING)
             s.flow.tune(target)
@@ -159,23 +160,29 @@ class BroadcastClient:
             return
         self.send(text)
 
-    def send(self, text, *, force=False):
+    def send(self, text, *, force=False, announcement=None):
         from .vchat import BEACON_CLEAR_S, HostError
         s, c = self.session, self.session.client
+        if ('<GW:' in text or '<GWM:' in text) and (announcement is None or force or not announcement()):
+            raise HostError('GW and GWM tags are reserved for /advertise mail')
         self.idle()
         if self.selected is None or self.selected != s.flow.dial:
             raise HostError('Select a channel first with /all cf or /all slot N; no broadcast sent')
         if not text.isprintable():
             raise ValueError('Broadcast text must be one printable line')
         c.check_broadcast(text)
-        if not force and (c.busy is True or self.waiting is not None):
+        self.announcement = announcement
+        listening = announcement is not None and (
+            s._clear_since is None or c.clock() - s._clear_since < BEACON_CLEAR_S)
+        if not force and (c.busy is True or self.waiting is not None or listening):
             replaced = self.waiting is not None
             self.waiting = text
+            force_hint = '' if announcement else '/all force sends now, '
             s.say(f'{"pending broadcast replaced" if replaced else "broadcast pending"}; '
-                  f'waiting for {BEACON_CLEAR_S} s clear; /all force sends now, /stop cancels')
+                  f'waiting for {BEACON_CLEAR_S} s clear; {force_hint}/stop cancels')
             return
         self.waiting = None
-        self._start('ALL', text.encode('utf-8'), self.selected, force=force)
+        self._start('ALL', text.encode('utf-8'), self.selected, force=force, valid=announcement or (lambda: True))
 
     def tick(self):
         """Send a pending broadcast once the channel has been clear as long as a beacon waits."""
@@ -191,7 +198,7 @@ class BroadcastClient:
             return
         text, self.waiting = self.waiting, None
         try:
-            self.send(text)
+            self.send(text, announcement=self.announcement)
         except (HostError, ValueError, OSError) as error:
             s._error(HostError(f'pending broadcast not sent: {error}'))
 
@@ -209,7 +216,7 @@ class BroadcastClient:
                 raise HostError('broadcast waits: the channel is busy or text is still going out')
             if not valid():
                 raise HostError('Directed broadcast is no longer eligible')
-            c.request('LISTEN OFF')
+            c.set_listening(False)
             self._start(recipient, payload, s.flow.dial, valid=valid,
                         before_admit=admit, directed=True)
         except (HostError, ValueError, OSError):
@@ -226,7 +233,7 @@ class BroadcastClient:
             self._arm_restore_pending = True
             return
         self._arm_restore_pending = False
-        c.request('LISTEN CQ' if s._auto_answer else 'LISTEN OFF')
+        c.set_listening(s._auto_answer)
         s.arm(s._auto_answer)
 
     def restore_when_settled(self):
@@ -307,7 +314,7 @@ class BroadcastClient:
                     or directed and (c._writes or c.buffer != 0)):
                 raise HostError('Channel/keying or drain state changed during admission reservation')
             wait = c.queued_kiss_steps(frame, cancelled=lambda: self.cancelled,
-                valid=lambda: self._valid(dial, generation) and valid(),
+                valid=lambda: self._valid(dial, generation) and (attempted and not directed or valid()),
                 writing=writing, written=written)
             try:
                 for delay in wait:
@@ -362,7 +369,7 @@ class BroadcastClient:
             if directed:
                 self._restore_arm()
 
-    def received(self, message, *, dial, via='current channel'):
+    def received(self, message, *, dial, via='current channel', mode=None):
         s = self.session
         try:
             preview = repr(message.text)
@@ -373,4 +380,8 @@ class BroadcastClient:
               '(broadcast)')
         s.emit('broadcast_rx', source=message.source, destination=message.destination,
                command=message.command, payload_hex=message.info.hex(), dial_hz=dial, via=via)
+        if (message.info.startswith(mailgate.PREFIXES) and getattr(message, 'pid', 0xf0) == 0xf0
+                and getattr(message, 'control', 3) == 3):
+            s.gateways.receive(message.source, message.destination, message.info,
+                               mode or s.link.profile.protocol, dial, s.say, sn=message.sn)
         s.mail_collection.notice(message, dial=dial)

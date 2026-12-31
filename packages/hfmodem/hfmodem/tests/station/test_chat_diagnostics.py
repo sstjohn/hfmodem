@@ -46,6 +46,26 @@ def test_single_station_tick_drains_and_copies_only_matching_authority():
     assert len(first) == 3 and len(second) == 1 and len(public) == 4
 
 
+def test_a_lane_with_a_link_up_is_polled_ahead_of_the_listening_lanes():
+    import threading
+    item = Station.__new__(Station)
+    item.diagnostics, item.arbiter, item.rig, item.audio = Diagnostics(), None, None, None
+    item._stop, item._polling = threading.Event(), threading.Lock()
+    item._identify_if_due = lambda: None
+    item.capture = item.replay = None
+    item._poll_stop = SimpleNamespace(wait=lambda delay: None)
+    polled = []
+    lane = lambda name, active: SimpleNamespace(active=active, poll=lambda: polled.append(name))
+    item.lanes = {'pactor': lane('pactor', False), 'rpr': lane('rpr', False),
+                  'vara': lane('vara', True), 'packet': lane('packet', False)}
+    item._tick()
+    assert polled == ['vara', 'pactor', 'rpr', 'packet']
+    item.lanes['vara'].active = False
+    polled.clear()
+    item._tick()
+    assert polled == ['pactor', 'rpr', 'vara', 'packet']
+
+
 def test_bounded_runtime_queue_reports_loss_and_unsubscribe_stops_delivery():
     router = Diagnostics(capacity=1)
     notes = []
@@ -89,6 +109,29 @@ def test_an_answer_withheld_for_its_age_reaches_the_session_record():
     router.drain()
     assert desk.kinds('answer_late') == [dict(kind='answer_late', frame='session-responder-idle',
                                               peer='N1TEST', late_ms=380, receive_delay_ms=280)]
+
+
+def test_a_linked_readers_receive_delay_reaches_the_session_record_once_a_second(monkeypatch):
+    from hfmodem.kestrel.host import station_runtime as SR
+    now = [100.]
+    monkeypatch.setattr(SR.time, 'monotonic', lambda: now[0])
+    router, desk = Diagnostics(), Desk()
+    router.subscribe(('chat', 7), desk.session.diagnostic)
+    station = SimpleNamespace(arbiter=None, audio=SimpleNamespace(samples=0), diagnostics=router)
+    transport = StationTransport(SimpleNamespace(station=station))
+    transport._claimant = SimpleNamespace(authority=('chat', 7))
+    engaged = [False]
+    hs = SimpleNamespace(io=SimpleNamespace(modem=SimpleNamespace(link_engaged=lambda: engaged[0])))
+    said = len(desk.said)
+    transport._note_lag(int(.4 * SR.RATE), hs)      # listening: no link is late
+    engaged[0] = True
+    for at, lag in ((100.1, .05), (100.2, .31), (100.5, .52), (100.9, .2), (101.3, .12), (102.4, .02)):
+        now[0] = at
+        transport._note_lag(int(lag * SR.RATE), hs)
+    router.drain()
+    assert desk.kinds('receive_late') == [dict(kind='receive_late', delay_ms=310),
+                                          dict(kind='receive_late', delay_ms=520)]
+    assert len(desk.said) == said
 
 
 def test_tagged_meter_and_arbiter_observations_reach_controller_notices():

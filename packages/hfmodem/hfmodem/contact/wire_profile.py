@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Application dialects, independent of link carriage."""
+"""CHAT record conventions and link limits."""
 from dataclasses import dataclass
-import re
 from typing import Protocol
 
-from .peer import Peer
 
 
 class WireProfile(Protocol):
@@ -37,12 +35,12 @@ class VaraWireProfile:
     follow_qsy: bool = True
     #: One QSY slot, for <QSYU>/<QSYD>.
     slot_hz: int = 750
-    #: <QSYR> before the move, then the 10 s countdown, as the PACTOR edition does; VARA
-    #: A VARA chat station answers <QSYR> once the inviter's <TL> reaches the new dial.
+    #: <QSYR> before the move, then the 10 s countdown, on the wide plan.
+    #: A CHAT station answers <QSYR> once the inviter's <TL> reaches the new dial.
     accept_before_move: bool = False
     #: Seconds to the peer's arrival after a move before the link is given up.
     qsy_recovery_s: int = 90
-    #: <S:...> letters as the operator reads them; empty keeps the VARA chat VMail/email/AI/BBS bits.
+    #: <S:...> letters as the operator reads them; empty keeps the CHAT VMail/email/AI/BBS bits.
     service_names: tuple = ()
     #: Whether close, idle, level-change and cluster tags are glossed for the operator.
     tag_notes: bool = False
@@ -52,10 +50,14 @@ class VaraWireProfile:
     board_page_bytes: int = 600
     #: Seconds a disconnect may take before the link is dropped here alone.
     close_s: int = 10
-    #: What ends a typed line: a VARA chat newline; PACTOR chat text records end at their terminator.
+    #: What ends a typed line: a CHAT newline; CHAT over PACTOR text records end at their terminator.
     line_end: str = '\n'
-    #: What closes each record inside its count; VARA chat records have none.
+    #: What closes each record inside its count; CHAT over VARA records have none.
     terminator: str = ''
+    octets: bool = False
+    direction_tags: bool = False
+    width_spacing: bool = False
+    cq_width: int | None = None
     #: Seconds a link may stay on the calling frequency; None leaves it there.
     calling_limit_s: int | None = None
     #: How much longer than usual this link's exchanges are given.
@@ -67,34 +69,34 @@ class VaraWireProfile:
 
     def frame(self, text):
         from .vchat import frame_message
-        if len(text.encode('utf-8')) > self.max_text_bytes:
-            raise ValueError('encoded text exceeds wire profile limit')
-        return frame_message(text)
+        return frame_message(text + self.terminator, octets=self.octets, limit=self.max_text_bytes)
 
     def tag(self, name, value=None):
         from .vchat import emit_tag
-        return emit_tag(name, value)
+        return emit_tag(name, value, direction_tags=self.direction_tags)
 
     def vmail(self, mail):
         return self.frame(mail.wire())
 
     def parser(self):
         from .vchat import MessageParser
-        return MessageParser()
+        return MessageParser(octets=self.octets)
 
     def peer(self, call, placed):
         """Who is at the other end where the mode itself says; None where only the contact shows it."""
         return None
 
     def permits(self, channel, service, operator=False):
-        from .chat_channels import PROFILES
-        return (PROFILES.get(self.protocol) == self.name
+        from .chat_channels import MODES
+        return (self.protocol in MODES and MODES[self.protocol].profile == self.name
                 and (service in self.verified_services or operator and service in self.operator_services))
 
 
 @dataclass(frozen=True)
 class ArdopWireProfile(VaraWireProfile):
     name: str = 'achat'
+    octets: bool = True
+    width_spacing: bool = True
     protocol: str = 'ardop'
     auto_qsy: bool = False
     follow_qsy: bool = True
@@ -102,13 +104,6 @@ class ArdopWireProfile(VaraWireProfile):
     qsy_recovery_s: int = 25
     verified_services: frozenset = frozenset()
     operator_services: frozenset = frozenset(('bbs', 'mail', 'directory', 'files'))
-
-    def frame(self, text):
-        return byte_counted(text, self.max_text_bytes)
-
-    def parser(self):
-        return TerminatedParser(b'~#')
-
 
 @dataclass(frozen=True)
 class MercuryWireProfile(ArdopWireProfile):
@@ -139,6 +134,7 @@ class Js8WireProfile(VaraWireProfile):
 
     def peer(self, call, placed):
         """Whoever is there types, and the modem cuts what they are sent to size."""
+        from .peer import Peer
         return Peer(call, 'terminal', line=100_000)
 
 
@@ -159,6 +155,7 @@ class PacketWireProfile(VaraWireProfile):
 
     def peer(self, call, placed):
         """A caller types; the boards and nodes a call is placed to wait at a prompt."""
+        from .peer import Peer
         return Peer(call, 'terminal' if placed else 'packet', 'utf-8', line=100_000)
 
     def tag(self, name, value=None):
@@ -186,18 +183,12 @@ class SitorWireProfile(VaraWireProfile):
     close_s: int = 60
 
     def peer(self, call, placed):
+        from .peer import Peer
         return Peer(call, 'terminal' if placed else 'plain', line=69)
 
 
 @dataclass(frozen=True)
 class PchatWireProfile(VaraWireProfile):
-    """VARA chat records over a PACTOR link, each closed by a counted `~#`.
-
-    Every complete connected record heard on 2026-12-03/04 ends in `~#` inside its
-    byte count (`8 <QSYD>~#`, `5 <Q>~#`, `24 de N1ZZZ <S:VB>\\r\\n<AWQ>~#`), plain
-    text included, and two PACTOR-3 fields sent in 8-bit ASCII mode carry it as
-    literal bytes, so it is not a decoding artifact.
-    """
     name: str = 'pchat'
     protocol: str = 'pactor'
     #: Room for the largest file or directory record.
@@ -218,61 +209,7 @@ class PchatWireProfile(VaraWireProfile):
     tag_notes: bool = True
     line_end: str = ''
     terminator: str = '~#'
+    octets: bool = True
+    direction_tags: bool = True
     #: SV1UY, 2026-10-04: a PACTOR link left on the calling frequency drops at 4 minutes.
     calling_limit_s: int | None = 240
-
-    def frame(self, text):
-        return byte_counted(text + self.terminator, self.max_text_bytes)
-
-    def tag(self, name, value=None):
-        if name in ('QSYD', 'QSYU') and value is None:
-            return f'<{name}>'
-        return super().tag(name, value)
-
-    def parser(self):
-        return TerminatedParser(self.terminator.encode())
-
-    def vmail(self, mail):
-        return self.frame(mail.wire())
-
-
-def byte_counted(text, limit):
-    # VARA chat counts UTF-16 units; non-ASCII over PACTOR and ARDOP is unobserved,
-    # so their records keep the byte count TerminatedParser reads.
-    content = text.encode('utf-8')
-    if len(content) > limit:
-        raise ValueError('encoded text exceeds wire profile limit')
-    return str(len(content)).encode('ascii') + b' ' + content
-
-
-class TerminatedParser:
-    """Counted records, sent with a terminator, read whether or not it came.
-
-    Stray line ends or terminators between records are skipped and a
-    terminator inside or just past the count is removed; anything else that
-    is not a count is rejected for the caller to show.
-    """
-
-    def __init__(self, terminator):
-        self.terminator = terminator
-        self.pending = bytearray()
-        self._junk = re.compile(rb'(?:[\r\n ]|' + re.escape(terminator) + rb')*')
-
-    def feed(self, chunk, *, final=False):
-        self.pending.extend(chunk)
-        records = []
-        while True:
-            del self.pending[:self._junk.match(self.pending).end()]
-            header = re.match(rb'([0-9]{1,9}) ', self.pending)
-            if header is None:
-                if not records and (len(self.pending) > 9 or not self.pending.isdigit() and self.pending
-                                    and not self.terminator.startswith(bytes(self.pending))):
-                    raise ValueError('Invalid VARA chat message length')
-                return records
-            end = header.end() + int(header[1])
-            if int(header[1]) > 1_000_000:
-                raise ValueError('VARA chat message exceeds receive limit')
-            if len(self.pending) < end:
-                return records
-            records.append(bytes(self.pending[header.end():end]).removesuffix(self.terminator))
-            del self.pending[:end]

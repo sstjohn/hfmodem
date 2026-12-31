@@ -19,7 +19,7 @@ Type 49. Integers are big-endian.
 | 1 | Version in the high four bits, now 1. Kind in the low four: 1 call, 2 answer, 3 move |
 | 2–7 | Source callsign |
 | 8–13 | Destination callsign |
-| 14–15 | Modems the source runs: bit 0 VARA, 1 PACTOR, 2 ARDOP, 3 Mercury, 4 Data2G, 5 Aether HF, 6 JS8, 7 Robust Packet, 8 SITOR-A, 9 Ion HF |
+| 14–15 | Modems the source runs: bit 0 VARA, 1 PACTOR, 2 ARDOP, 3 Mercury, 4 Data2G, 5 Aether HF, 6 JS8, 7 Robust Packet, 8 SITOR-A, 9 Ion HF, 10 HF packet, 11 Sabir, 12 OHF 2800, 13 MODEM73 |
 | 16 | S/N at which the source heard the call, in dB in 3 kHz, signed; −128 if not measured |
 | 17 | Fading on that path: 0 not measured, 1 steady, 2 slow, 3 fast |
 | 18 | The widest signal the source may send here, in units of 100 Hz; 0 if not said |
@@ -123,8 +123,9 @@ fading, where a strong signal reads low: 20 dB on the poor channel reads 14.
 ## Choice of modem
 
 The probe can choose any of the seven modems in the table below automatically,
-even if neither station marks that modem. JS8, Robust Packet and SITOR-A
-appear in the probe but can be chosen only by name.
+even if neither station marks that modem. If none fits both stations, the
+caller uses Sabir when both offer it and at least 500 Hz is available.
+JS8, Robust Packet, HF packet and SITOR-A can be chosen only by name.
 
 `contact/choose.py` holds the rule. The caller uses the narrower of
 its channel and the width in byte 18. A zero there leaves the local limit in

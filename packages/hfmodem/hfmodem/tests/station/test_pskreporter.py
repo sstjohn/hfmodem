@@ -493,8 +493,8 @@ def watch(replies):
 
 def test_spots_of_us_per_mode_and_the_bands_each_mode_is_received_on():
     w, asked, now = watch([VARAC_REPLY, SAFECOM_REPLY])
-    assert w.poll('VARAC') == [Sighting(WALL - 600, 'VARAC', 20, 'spot', 'K1ABC'),
-                               Sighting(WALL - 300, 'VARAC', 20, 'spot', 'K4ABC'),
+    assert w.poll('VARAC') == [Sighting(WALL - 600, 'VARAC', 20, 'spot', 'K1ABC', 'FN42'),
+                               Sighting(WALL - 300, 'VARAC', 20, 'spot', 'K4ABC', 'EM73'),
                                Sighting(WALL, 'VARAC', 20, 'receivers'),
                                Sighting(WALL, 'VARAC', 40, 'receivers')]
     # The two modes share one limit.

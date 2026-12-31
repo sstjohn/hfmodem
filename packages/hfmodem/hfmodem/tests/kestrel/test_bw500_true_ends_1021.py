@@ -70,7 +70,8 @@ def _replay(session, start, ours, stop, write):
             hs.send(b"ok")
         if len(io.sent) > sent:
             keyed.append(io.at[-1])
-    assert io.msgs[1] == "tx session-turn-release keyed-by=W1AW", io.msgs[:3]
+    said = [m for m in io.msgs if not m.startswith("heard ")]
+    assert said[1] == "tx session-turn-release keyed-by=W1AW", io.msgs[:3]
     return keyed[1:], io
 
 

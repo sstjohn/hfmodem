@@ -90,7 +90,11 @@ class SessionAdapter:
         self._old_line = session.line_state
         session.semantic = self._semantic
         session.client.semantic = self._client_semantic
-        session.emit, session.say = self._emit, self._say
+        session.emit = self._emit
+        if session.air is None:
+            session.say = self._say
+        else:
+            self._old_say, session.air.say = session.air.say, self._say
         session.client.event = self._client_event
         session.line_state = self._observe_line
 
@@ -124,7 +128,8 @@ class SessionAdapter:
             ident = str(uuid4())
             if kind == 'tx':
                 self._last_write = ident
-            self._queue(s.TextRecord(ident, kind, details['text'], self.session.peer, 'contact'),
+            source = 'scroll' if self.session.air is not None and self.session.verbose else 'contact'
+            self._queue(s.TextRecord(ident, kind, details['text'], self.session.peer, source),
                         self._active if kind == 'tx' else None, c.link_generation)
         elif kind == 'tx' and details.get('status') in ('acknowledged', 'discarded'):
             field = details['status'] + '_bytes'
@@ -1239,6 +1244,35 @@ class OwnedSessionAdapter(SessionAdapter):
 
 def received_retune_adapter(runtime, client, tuner, unkeyed, *, completed=None, quitting=lambda: False):
     """Bridge cooperative application work to the sole modem owner's boundary."""
+    def invite_steps(origin, target, generation, timeout, listening):
+        record = client.wire_profile.frame(client.wire_profile.tag('QSYF', target))
+        try:
+            request = runtime.watch_invitation(
+                lambda: tuner(target), unkeyed=unkeyed, offset=target-origin,
+                record=record, timeout=timeout, valid=lambda: (
+                    client.link_generation == generation and client.connected
+                    and not client.closed and not quitting()))
+        except queue.Full:
+            raise v.HostError('Another retune is pending') from None
+        moved = False
+        try:
+            client.send_tag('QSYF', target)
+            for hint in client.drain_steps(timeout=timeout):
+                if request is not None and request.moved and not moved:
+                    moved = True
+                    if completed is not None:
+                        completed(target)
+                    listening(request.listen_s)
+                yield hint
+        finally:
+            if request is not None:
+                request.cancel(timeout=.1 if quitting() else -1)
+                if request.moved and not moved and completed is not None:
+                    completed(target)
+        return request is not None and request.moved
+
+    client.invite_steps = invite_steps
+
     def retune_steps(target, generation):
         modem = runtime.modem
         if modem is None:

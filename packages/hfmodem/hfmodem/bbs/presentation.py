@@ -300,17 +300,21 @@ def duration(seconds):
     return f'{seconds} sec' if seconds < 60 else f'{seconds // 60} min'
 
 
-def menu(view, *, title='BBS', games=(), blocked='', expert=True):
+def menu(view, *, title='BBS', games=(), blocked='', expert=True, room=False):
+    group = '  ROOM' if room else ''
     if expert:
         if view == 'doors':
             choices = '\n'.join(f'{n} {name}' for n, name in enumerate(games, 1))
             return f'Doors: {blocked or choices or "none"}\nDoor: ? help; Q back'
-        return {'main': f'{title}\nMain: D doors; ? help',
+        return {'main': f'{title}\nMain: D doors; ? help{group}',
                 'bulletins': 'Bulletin: ? help; Q back', 'files': 'File: ? help; Q back',
+                'mail': 'MAIL LIST SEND READ n REPLY n STATUS KILL n Q back',
                 'messages': 'Messages: M areas; AREA name; READ id; POST subject; REPLY id; SYSOP subject; Q back',
                 'preferences': 'Prefs: MENUS ON/OFF; P pause; L n; C color setup; Q back'}[view]
+    if view == 'mail':
+        return 'MAIL LIST SEND READ n REPLY n STATUS KILL n Q back'
     if view == 'main':
-        return f'{title}\n[D] Doors  [B] Bulletins  [F] Files  [N] News  [M] Messages\n[T] Time left  [P] Preferences  [?] Help  [G] Goodbye\nMENUS ON: classic; MENUS OFF: terse\nMain:'
+        return f'{title}\n[D] Doors  [B] Bulletins  [F] Files  [N] News  [M] Messages  MAIL{group}\n[T] Time left  [P] Preferences  [?] Help  [G] Goodbye\nMENUS ON: classic; MENUS OFF: terse\nMain:'
     if view == 'doors':
         choices = '\n'.join(f'[{n}] {name}' for n, name in enumerate(games, 1))
         return f'Doors\n{blocked or choices or "No games installed and available."}\n[Q] Main menu  [T] Time left  [G] Goodbye\nDoor:'
@@ -351,18 +355,19 @@ def _classic_fits(text, presentation, budget, *, pause=True, force=False):
 
 
 def classic_menu(view, *, title='BBS', games=(), left='', allowance='',
-                 presentation=None, pause=True):
+                 presentation=None, pause=True, room=False):
+    group = ' ROOM' if room else ''
     presentation = presentation or Presentation()
     if view == 'main':
         text = (f'{classic_title(title)}\n--------------------\n'
                 '[D] Doors  [M] Conferences  [B] Bulletins  [F] Files\n'
-                '[N] News  [T] Time left  [P] Preferences\n'
-                f'[?] Help  [G] Goodbye\nMain: ({left} left)')
+                '[N] News  [T] Time left  [P] Preferences  MAIL\n'
+                f'[?] Help  [G] Goodbye{group}\nMain: ({left} left)')
         if _classic_fits(text, presentation, 320, pause=pause):
             return text
         text = (f'{classic_title(title)}\n[D] Doors [M] Conferences\n'
                 '[B] Bulletins [F] Files\n[N] News [T] Time left\n'
-                f'[P] Prefs [?] Help [G] Goodbye\nMain: ({left} left)')
+                f'[P] Prefs [?] Help [G] Goodbye{group}\nMain: ({left} left)')
         if _classic_fits(text, presentation, 320, pause=pause):
             return text
         # Whole-line paging can need an extra page on the smallest terminals.

@@ -216,13 +216,27 @@ def tune(address, center):
     # Only read PTT. No PTT command, audio output stream, or modem TX path.
     if keyed(address):
         raise RuntimeError('rig reports PTT active; refusing to tune')
-    request(address, 'M USB 3000')
-    request(address, f'F {center - 1500}')
-    dial = int(request(address, 'f')[0])
-    mode, width = request(address, 'm')
-    if dial != center - 1500 or mode != 'USB' or int(width) < 2700:
-        raise RuntimeError(f'receiver readback differs: {dial} {mode} {width}')
-    return dict(dial_hz=dial, mode=mode, passband_hz=int(width))
+    from hfmodem.core import dialcheck
+    from hfmodem.core.rxreadiness import RadioMode
+
+    def read():
+        name, width = request(address, 'm')
+        return RadioMode(name, int(width), '')
+
+    def dial():
+        return dialcheck.point(center - 1500, lambda: int(request(address, 'f')[0]),
+                               lambda hz: request(address, f'F {hz}'))
+
+    hz = dial()
+    def confirm():
+        nonlocal hz
+        hz = dial()
+
+    mode = dialcheck.mode('USB', 3000, read, lambda name, width: request(address, f'M {name} {width}'),
+                          after=confirm)
+    if hz != center - 1500 or mode.mode != 'USB' or mode.passband_hz < 2700:
+        raise RuntimeError(f'receiver readback differs: {hz} {mode.mode} {mode.passband_hz}')
+    return dict(dial_hz=hz, mode=mode.mode, passband_hz=mode.passband_hz)
 
 
 def monitor(args, events):

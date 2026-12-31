@@ -7,7 +7,6 @@ import pytest
 
 from hfmodem.ax25 import kiss
 from hfmodem.kestrel.broadcast import decode_ui
-from hfmodem.contact.mail_parking import MailParking
 from hfmodem.contact.vchat import BEACON_CLEAR_S, BEACON_KISS, State
 from hfmodem.tests.contact.test_broadcast_client import bracket, expected, observed, wire
 from hfmodem.tests.contact.test_vchat import Desk
@@ -19,7 +18,7 @@ def ready(tmp_path=None, *, wall=None, defer=False):
     d.defer_notice = defer
     d.wall = [time.time() if wall is None else wall]
     d.session.parking.store.close()
-    d.session.parking = MailParking(d.session, wall_clock=lambda: d.wall[0] + d.host.now)
+    d.mailbox.bind(d.host.client.mycall, lambda: d.wall[0] + d.host.now, d.host.client.clock)
     d.hear('BUSY OFF')
     return d
 
@@ -306,8 +305,8 @@ def test_no_notice_without_live_pending_mail(state):
         if state == 'cancelled':
             store.cancel(row['id'])
         elif state == 'delivered':
-            store.begin(row['id'])
-            store.resolve(row['id'], 'SMR')
+            store.take(row['id'])
+            store.outcome(row['id'], 'SMR')
         else:
             d.wall[0] += 31 * 86400
     beacon(d)

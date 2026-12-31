@@ -503,6 +503,74 @@ def test_summarize_escapes_the_failure():
     assert "\x1b" not in first and first.endswith("B")
 
 
+HOERNLI = (b" *** WINLINK HOERNLI (JN47LI, 1130 m asl) *** PACTOR, ARDOP, VARA, DATA2G, OHF\r"
+           b"Trying ec2-3-208-151-95.compute-1.amazonaws.com\r"
+           b"*** HB9BRJ Connected to CMS\r[WL2K-5.0-B2FWIHJM$]\r"
+           b";PQ: 12345678\rCMS via HB9AK >\r")
+
+
+def test_starred_welcome_waits_for_the_prompt_at_every_cut():
+    for cut in range(len(HOERNLI)):
+        sent = []
+        session = B2FSession("HB9BRJ", target="HB9AK", password="test")
+        mail = MailClient(session, sent.append, lambda: pytest.fail(f"cleared at {cut}"))
+        mail.link_up()
+        if cut:
+            mail.on_link_data(HOERNLI[:cut])
+            assert not mail.error_pending and not session.error_word
+            mail.on_empty_turn()
+            assert not sent and not mail.done
+        mail.on_link_data(HOERNLI[cut:])
+        assert session.remote_text[0] == HOERNLI.split(b"\r")[0].decode().strip()
+        assert session.stage == "their turn" and not session.remote_refusal
+        assert len(sent) == 1 and sent[0].count(b";PR: ") == 1 and sent[0].endswith(b"FF\r")
+
+
+@pytest.mark.parametrize("line", [
+    b"*** Trimode is unable to connect to a Winlink CMS.",
+    b"*** Trimode is unable to connect to a Winlink CMS or RMS Relay. ... disconnecting",
+    b"*** W9SSJ not connected to CMS", b"*** Unable to get connected to CMS",
+    b"*** Unknown client types are not allowed on production servers",
+    b"*** [1] Secure login failed - account password does not match.",
+    b"*** [2] Login failed - no response to challenge - Disconnecting",
+    b"*** Timeout", b"*** Timeout waiting for secure login response",
+    b"*** Error check failed on receiving B2 message",
+    b"*** Protocol error - inbound checksum does not match",
+    b"*** B2 Command 'BC)' not recognized - Disconnecting",
+    b"*** [1] Unexpected response to proposal - Disconnecting",
+    b"*** Transfer failed", b"*** rejected",
+    b"Invalid login challenge response", b"Login failed", b"2 attempts remaining",
+])
+@pytest.mark.parametrize("sid", [b"", b"[WL2K-5.0-B2FWIHJM$]\r"])
+def test_greeting_refusals_at_every_cut(line, sid):
+    for cut in range(len(line) + 1):
+        session = B2FSession("W9SSJ")
+        mail = MailClient(session, lambda _: pytest.fail("answered a refusal"))
+        mail.link_up()
+        mail.on_link_data(sid + line[:cut])
+        if cut == len(line) and line.startswith(b"*** "):
+            assert mail.error_pending or session.error_word
+        mail.on_link_data(line[cut:] + b"\r")
+        assert mail.done and session.remote_refusal == line.decode()
+
+
+def test_starred_welcome_after_sid_is_a_refusal_even_before_the_prompt():
+    session = B2FSession("W9SSJ")
+    session.feed(b"[WL2K-5.0-B2FWIHJM$]\r*** Welcome to the gateway")
+    assert session.error_tail == "*** Welcome to the gateway"
+    session.greeting_stalled()
+    assert session.remote_refusal == "*** Welcome to the gateway"
+
+
+def test_repeated_starred_welcome_after_the_body_leaves_mail_unconfirmed():
+    msg, session, _ = _sessions()
+    assert session.feed(HOERNLI)
+    assert session.feed(b"FS Y\r")
+    assert not session.feed(HOERNLI)
+    assert session.remote_refusal == HOERNLI.split(b"\r")[0].decode().strip()
+    assert [m.mid for m in session.undelivered] == [msg.mid]
+
+
 ERROR = b"*** Error check failed on receiving B2 message. [bad stream] -"
 
 

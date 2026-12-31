@@ -165,6 +165,9 @@ def rank(mode, peer, args):
 
 def peer_for(mode, name, band, args=None):
     """One channel, named by call or by full ID, on a band or on the only band it has."""
+    if mode.name in ('ohf2800', 'modem73') and getattr(args, 'dial', None) is not None:
+        from .gateways import direct
+        return direct(name, args.dial, args.bw, band, mode=mode.name)
     listed = peers(mode)
     if name.lower() == 'last':
         from . import logbook
@@ -546,6 +549,10 @@ def selected_peers(mode, args, *, now=None, history=None):
 
 
 def nothing(mode):
+    if mode.name == 'modem73':
+        return 'No MODEM73 peers saved. Use console modem73 fly CALL --dial HZ.'
+    if mode.name == 'ohf2800':
+        return 'No OHF 2800 peers saved. Use console ohf2800 fly CALL --dial HZ.'
     return f'No {mode.name} peers in {mode.roster}. Fetch the stations on the air now: console peers refresh'
 
 

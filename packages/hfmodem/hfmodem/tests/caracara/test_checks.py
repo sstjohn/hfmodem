@@ -6,11 +6,12 @@ import pytest
 
 from hfmodem.caracara import checks, text, weights
 from hfmodem.caracara.receiver import Receiver
-from hfmodem.contact import freedv
+from hfmodem.contact import digital_voice
 from hfmodem.core import paths
 from hfmodem.core.config import Voice
 from hfmodem.core.recordings import flac
 
+from .test_digital_voice import pace_nets as pace_nets
 from .test_text import CODE, ROWS
 
 MESSAGES = ['GOOD/MORNING/FROM/THE/QUIET/HILL', '0123456789ABCDEFGHIJKLMNOPQRSTUV', 'K5TMH/W9SSJ/VE3JQN/K8RVX/599/73',
@@ -63,14 +64,15 @@ def test_the_shipped_overs_give_the_checks_and_say_something(tmp_path, monkeypat
     assert heard.text == 'CARACARA/WALKS/WHERE/OTHERS/FLY'
 
 
-def test_without_the_checks_a_station_goes_by_the_speech(monkeypatch, tmp_path):
+def test_without_the_checks_a_station_goes_by_the_speech(monkeypatch, tmp_path, pace_nets):
     def damaged(nets):
         raise ValueError('walking.flac: damaged FLAC samples')
 
     monkeypatch.setattr(checks, 'load', damaged)
-    monkeypatch.setattr(freedv, 'load', lambda path: {})
+    monkeypatch.setattr(digital_voice, 'load', lambda path: {})
     monkeypatch.setattr('hfmodem.macagua.speech.Speech', lambda *_: None)
-    waveform = freedv.FreedvWaveform()
+    monkeypatch.setattr(weights, 'pace_path', lambda: pace_nets)
+    waveform = digital_voice.RadeV2Waveform()
     waveform.open_modem(Voice(), tmp_path)
     assert waveform.notice == 'walking.flac: damaged FLAC samples. Call signs come from the speech alone.'
     assert waveform.sender._code is waveform.receiver._code is None

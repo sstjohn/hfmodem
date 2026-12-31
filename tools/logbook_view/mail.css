@@ -13,6 +13,7 @@
 #mailViewPanel h2 { font-size:16px; margin:0; overflow-wrap:anywhere; }
 #mailViewPanel .none, #mailViewPanel .cost { color:var(--muted); }
 #mailViewPanel .said:empty, #mailViewPanel .cost:empty { display:none; }
+#mailViewPanel :is(.note, .said, .cost, .fate) { overflow-wrap:anywhere; }
 #mailViewPanel .bad { color:var(--accent); }
 #mailViewPanel .strip { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; padding:8px 20px; background:var(--accent-bg); border-bottom:1px solid var(--line); }
 #mailViewPanel .strip b { flex:1; }
@@ -80,4 +81,22 @@
   #mailViewPanel .field { grid-template-columns:minmax(0,1fr); gap:2px; }
   #mailViewPanel .gateway { grid-template-columns:auto auto minmax(0,1fr); padding:10px 0; }
   #mailViewPanel .run .row b { flex:1; }
+}
+#mailViewPanel :is(.addresses,.plans,.recipient) { display:grid; gap:10px; min-width:0; }
+#mailViewPanel :is(.recipient,.plan) + * { border-top:1px solid var(--line); padding-top:10px; }
+#mailViewPanel .recipient button { justify-self:end; }
+#mailViewPanel .form:empty { display:none; }
+#mailViewPanel h3 { font-size:14px; margin:0; }
+#mailViewPanel .attempts { padding-left:20px; margin:4px 0; font:13px/1.6 var(--mono); }
+#mailViewPanel .open { overflow-wrap:anywhere; }
+#mailViewPanel .open :is(.form,.plan,.field,fieldset) { min-width:0; }
+#mailViewPanel :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#mailViewPanel .item { row-gap:3px; padding-block:10px; }
+#mailViewPanel .item .note { line-height:1.4; }
+#mailViewPanel :is(.files,.row):empty { display:none; }
+@media (max-width:760px) {
+  #mailViewPanel .letter .field { grid-template-columns:86px minmax(0,1fr); gap:6px; }
+  #mailViewPanel .letter textarea { height:16vh; min-height:90px; }
+  #mailViewPanel .letter { gap:8px; }
+  #mailViewPanel .letter .row { gap:6px; }
 }

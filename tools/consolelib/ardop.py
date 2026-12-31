@@ -29,9 +29,10 @@ import re
 
 from hfmodem.core.config import add_recognition
 from hfmodem.winlink import limit
+from logbook_view import link
 
 from . import mailsystem, vara
-from .modes import CLEARED, Mode, Readout, highest, spoken
+from .modes import Mode, Readout, highest, spoken
 from .operator import mode_root
 from .roster import retrieved_utc
 from .station import launcher_command, winlink_password
@@ -50,15 +51,7 @@ LEVELS = {
 # A gateway that turns the request down has heard it, and a campaign that read
 # that as silence would keep calling a station that already answered. The rest
 # unanchored, where the modem's own logger stamps the line.
-MILESTONES = (
-    ('cleared', CLEARED),
-    ('keyed', re.compile(r'PTT ON|INFO TX |\bTX ConReq')),
-    ('answer', re.compile(r'INFO RX Con\w+|CONNECTION REJECTED BY ')),
-    ('connect', re.compile(r'ARQ CONNECTION ESTABLISHED WITH '
-                           r'|^\s*CONNECTED [A-Z0-9/-]+ @ \d+ Hz', re.M)),
-    ('greeting', re.compile(r'\bmail: remote SID ')),
-    ('mail', re.compile(r'\bmail: exchange complete')),
-)
+MILESTONES = link.MILESTONES['ardop']
 ENDED = re.compile(r'^session ended: (.+)$', re.M)
 REFUSED = re.compile(r'^!! (.+)$', re.M)
 
@@ -190,8 +183,18 @@ def verdict(mode, directory):
         return dict(reached=[], line='no transcript', keyed=False, connected=False, stops=[])
     text = vara.ANSI.sub('', log.read_text(encoding='utf-8', errors='replace'))
     reached = [name for name, pattern in mode.milestones if pattern.search(text)]
-    said = ENDED.findall(text) or REFUSED.findall(text)
+    return call_result(mode.name, text, reached, ENDED.findall(text))
+
+
+def call_result(protocol, text, reached, ended):
+    answers = link.CALL_ANSWER.findall(text)
+    if answers and 'answer' not in reached:
+        reached = link.merged(reached, ['answer'], protocol)
+    said = ended or answers or REFUSED.findall(text)
+    if answers and said[-1] == 'no link':
+        said = answers
     return dict(reached=reached, line=said[-1].strip() if said else 'no session line',
+                **(dict(call_answer=answers[-1]) if answers and 'connect' not in reached else {}),
                 keyed='keyed' in reached, connected='connect' in reached,
                 answered='answer' in reached or 'connect' in reached,
                 mail='complete' if 'mail' in reached else 'unknown',

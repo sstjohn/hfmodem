@@ -75,6 +75,11 @@ def test_the_floor_lies_between_the_taps_that_read_and_the_taps_that_did_not():
     assert max(UNREADABLE_DBFS) < L.RX_FLOOR_DBFS < min(READABLE_DBFS)
 
 
+def test_receive_level_is_compared_with_a_reference():
+    state, line = L.rx_verdict(_at(-36.5))
+    assert state == 'quiet' and '1.6 dB below the -34.9 dBFS reference' in line
+
+
 def test_a_receiver_that_cannot_hold_a_mute_is_quiet_and_not_deaf():
     """The measured failure. It still delivers audio -- a gain, not a dead
     interface -- and calling it deaf sends the operator to the wrong end."""

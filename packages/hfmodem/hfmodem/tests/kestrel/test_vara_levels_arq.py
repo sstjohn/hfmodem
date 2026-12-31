@@ -1155,10 +1155,9 @@ def test_a_callee_that_ignores_our_confirm_is_speed_limited(first, failed, late,
 
 
 # (bw, level, noise over the burst's r.m.s., dB): the most noise under which
-# the span locator still finds each row's burst a decibel over the floor. At
-# BW2300 L5, the most robust row, that meets the row's own decoding edge, and
-# one seed in four reads clean there.
-_EDGE = [('2300', 5, 14), ('2300', 9, 14), ('2750', 10, 14), ('500', 6, 19)]
+# the span locator still finds each row's burst a decibel over the floor.
+# BW2300 L5, the most robust row, reads clean there.
+_EDGE = [('2300', 6, 14), ('2300', 9, 14), ('2750', 10, 14), ('500', 6, 19)]
 
 
 def _in_noise(x, db, seed, lead=1.0, tail=2.0):
@@ -1815,7 +1814,7 @@ def test_aa5af_level_1_greeting_expected_at_5_is_read_whole_not_naked_arriving(c
     assert answered and hs._level_read is None and not io.sent, io.msgs
 
 
-@pytest.mark.parametrize('host, noise, seed', [(5, 2.6, 1), (5, 2.6, 2), (6, 2.0, 2), (6, 2.0, 3)])
+@pytest.mark.parametrize('host, noise, seed', [(5, 2.6, 1), (5, 2.6, 2), (6, 2.2, 2), (6, 2.0, 3)])
 def test_an_over_lost_under_noise_is_naked_before_peers_idle_behind_it(host, noise, seed,
                                                                         clock):
     # 2026-10-20, noise 0.5-0.7 RMS: the peer's level-5 and -6 overs did

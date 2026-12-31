@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 from dataclasses import dataclass
 
-from ..core.occupied import OCCUPIED_HZ
+from ..core.occupied import OCCUPIED_HZ, SABIR_FORMS
 
 AUDIO_CENTRE_HZ = 1500
 
@@ -21,26 +21,31 @@ def _wide(name, protocol, nominal_hz, bandwidth):
 
 
 # Narrow extents are the keyed-sample measurements in design §3 (Q7).
-# Wide extents use core.occupied's bounds; P4 uses the SCL CF recording in Q13.
+# Wide extents use core.occupied's bounds; P4 uses the wide CHAT calling channel in Q13.
 FORMS = {
-    'p1-unproto-100': TransmitForm('P1 unproto 100 Bd', 'pactor', 500, (-175, 175)),
-    'p1-unproto-200': TransmitForm('P1 unproto 200 Bd', 'pactor', 500, (-225, 225)),
-    'vara-500-cq': TransmitForm('VARA 500 CQ', 'vara', 500, (-410, 365)),
-    'vara-500-beacon': TransmitForm('VARA 500 advanced beacon', 'vara', 500, (-365, 360)),
-    'vara-500-ui-1': TransmitForm('VARA 500 UI level 1', 'vara', 500, (-385, 340)),
-    'vara-500-ui-2': TransmitForm('VARA 500 UI level 2', 'vara', 500, (-365, 360)),
-    'vara-500-ui-4': TransmitForm('VARA 500 UI level 4', 'vara', 500, (-365, 320)),
-    '4FSK.500.100': TransmitForm('ARDOP FEC 4FSK.500.100', 'ardop', 500, (-210, 210)),
+    'p1-unproto-100': TransmitForm('P1 unproto 100 Bd', 'pactor', 500, (-195, 195)),
+    'robust-unproto': TransmitForm('Robust unproto', 'pactor', 2500, (-1250, 1250)),
+    'p1-unproto-200': TransmitForm('P1 unproto 200 Bd', 'pactor', 500, (-240, 240)),
+    'vara-500-cq': TransmitForm('VARA 500 CQ', 'vara', 500, (-420, 375)),
+    'vara-500-beacon': TransmitForm('VARA 500 advanced beacon', 'vara', 500, (-395, 370)),
+    'vara-500-ui-1': TransmitForm('VARA 500 UI level 1', 'vara', 500, (-385, 350)),
+    'vara-500-ui-2': TransmitForm('VARA 500 UI level 2', 'vara', 500, (-375, 365)),
+    'vara-500-ui-4': TransmitForm('VARA 500 UI level 4', 'vara', 500, (-375, 330)),
+    '4FSK.500.100': TransmitForm('ARDOP FEC 4FSK.500.100', 'ardop', 500, (-220, 220)),
     '4FSK.500.100S': TransmitForm('ARDOP FEC 4FSK.500.100S', 'ardop', 500, (-210, 205)),
     '4PSK.500.100': TransmitForm('ARDOP FEC 4PSK.500.100', 'ardop', 500, (-220, 225)),
     '4FSK.200.50S': TransmitForm('ARDOP FEC 4FSK.200.50S', 'ardop', 200, (-110, 110)),
     'ardop-id': TransmitForm('ARDOP ID frame', 'ardop', 200, (-110, 110)),
+    'p2': _wide('PACTOR-2 with FSK connect', 'pactor', 500, '1'),
     'p3-wide': _wide('P3 wide', 'pactor', 2400, ''),
     'p4-wide': TransmitForm('P4 wide', 'pactor', 2400, (-1140, 1110)),
     'vara-2300': _wide('VARA 2300', 'vara', 2300, '2300'),
     'vara-2750': _wide('VARA 2750', 'vara', 2750, '2750'),
     'aether-500': _wide('Aether HF 500', 'aether', 500, '500'),
     'aether-2300': _wide('Aether HF 2300', 'aether', 2300, '2300'),
+    'ohf2800-500': TransmitForm('OHF 2800 500', 'ohf2800', 500, (-250, 250)),
+    'ohf2800-2800': TransmitForm('OHF 2800 2800', 'ohf2800', 2800, (-1400, 1400)),
+    'modem73-2400': _wide('MODEM73 2400', 'modem73', 2400, '2400'),
     'ion-2450': _wide('Ion HF 2450', 'ion', 2450, '2450'),
     'ardop-200': _wide('ARDOP 200', 'ardop', 200, '200'),
     'ardop-500': _wide('ARDOP 500', 'ardop', 500, '500'),
@@ -53,6 +58,9 @@ FORMS = {
     'data2g-500': _wide('Data2G 500', 'data2g', 500, '500'),
     'data2g-1200': _wide('Data2G 1200', 'data2g', 1200, '1200'),
     'data2g-2300': _wide('Data2G 2300', 'data2g', 2300, '2300'),
+    **{f'sabir-{width}': _wide('Sabir ' + name, 'sabir', width, str(width))
+       for width, (name, _) in SABIR_FORMS.items() if width != 500},
+    'sabir-500': TransmitForm('Sabir tones at 46.875 baud', 'sabir', 500, (-270, 250)),
     'js8': TransmitForm('JS8', 'js8', 50, (-95, 315)),
     'rpr-500': _wide('Robust Packet', 'rpr', 500, '500'),
     'packet-500': _wide('HF packet', 'packet', 500, '500'),
@@ -61,10 +69,11 @@ FORMS = {
 }
 
 
-def fits(channel, form):
+def fits(channel, form, *, dial_hz=None):
     bound = channel.spacing_hz - channel.slot_width_hz / 2
     return (form.nominal_hz <= channel.slot_width_hz
-            and -bound <= form.extent_hz[0] <= form.extent_hz[1] <= bound)
+            and -bound <= form.extent_hz[0] <= form.extent_hz[1] <= bound
+            and (dial_hz is None or not placement(channel, form, dial_hz)))
 
 
 def audio_span(form):
@@ -110,19 +119,34 @@ def placement(channel, form, dial_hz):
             warnings.append(f'{form.name} overlaps {cf.name} on the calling frequency '
                             f'({channel.calling_hz / 1e3:.3f} kHz)')
     if slots and dial_hz not in dict(centres).values():
-        # VARA's <Q:n> carries a dial offset in 10 Hz units.
-        if form.protocol != 'vara' or (dial_hz - origin) % 10 or abs(own_dial - dial_hz) > half:
+        from .chat_channels import MODES
+        carrier = MODES.get(form.protocol)
+        step = carrier and carrier.offset_hz
+        if not step or (dial_hz - origin) % step or abs(own_dial - dial_hz) > half:
             warnings.append(f'slot conventions: {dial_hz} Hz is outside the channel slot centres'
-                            + (' and VARA 10 Hz offsets' if form.protocol == 'vara' else ''))
+                            + (f' and {carrier.name} {step} Hz offsets' if step else ''))
     return warnings
 
 
-def modem_caps(channel, *, vara_bandwidth=None, ardop_bandwidth=2000):
+def answer_width(protocol, limit):
+    setting = getattr(protocol, 'bandwidth', '')
+    return min(limit, int(setting)) if limit and str(setting).isdigit() else limit
+
+
+def modem_caps(channel, *, vara_bandwidth=None, ardop_bandwidth=2000, answer_bw=None, protocols=None):
     from .chat_channels import MODES
-    caps = {name: next((cap for form, cap in reversed(mode.ceilings)
-                        if fits(channel, FORMS[form])
-                        and (name != 'ardop' or FORMS[form].nominal_hz <= ardop_bandwidth)), None)
-            for name, mode in MODES.items()}
+    protocols = protocols or {}
+    limits = {name: answer_width(protocols.get(name), answer_bw)
+              for name, mode in MODES.items() if not mode.split_width}
+    if str(width := getattr(protocols.get('ohf2800'), 'bandwidth', '')).isdigit():
+        limits['ohf2800'] = min(int(width), answer_bw or int(width))
+    limits['ardop'] = min(ardop_bandwidth, answer_bw or ardop_bandwidth)
+    caps = {name: mode.ceiling(channel, limits.get(name)) for name, mode in MODES.items()}
+    if answer_bw is not None and caps['pactor']:
+        options = getattr(protocols.get('pactor'), 'options', {})
+        if caps['pactor'] == 1 and fits(channel, FORMS['p2']):
+            caps['pactor'] = 2
+        caps['pactor'] = min(caps['pactor'], options.get('mylevel', 4))
     if vara_bandwidth is not None:
         caps['vara'] = f'BW{vara_bandwidth}'
     return caps

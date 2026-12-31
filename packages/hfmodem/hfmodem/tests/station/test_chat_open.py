@@ -136,10 +136,12 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
             else:
                 assert kwargs['power'] is None
             assert kwargs['power_clamp_w'] == 25
-            from hfmodem.contact.mail_parking import ParkedStore
-            self.parking = SimpleNamespace(store=ParkedStore(tmp_path / 'vmail'))
+            from hfmodem.mailroom.chat import ChatRows
+            self.parking = SimpleNamespace(store=ChatRows(tmp_path / 'vmail'))
             self.link = SimpleNamespace(bind_owner=lambda *a, **kw: seen.update(link_owner=kw))
             self.options, self.emit = kwargs, kwargs['emit']
+            self.say = self.log = kwargs['say']
+            self.verbose = False
             self.operator = SimpleNamespace(bursts=False)
             self.client = client
             self.flow = flow
@@ -254,7 +256,7 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
     monkeypatch.setattr(chat, 'Client', Client)
     monkeypatch.setattr(chat, 'Flow', Flow)
     monkeypatch.setattr(chat, 'Session', Session)
-    monkeypatch.setattr(chat, 'Mailbox', lambda path: mailbox)
+    monkeypatch.setattr(chat, 'ChatRows', lambda path, **kw: mailbox)
     monkeypatch.setattr(chat, 'AttachedSession', lambda instance, **kwargs: SimpleNamespace(attachment=instance, **kwargs))
     monkeypatch.setattr(slots, 'SlotWatch', make_slots)
     monkeypatch.setattr(wav, 'CaptureRecorder', make_recorder)
@@ -279,8 +281,8 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
         attachment.close()
         attachment.release()
     assert not seen['session'].parking.store.available
-    from hfmodem.contact.mail_parking import ParkedStore
-    reopened = ParkedStore(tmp_path / 'vmail')
+    from hfmodem.mailroom.chat import ChatRows
+    reopened = ChatRows(tmp_path / 'vmail')
     assert reopened.available
     reopened.close()
     assert all(stream.closed for pair in pairs for stream in pair)

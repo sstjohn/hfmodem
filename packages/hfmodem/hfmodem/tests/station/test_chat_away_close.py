@@ -20,7 +20,7 @@ def station_desk():
     desk = Desk(session_options=dict(beacon_min=5), **{BEACON: CQ_DONE})
     item, _ = attachment()
     item.client = desk.host.client
-    item.station.arbiter.identity = SimpleNamespace(burst=lambda: np.ones(4), hold=None)
+    item.station.arbiter.identity = SimpleNamespace(burst=lambda: np.ones(4), hold=None, tone_hz=1500)
     desk.cw = []
     item.station.arbiter.submit_result = lambda req: desk.cw.append(req) or TxResult('sent', 'committed', end=123)
     desk.session.keyer = item.identify

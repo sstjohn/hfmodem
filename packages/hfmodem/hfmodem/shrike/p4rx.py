@@ -195,9 +195,26 @@ class RobustObservation:
     phase_margin: np.ndarray  # best-minus-second similarity, zero for erasures
 
 
+def _sf8_energy(matched, starts, count):
+    energy = float(np.vdot(SPREAD8, SPREAD8).real)
+    power = np.empty((2, len(starts)))
+    for i in range(0, len(starts), _OFFSET_BLOCK):
+        block = slice(i, i+_OFFSET_BLOCK)
+        symbols, received = despread(matched, starts[block], count, SPREAD8)
+        power[0, block] = (energy*np.abs(symbols)**2).sum(axis=1)
+        power[1, block] = received.sum(axis=1)
+    return power
+
+
+def sf8_grid(z, cfo, starts, count):
+    """Projection and received energy for the complete symbols in a long head."""
+    matched = matched_filter(z*np.exp(-2j*np.pi*cfo*np.arange(len(z))/SAMPLE_RATE))
+    return matched, starts, count, cfo, _sf8_energy(matched, starts, count)
+
+
 def recover_robust(baseband, *, reference_start: int, spread_factor: int,
                    data_symbols: int, timing_offsets=range(-8, 9), cfo_hz=(0.0,),
-                   phase_alphabet=(0.0, np.pi / 2, np.pi, 3 * np.pi / 2)):
+                   phase_alphabet=(0.0, np.pi / 2, np.pi, 3 * np.pi / 2), sf8_prefix=None):
     """Recover soft phase observations around a supplied reference boundary.
 
     reference_start + timing_offset is the first reference chip's TX impulse
@@ -244,6 +261,21 @@ def recover_robust(baseband, *, reference_start: int, spread_factor: int,
     starts = starts[(starts >= 0) & (starts + chip_offsets[-1] + len(RRC_TAPS) <= z.size)]
     if not starts.size:
         raise ValueError("no candidate contains the complete reference and body")
+    if sf8_prefix is not None:
+        grid, join = sf8_prefix
+        matched, early, count, cfo, power = grid
+        width = 8*SAMPLES_PER_CHIP
+        if (spread_factor == 8 and len(cfos) == 1 and cfos[0] == cfo
+                and np.array_equal(starts, early) and count <= data_symbols
+                and starts.max()+count*width+MATCHED_DELAY <= join):
+            mf = continue_matched(z, cfo, matched, join)
+            projected, received = power + _sf8_energy(
+                mf, starts+count*width, data_symbols+1-count)
+            scores = projected / np.maximum(received, 1e-30)
+            candidates = np.column_stack((starts, np.full(len(starts), cfo), scores))
+            start = int(starts[scores.argmax()])
+            return _at_start(mf, start, cfo, candidates, spread,
+                             start+MATCHED_DELAY+chip_offsets, phases)
     candidates, best = [], None
     for cfo in cfos:
         mf = matched_filter(z * np.exp(-2j * np.pi * cfo * np.arange(z.size) / SAMPLE_RATE))
@@ -298,15 +330,20 @@ def restarted(observed, start):
     n = observed.chips.shape[1]
     spread = SPREAD8 if n == 8 else SPREAD16
     indices = start + (observed.chip_indices - observed.reference_start)
-    chips = observed.matched[indices].reshape(-1, n)
+    return _at_start(observed.matched, start, observed.cfo_hz, observed.candidates,
+                     spread, indices, observed.phase_alphabet)
+
+
+def _at_start(matched, start, cfo, candidates, spread, indices, phases):
+    chips = matched[indices].reshape(-1, len(spread))
     energy = float(np.vdot(spread, spread).real)
     symbols = chips @ spread.conj() / energy
     received = np.sum(np.abs(chips)**2, axis=1)
     projected = np.abs(symbols)**2 * energy
-    return _observation(start, observed.cfo_hz,
+    return _observation(start, cfo,
                         float(projected.sum() / max(received.sum(), 1e-30)),
-                        observed.candidates, observed.matched, indices, chips, symbols,
-                        projected / np.maximum(received, 1e-30), observed.phase_alphabet)
+                        candidates, matched, indices, chips, symbols,
+                        projected / np.maximum(received, 1e-30), phases)
 
 
 PATH_OFFSETS = np.arange(-48, 49, 8)

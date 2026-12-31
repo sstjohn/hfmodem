@@ -37,37 +37,41 @@ from hfmodem.core.audio import (
 REPO = Path(__file__).resolve().parents[5]
 
 
-def test_playback_callback_submission_includes_final_padding(monkeypatch):
+@pytest.mark.parametrize('tail,blocks', [(0, 2), (2, 2), (7, 4)])
+def test_playback_callback_submission_includes_final_padding(monkeypatch, tail, blocks):
     import sys
     class Stop(Exception): pass
     monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace(CallbackStop=Stop))
     submitted, complete = [], []
     callback = audio.playback_callback(np.arange(6, dtype=np.float32),
         submitted=lambda at, pcm: submitted.append((at, pcm.copy())),
-        complete=lambda: complete.append(True))
+        complete=lambda: complete.append(True), tail=tail)
     out = np.empty((4, 1), np.float32)
-    callback(out, 4, None, False)
-    assert not complete
+    for _ in range(blocks - 1):
+        callback(out, 4, None, False)
+        assert not complete
     with pytest.raises(Stop):
         callback(out, 4, None, False)
     assert complete == [True]
-    assert [at for at, _ in submitted] == [0, 4]
+    assert [at for at, _ in submitted] == list(range(0, blocks * 4, 4))
     np.testing.assert_array_equal(np.concatenate([pcm for _, pcm in submitted]),
-                                  [0, 1, 2, 3, 4, 5, 0, 0])
+                                  [0, 1, 2, 3, 4, 5] + [0] * (blocks * 4 - 6))
 
 
-def test_playback_callback_failed_buffer_has_no_submission(monkeypatch):
+def test_playback_callback_goes_on_after_a_late_buffer(monkeypatch):
     import sys
-    class Abort(Exception): pass
-    monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace(CallbackAbort=Abort))
-    submitted, failed = [], []
-    callback = audio.playback_callback(np.ones(20, np.float32),
-        submitted=lambda *a: submitted.append(a), failed=failed.append)
-    out = np.empty((4, 1), np.float32)
-    with pytest.raises(Abort):
-        callback(out, 4, None, 'synthetic underflow')
-    assert failed == ['synthetic underflow'] and not submitted
-    assert not out.any()
+    class Stop(Exception): pass
+    monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace(CallbackStop=Stop))
+    failed, late = [], []
+    callback = audio.playback_callback(np.ones(6, np.float32), failed=failed.append,
+                                       underrun=lambda: late.append(True), tail=5)
+    out, played = np.empty((4, 1), np.float32), []
+    with pytest.raises(Stop):
+        for status in ('synthetic underflow', None, None, None):
+            callback(out, 4, None, status)
+            played.append(out[:, 0].copy())
+    assert late == [True] and not failed
+    np.testing.assert_array_equal(np.concatenate(played), [1] * 6 + [0] * 2)
 
 
 class _Status:

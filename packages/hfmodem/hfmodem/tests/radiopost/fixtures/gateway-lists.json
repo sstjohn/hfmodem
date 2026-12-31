@@ -1,0 +1,1471 @@
+{
+  "radiopost_vectors": "Gateway lists read from the home's and every post office it knows",
+  "format": 1,
+  "specs": {
+    "RP-5": "§4.3, §4.4"
+  },
+  "made_by": "tools/vectors/make.py",
+  "rule": "A reader whose home is `home` holds the home's own list (`home_gateways`, already checked) and the home's `/post-offices` (`post_offices`). For a case, it takes the entries of `entries`, in that order; with `home_listed` it takes none (the home's info document says `gateways: \"listed\"`). It fetches each entry's API once (`expect.fetched`, in order): `served` holds what each API answers, `info` and `gateways` as JWS, and an API not in it does not answer. Entries sharing an API are one post office; an entry for the home's own domain is passed over. It checks each list with the keys of any entry naming its API and those the post office's info document adds, signed by one of them (RP-1 §7.2), and leaves out a list that does not verify or does not come (`expect.left_out`, by the domain of every entry naming its API). `expect.gateways` is every record of the lists taken, with `post_office` the domain of the first entry naming its API: the home's first; a callsign the home lists comes only from the home; a list naming a callsign twice gives its first record; one in two other lists comes from each, and is `ambiguous`. The records' order is not significant.",
+  "home": "radiopost.org",
+  "home_gateways": [
+    {
+      "callsign": "KK4ODA-1",
+      "operator": "KK4ODA",
+      "grid": "EM73",
+      "place": "Atlanta, GA",
+      "channels": [
+        {
+          "dial_hz": 3590000,
+          "mode": "USB",
+          "modem": "aether",
+          "bandwidth_hz": 2300,
+          "scan_s": 14
+        },
+        {
+          "dial_hz": 7101000,
+          "mode": "USB",
+          "modem": "aether",
+          "bandwidth_hz": 2300,
+          "scan_s": 14
+        }
+      ],
+      "hours": "always",
+      "internet": true,
+      "copies": {
+        "users": 50,
+        "days": 7,
+        "max_air_bytes": 16384
+      },
+      "updated": 1793498400
+    },
+    {
+      "callsign": "N2CALL-5",
+      "operator": "N2CALL",
+      "grid": "EM73",
+      "place": "Atlanta, GA: the county EOC",
+      "channels": [
+        {
+          "dial_hz": 7101000,
+          "mode": "USB",
+          "modem": "aether",
+          "bandwidth_hz": 2300
+        }
+      ],
+      "hours": "always",
+      "internet": true,
+      "updated": 1794148800
+    }
+  ],
+  "post_offices": {
+    "issued": 1794148800,
+    "post_offices": [
+      {
+        "domain": "hampost.org",
+        "api": "https://po.hampost.org/rp/v1",
+        "keys": [
+          {
+            "kid": "84219d00",
+            "public": "u_M3pKzebawRJXJ_dE5nKOvPhgLEl3T0vkOmPK11t7Q"
+          }
+        ]
+      },
+      {
+        "domain": "qrp-mail.example",
+        "api": "https://po.qrp-mail.example/rp/v1",
+        "keys": [
+          {
+            "kid": "c276f044",
+            "public": "yPR5n3ukJZWIVF5leIHNXP_44ff0dZ8DcT_Peh_HefI"
+          }
+        ]
+      },
+      {
+        "domain": "qrp.example",
+        "api": "https://po.qrp-mail.example/rp/v1",
+        "keys": [
+          {
+            "kid": "c276f044",
+            "public": "yPR5n3ukJZWIVF5leIHNXP_44ff0dZ8DcT_Peh_HefI"
+          }
+        ]
+      },
+      {
+        "domain": "eoc-mail.example",
+        "api": "https://po.eoc-mail.example/rp/v1",
+        "keys": [
+          {
+            "kid": "d55cf8a2",
+            "public": "7-41bIhhcf03XLd9CUvdG29avyn0BdG6Gi_2h6DM7Uo"
+          }
+        ]
+      },
+      {
+        "domain": "rotated.example",
+        "api": "https://po.rotated.example/rp/v1",
+        "keys": [
+          {
+            "kid": "eb6e34b2",
+            "public": "J62zIyBrqB_7bWUhsLGVkY3D0i1A662wild4FBmLEd4"
+          }
+        ]
+      },
+      {
+        "domain": "forged.example",
+        "api": "https://po.forged.example/rp/v1",
+        "keys": [
+          {
+            "kid": "4c1b2b8c",
+            "public": "0ec3j5D3t8ILv6MIYum6ok1TaFg2HiwJEW1Apqv-DD4"
+          }
+        ]
+      },
+      {
+        "domain": "unreachable.example",
+        "api": "https://po.unreachable.example/rp/v1",
+        "keys": [
+          {
+            "kid": "a204fe81",
+            "public": "vXptJoPKgIg_Q7U1hUXehLOGsuXIKlqhXjo4sQaGLBI"
+          }
+        ]
+      },
+      {
+        "domain": "dark.example",
+        "api": "https://po.dark.example/rp/v1",
+        "keys": [
+          {
+            "kid": "56a90a18",
+            "public": "tE0QXEbZMABgPkwKup94d3yGqs6jQmRL2iHM89UbxpY"
+          }
+        ]
+      },
+      {
+        "domain": "dark-mail.example",
+        "api": "https://po.dark.example/rp/v1",
+        "keys": [
+          {
+            "kid": "56a90a18",
+            "public": "tE0QXEbZMABgPkwKup94d3yGqs6jQmRL2iHM89UbxpY"
+          }
+        ]
+      },
+      {
+        "domain": "pair-a.example",
+        "api": "https://po.pair.example/rp/v1",
+        "keys": [
+          {
+            "kid": "2edca7fa",
+            "public": "Bzef4DLcwmvgvIwIHrLJDu226lypXxKl0lAfVLwgtDE"
+          }
+        ]
+      },
+      {
+        "domain": "pair-b.example",
+        "api": "https://po.pair.example/rp/v1",
+        "keys": [
+          {
+            "kid": "b3531796",
+            "public": "I0z_5qrn8q3GGWqMnVREjd6zBjYMeDkIHtf-xpS4VZU"
+          }
+        ]
+      },
+      {
+        "domain": "twice.example",
+        "api": "https://po.twice.example/rp/v1",
+        "keys": [
+          {
+            "kid": "c381f408",
+            "public": "mO4aRfAEUKCkUXwOJ_YPzpoh-THFjFPUpNBYv34pB2g"
+          }
+        ]
+      },
+      {
+        "domain": "radiopost.org",
+        "api": "https://po.radiopost.org/rp/v1",
+        "keys": [
+          {
+            "kid": "fbbd5f5c",
+            "public": "dmDCk1mTrS70nNg_yQuSYaxq1_AR6moPzpckQDM-XAY"
+          }
+        ]
+      }
+    ]
+  },
+  "served": {
+    "https://po.hampost.org/rp/v1": {
+      "info": "eyJhbGciOiJFZERTQSIsImtpZCI6Ijg0MjE5ZDAwIn0.eyJ2ZXJzaW9uIjoxLCJkb21haW5zIjpbImhhbXBvc3Qub3JnIl0sImtleXMiOlt7ImtpZCI6Ijg0MjE5ZDAwIiwicHVibGljIjoidV9NM3BLemViYXdSSlhKX2RFNW5LT3ZQaGdMRWwzVDB2a09tUEsxMXQ3USIsIm5vdF9iZWZvcmUiOjE3NjcyMjU2MDAsIm5vdF9hZnRlciI6MTgzMDI5NzYwMH1dLCJnYXRld2F5cyI6ImFueSJ9.7ouzEP9zRYK53zav5o31BrLWnlxj3Y9FqWK9LtEOLDpWOoFyLrVM4EvHoik_vFOqIcsZ0uaLFkm38TbWugKuCQ",
+      "gateways": "eyJhbGciOiJFZERTQSIsImtpZCI6Ijg0MjE5ZDAwIn0.eyJpc3N1ZWQiOjE3OTQxNDg4MDAsImdhdGV3YXlzIjpbeyJjYWxsc2lnbiI6Ik4xQ0FMTC0xMCIsIm9wZXJhdG9yIjoiTjFDQUxMIiwiZ3JpZCI6IkVNMTAiLCJwbGFjZSI6IkF1c3RpbiwgVFgiLCJjaGFubmVscyI6W3siZGlhbF9oeiI6NzEwMTAwMCwibW9kZSI6IlVTQiIsIm1vZGVtIjoiYWV0aGVyIiwiYmFuZHdpZHRoX2h6IjoyMzAwfV0sImhvdXJzIjoiYWx3YXlzIiwiaW50ZXJuZXQiOnRydWUsInVwZGF0ZWQiOjE3OTQxNDg4MDB9LHsiY2FsbHNpZ24iOiJOMkNBTEwtNSIsIm9wZXJhdG9yIjoiTjJDQUxMIiwiZ3JpZCI6IkVNNzMiLCJwbGFjZSI6IkF0bGFudGEsIGFzIGhhbXBvc3Qub3JnIGxpc3RzIGl0IiwiY2hhbm5lbHMiOlt7ImRpYWxfaHoiOjE0MTAxMDAwLCJtb2RlIjoiVVNCIiwibW9kZW0iOiJhZXRoZXIiLCJiYW5kd2lkdGhfaHoiOjIzMDB9XSwiaG91cnMiOiJhbHdheXMiLCJpbnRlcm5ldCI6dHJ1ZSwidXBkYXRlZCI6MTc5NDE0ODgwMH1dfQ.rHs5AsQiHtZfg2-MOJotMMpYhpC-Qxz6dbTIt6U0eGYxm6DGI5bf8-lmZ7OVRvVoH-dEjtgLT1kUI6U38-NoBQ"
+    },
+    "https://po.qrp-mail.example/rp/v1": {
+      "info": "eyJhbGciOiJFZERTQSIsImtpZCI6ImMyNzZmMDQ0In0.eyJ2ZXJzaW9uIjoxLCJkb21haW5zIjpbInFycC1tYWlsLmV4YW1wbGUiLCJxcnAuZXhhbXBsZSJdLCJrZXlzIjpbeyJraWQiOiJjMjc2ZjA0NCIsInB1YmxpYyI6InlQUjVuM3VrSlpXSVZGNWxlSUhOWFBfNDRmZjBkWjhEY1RfUGVoX0hlZkkiLCJub3RfYmVmb3JlIjoxNzY3MjI1NjAwLCJub3RfYWZ0ZXIiOjE4MzAyOTc2MDB9XSwiZ2F0ZXdheXMiOiJhbnkifQ.y4kw7gAWIFNeK-h0nlSyQVhhOLjDDj-iuU5kBcJBnOWnVKRBtjVFgxwFNyke-Mr87OK0pDevYtLkwE3hxdmmBQ",
+      "gateways": "eyJhbGciOiJFZERTQSIsImtpZCI6ImMyNzZmMDQ0In0.eyJpc3N1ZWQiOjE3OTQxNDg4MDAsImdhdGV3YXlzIjpbeyJjYWxsc2lnbiI6Ilc1UVJQLTEiLCJvcGVyYXRvciI6Ilc1UVJQIiwiZ3JpZCI6IkVNMTIiLCJwbGFjZSI6IkRhbGxhcywgVFgiLCJjaGFubmVscyI6W3siZGlhbF9oeiI6NzEwMjAwMCwibW9kZSI6IlVTQiIsIm1vZGVtIjoiYWV0aGVyIiwiYmFuZHdpZHRoX2h6IjoyMzAwfV0sImhvdXJzIjoiYWx3YXlzIiwiaW50ZXJuZXQiOnRydWUsInVwZGF0ZWQiOjE3OTQxNDg4MDB9LHsiY2FsbHNpZ24iOiJOOENBTEwtNyIsIm9wZXJhdG9yIjoiTjhDQUxMIiwiZ3JpZCI6IkVOODEiLCJwbGFjZSI6IkRldHJvaXQiLCJjaGFubmVscyI6W3siZGlhbF9oeiI6NzEwMTUwMCwibW9kZSI6IlVTQiIsIm1vZGVtIjoiYWV0aGVyIiwiYmFuZHdpZHRoX2h6IjoyMzAwfV0sImhvdXJzIjoiYWx3YXlzIiwiaW50ZXJuZXQiOnRydWUsInVwZGF0ZWQiOjE3OTQxNDg4MDB9XX0.zpeRY6-ZqrglC1-DJffGZs1YY3kXiyz_fyjDu8Y-B4wQlb-8t3QOJD9uk92Vbhr833MguWXZFdutX49HXkJ8CA"
+    },
+    "https://po.eoc-mail.example/rp/v1": {
+      "info": "eyJhbGciOiJFZERTQSIsImtpZCI6ImQ1NWNmOGEyIn0.eyJ2ZXJzaW9uIjoxLCJkb21haW5zIjpbImVvYy1tYWlsLmV4YW1wbGUiXSwia2V5cyI6W3sia2lkIjoiZDU1Y2Y4YTIiLCJwdWJsaWMiOiI3LTQxYkloaGNmMDNYTGQ5Q1V2ZEcyOWF2eW4wQmRHNkdpXzJoNkRNN1VvIiwibm90X2JlZm9yZSI6MTc2NzIyNTYwMCwibm90X2FmdGVyIjoxODMwMjk3NjAwfV0sImdhdGV3YXlzIjoiYW55In0.gTxFwKLBX6MX9zFHAPso7obCCJnpx-Y567BAWCOPOXu4i_-WBSJ0FUFExv2G_13Q75MvHzEa0WA_68h-oieyBw",
+      "gateways": "eyJhbGciOiJFZERTQSIsImtpZCI6ImQ1NWNmOGEyIn0.eyJpc3N1ZWQiOjE3OTQxNDg4MDAsImdhdGV3YXlzIjpbeyJjYWxsc2lnbiI6Ik44Q0FMTC03Iiwib3BlcmF0b3IiOiJOOENBTEwiLCJncmlkIjoiRU44MiIsInBsYWNlIjoiRGV0cm9pdCBFT0MiLCJjaGFubmVscyI6W3siZGlhbF9oeiI6MzU5MDAwMCwibW9kZSI6IlVTQiIsIm1vZGVtIjoiYWV0aGVyIiwiYmFuZHdpZHRoX2h6IjoyMzAwfV0sImhvdXJzIjoiYWx3YXlzIiwiaW50ZXJuZXQiOnRydWUsInVwZGF0ZWQiOjE3OTQxNDg4MDB9LHsiY2FsbHNpZ24iOiJXNEVPQy0yIiwib3BlcmF0b3IiOiJXNEVPQyIsImdyaWQiOiJFTTc0IiwicGxhY2UiOiJNYWNvbiIsImNoYW5uZWxzIjpbeyJkaWFsX2h6IjozNTkxMDAwLCJtb2RlIjoiVVNCIiwibW9kZW0iOiJhZXRoZXIiLCJiYW5kd2lkdGhfaHoiOjIzMDB9XSwiaG91cnMiOiJhbHdheXMiLCJpbnRlcm5ldCI6dHJ1ZSwidXBkYXRlZCI6MTc5NDE0ODgwMH1dfQ.qPomo0BgKcRIqfU5Wp8sbggrZSzVtWy3aossI4WYvbN9CG6qoS4F5Uz_p99dUxsHTaEi_Bc_JtoojazI657cCw"
+    },
+    "https://po.rotated.example/rp/v1": {
+      "info": "eyJhbGciOiJFZERTQSIsImtpZCI6ImViNmUzNGIyIn0.eyJ2ZXJzaW9uIjoxLCJkb21haW5zIjpbInJvdGF0ZWQuZXhhbXBsZSJdLCJrZXlzIjpbeyJraWQiOiJlYjZlMzRiMiIsInB1YmxpYyI6Iko2MnpJeUJycUJfN2JXVWhzTEdWa1kzRDBpMUE2NjJ3aWxkNEZCbUxFZDQiLCJub3RfYmVmb3JlIjoxNzY3MjI1NjAwLCJub3RfYWZ0ZXIiOjE4MzAyOTc2MDB9LHsia2lkIjoiZWViZDI2MTgiLCJwdWJsaWMiOiJnSnNieXlwTWczbk1COXRDSUwwSURmT3BpYWNIY2UwdjlnVWZ1XzYxX0ZnIiwibm90X2JlZm9yZSI6MTc2NzIyNTYwMCwibm90X2FmdGVyIjoxODMwMjk3NjAwfV0sImdhdGV3YXlzIjoiYW55In0.AqjkWzhdaAyC41F6clYoX1_uEQ5h_AMKuK67sYyvzXxySuK6PBjkob4paquFHSKDAhACXI8l48k_yrIG7g9wDw",
+      "gateways": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVlYmQyNjE4In0.eyJpc3N1ZWQiOjE3OTQxNDg4MDAsImdhdGV3YXlzIjpbeyJjYWxsc2lnbiI6Ik45Uk9ULTEiLCJvcGVyYXRvciI6Ik45Uk9UIiwiZ3JpZCI6IkVONTIiLCJwbGFjZSI6IkNoaWNhZ28iLCJjaGFubmVscyI6W3siZGlhbF9oeiI6NzEwMzAwMCwibW9kZSI6IlVTQiIsIm1vZGVtIjoiYWV0aGVyIiwiYmFuZHdpZHRoX2h6IjoyMzAwfV0sImhvdXJzIjoiYWx3YXlzIiwiaW50ZXJuZXQiOnRydWUsInVwZGF0ZWQiOjE3OTQxNDg4MDB9XX0.TSCFWaBcSrnkAHQrpc-6j72jzPvdf4rco1m0N6F_CUeUti9IPu3AwLQg42QF1CROzNIhVFy09NC8FqcMNLSYDw"
+    },
+    "https://po.forged.example/rp/v1": {
+      "info": "eyJhbGciOiJFZERTQSIsImtpZCI6IjRjMWIyYjhjIn0.eyJ2ZXJzaW9uIjoxLCJkb21haW5zIjpbImZvcmdlZC5leGFtcGxlIl0sImtleXMiOlt7ImtpZCI6IjRjMWIyYjhjIiwicHVibGljIjoiMGVjM2o1RDN0OElMdjZNSVl1bTZvazFUYUZnMkhpd0pFVzFBcHF2LURENCIsIm5vdF9iZWZvcmUiOjE3NjcyMjU2MDAsIm5vdF9hZnRlciI6MTgzMDI5NzYwMH1dLCJnYXRld2F5cyI6ImFueSJ9.eTLMMK8y34vRI2pV8SvnOWKEM4op6kq4FhjTKoT8Lyl--7qQjRBkUpbjqNLgnqcqx4DoMxT3eMgUCwgoqItIBg",
+      "gateways": "eyJhbGciOiJFZERTQSIsImtpZCI6IjE5NjJjYjJjIn0.eyJpc3N1ZWQiOjE3OTQxNDg4MDAsImdhdGV3YXlzIjpbeyJjYWxsc2lnbiI6IlcwQkFELTEiLCJvcGVyYXRvciI6IlcwQkFEIiwiZ3JpZCI6IkVNNDgiLCJwbGFjZSI6IlNvbWV3aGVyZSIsImNoYW5uZWxzIjpbeyJkaWFsX2h6Ijo3MTA0MDAwLCJtb2RlIjoiVVNCIiwibW9kZW0iOiJhZXRoZXIiLCJiYW5kd2lkdGhfaHoiOjIzMDB9XSwiaG91cnMiOiJhbHdheXMiLCJpbnRlcm5ldCI6dHJ1ZSwidXBkYXRlZCI6MTc5NDE0ODgwMH1dfQ.D0X_Di5O3gwi7NoeMr8PeqkyPXzVkdY1xn4AN5C0v6ciRESKiJ3vAQ3FoNwhdpY_yDFOmqsIgq5RsJmACRVqCg"
+    },
+    "https://po.pair.example/rp/v1": {
+      "info": "eyJhbGciOiJFZERTQSIsImtpZCI6ImIzNTMxNzk2In0.eyJ2ZXJzaW9uIjoxLCJkb21haW5zIjpbInBhaXItYS5leGFtcGxlIiwicGFpci1iLmV4YW1wbGUiXSwia2V5cyI6W3sia2lkIjoiYjM1MzE3OTYiLCJwdWJsaWMiOiJJMHpfNXFybjhxM0dHV3FNblZSRWpkNnpCallNZURrSUh0Zi14cFM0VlpVIiwibm90X2JlZm9yZSI6MTc2NzIyNTYwMCwibm90X2FmdGVyIjoxODMwMjk3NjAwfV0sImdhdGV3YXlzIjoiYW55In0._EMXCpBPCg6CxWzt_2coeXQp1M8cPsQwmR2KaZZzPmYSBsDWKJ4h3-YifihNCWaDZMoA8eIXFaqRM6W4xAWPAw",
+      "gateways": "eyJhbGciOiJFZERTQSIsImtpZCI6ImIzNTMxNzk2In0.eyJpc3N1ZWQiOjE3OTQxNDg4MDAsImdhdGV3YXlzIjpbeyJjYWxsc2lnbiI6Ilc2UEFJUi0xIiwib3BlcmF0b3IiOiJXNlBBSVIiLCJncmlkIjoiQ004NyIsInBsYWNlIjoiT2FrbGFuZCIsImNoYW5uZWxzIjpbeyJkaWFsX2h6Ijo3MTA1MDAwLCJtb2RlIjoiVVNCIiwibW9kZW0iOiJhZXRoZXIiLCJiYW5kd2lkdGhfaHoiOjIzMDB9XSwiaG91cnMiOiJhbHdheXMiLCJpbnRlcm5ldCI6dHJ1ZSwidXBkYXRlZCI6MTc5NDE0ODgwMH1dfQ.CY_3Jcxc5odj60OtCw7ADTEsJlFQ3UoDiDbaK7ZdozDI1DtgnkSHvOAbdlX_SjuwQz2wTvriz_TYNcpT9OaJBg"
+    },
+    "https://po.twice.example/rp/v1": {
+      "info": "eyJhbGciOiJFZERTQSIsImtpZCI6ImMzODFmNDA4In0.eyJ2ZXJzaW9uIjoxLCJkb21haW5zIjpbInR3aWNlLmV4YW1wbGUiXSwia2V5cyI6W3sia2lkIjoiYzM4MWY0MDgiLCJwdWJsaWMiOiJtTzRhUmZBRVVLQ2tVWHdPSl9ZUHpwb2gtVEhGakZQVXBOQll2MzRwQjJnIiwibm90X2JlZm9yZSI6MTc2NzIyNTYwMCwibm90X2FmdGVyIjoxODMwMjk3NjAwfV0sImdhdGV3YXlzIjoiYW55In0.jXbcJ0fxtU5UgIvIiDU66XU7Jvv7tTgLxHKxRm04bB29mx8fC6XuirriX6sAmso6g9jcjmjJD9TokC59EGciBQ",
+      "gateways": "eyJhbGciOiJFZERTQSIsImtpZCI6ImMzODFmNDA4In0.eyJpc3N1ZWQiOjE3OTQxNDg4MDAsImdhdGV3YXlzIjpbeyJjYWxsc2lnbiI6Ilc3VFdPLTEiLCJvcGVyYXRvciI6Ilc3VFdPIiwiZ3JpZCI6IkROMTciLCJwbGFjZSI6IkJvaXNlLCBhcyBmaXJzdCBsaXN0ZWQiLCJjaGFubmVscyI6W3siZGlhbF9oeiI6NzEwNjAwMCwibW9kZSI6IlVTQiIsIm1vZGVtIjoiYWV0aGVyIiwiYmFuZHdpZHRoX2h6IjoyMzAwfV0sImhvdXJzIjoiYWx3YXlzIiwiaW50ZXJuZXQiOnRydWUsInVwZGF0ZWQiOjE3OTQxNDg4MDB9LHsiY2FsbHNpZ24iOiJXN1RXTy0xIiwib3BlcmF0b3IiOiJXN1RXTyIsImdyaWQiOiJETjE3IiwicGxhY2UiOiJCb2lzZSwgbGlzdGVkIGFnYWluIiwiY2hhbm5lbHMiOlt7ImRpYWxfaHoiOjE0MTA2MDAwLCJtb2RlIjoiVVNCIiwibW9kZW0iOiJhZXRoZXIiLCJiYW5kd2lkdGhfaHoiOjIzMDB9XSwiaG91cnMiOiJhbHdheXMiLCJpbnRlcm5ldCI6dHJ1ZSwidXBkYXRlZCI6MTc5NDE0ODgwMH1dfQ.6C5Y5I9ZjIp-G3Ot45K94s5izOjHBnq1Z3E96jU7Rqj14RXi-dtTkk2RDn_m6j8Ar_eXC90i4TocFY3OhlyTCw"
+    }
+  },
+  "cases": [
+    {
+      "what": "the home's list alone",
+      "entries": [],
+      "home_listed": false,
+      "expect": {
+        "fetched": [],
+        "gateways": [
+          {
+            "callsign": "KK4ODA-1",
+            "operator": "KK4ODA",
+            "grid": "EM73",
+            "place": "Atlanta, GA",
+            "channels": [
+              {
+                "dial_hz": 3590000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              },
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "copies": {
+              "users": 50,
+              "days": 7,
+              "max_air_bytes": 16384
+            },
+            "updated": 1793498400,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "N2CALL-5",
+            "operator": "N2CALL",
+            "grid": "EM73",
+            "place": "Atlanta, GA: the county EOC",
+            "channels": [
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "radiopost.org"
+          }
+        ],
+        "ambiguous": [],
+        "left_out": {}
+      }
+    },
+    {
+      "what": "every post office the home knows",
+      "entries": [
+        "hampost.org",
+        "qrp-mail.example",
+        "qrp.example",
+        "eoc-mail.example",
+        "rotated.example",
+        "forged.example",
+        "unreachable.example",
+        "dark.example",
+        "dark-mail.example",
+        "pair-a.example",
+        "pair-b.example",
+        "twice.example",
+        "radiopost.org"
+      ],
+      "home_listed": false,
+      "expect": {
+        "fetched": [
+          "https://po.hampost.org/rp/v1",
+          "https://po.qrp-mail.example/rp/v1",
+          "https://po.eoc-mail.example/rp/v1",
+          "https://po.rotated.example/rp/v1",
+          "https://po.forged.example/rp/v1",
+          "https://po.unreachable.example/rp/v1",
+          "https://po.dark.example/rp/v1",
+          "https://po.pair.example/rp/v1",
+          "https://po.twice.example/rp/v1"
+        ],
+        "gateways": [
+          {
+            "callsign": "KK4ODA-1",
+            "operator": "KK4ODA",
+            "grid": "EM73",
+            "place": "Atlanta, GA",
+            "channels": [
+              {
+                "dial_hz": 3590000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              },
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "copies": {
+              "users": 50,
+              "days": 7,
+              "max_air_bytes": 16384
+            },
+            "updated": 1793498400,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "N2CALL-5",
+            "operator": "N2CALL",
+            "grid": "EM73",
+            "place": "Atlanta, GA: the county EOC",
+            "channels": [
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "N1CALL-10",
+            "operator": "N1CALL",
+            "grid": "EM10",
+            "place": "Austin, TX",
+            "channels": [
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "hampost.org"
+          },
+          {
+            "callsign": "W5QRP-1",
+            "operator": "W5QRP",
+            "grid": "EM12",
+            "place": "Dallas, TX",
+            "channels": [
+              {
+                "dial_hz": 7102000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "qrp-mail.example"
+          },
+          {
+            "callsign": "N8CALL-7",
+            "operator": "N8CALL",
+            "grid": "EN81",
+            "place": "Detroit",
+            "channels": [
+              {
+                "dial_hz": 7101500,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "qrp-mail.example"
+          },
+          {
+            "callsign": "N8CALL-7",
+            "operator": "N8CALL",
+            "grid": "EN82",
+            "place": "Detroit EOC",
+            "channels": [
+              {
+                "dial_hz": 3590000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "eoc-mail.example"
+          },
+          {
+            "callsign": "W4EOC-2",
+            "operator": "W4EOC",
+            "grid": "EM74",
+            "place": "Macon",
+            "channels": [
+              {
+                "dial_hz": 3591000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "eoc-mail.example"
+          },
+          {
+            "callsign": "N9ROT-1",
+            "operator": "N9ROT",
+            "grid": "EN52",
+            "place": "Chicago",
+            "channels": [
+              {
+                "dial_hz": 7103000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "rotated.example"
+          },
+          {
+            "callsign": "W6PAIR-1",
+            "operator": "W6PAIR",
+            "grid": "CM87",
+            "place": "Oakland",
+            "channels": [
+              {
+                "dial_hz": 7105000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "pair-a.example"
+          },
+          {
+            "callsign": "W7TWO-1",
+            "operator": "W7TWO",
+            "grid": "DN17",
+            "place": "Boise, as first listed",
+            "channels": [
+              {
+                "dial_hz": 7106000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "twice.example"
+          }
+        ],
+        "ambiguous": [
+          "N8CALL-7"
+        ],
+        "left_out": {
+          "forged.example": "signature-invalid",
+          "unreachable.example": "unreachable",
+          "dark.example": "unreachable",
+          "dark-mail.example": "unreachable"
+        }
+      }
+    },
+    {
+      "what": "the home lets only its own gateways in (`listed`)",
+      "entries": [
+        "hampost.org",
+        "qrp-mail.example",
+        "qrp.example",
+        "eoc-mail.example",
+        "rotated.example",
+        "forged.example",
+        "unreachable.example",
+        "dark.example",
+        "dark-mail.example",
+        "pair-a.example",
+        "pair-b.example",
+        "twice.example",
+        "radiopost.org"
+      ],
+      "home_listed": true,
+      "expect": {
+        "fetched": [],
+        "gateways": [
+          {
+            "callsign": "KK4ODA-1",
+            "operator": "KK4ODA",
+            "grid": "EM73",
+            "place": "Atlanta, GA",
+            "channels": [
+              {
+                "dial_hz": 3590000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              },
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "copies": {
+              "users": 50,
+              "days": 7,
+              "max_air_bytes": 16384
+            },
+            "updated": 1793498400,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "N2CALL-5",
+            "operator": "N2CALL",
+            "grid": "EM73",
+            "place": "Atlanta, GA: the county EOC",
+            "channels": [
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "radiopost.org"
+          }
+        ],
+        "ambiguous": [],
+        "left_out": {}
+      }
+    },
+    {
+      "what": "a shared API that does not answer",
+      "entries": [
+        "dark.example",
+        "dark-mail.example"
+      ],
+      "home_listed": false,
+      "expect": {
+        "fetched": [
+          "https://po.dark.example/rp/v1"
+        ],
+        "gateways": [
+          {
+            "callsign": "KK4ODA-1",
+            "operator": "KK4ODA",
+            "grid": "EM73",
+            "place": "Atlanta, GA",
+            "channels": [
+              {
+                "dial_hz": 3590000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              },
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "copies": {
+              "users": 50,
+              "days": 7,
+              "max_air_bytes": 16384
+            },
+            "updated": 1793498400,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "N2CALL-5",
+            "operator": "N2CALL",
+            "grid": "EM73",
+            "place": "Atlanta, GA: the county EOC",
+            "channels": [
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "radiopost.org"
+          }
+        ],
+        "ambiguous": [],
+        "left_out": {
+          "dark.example": "unreachable",
+          "dark-mail.example": "unreachable"
+        }
+      }
+    },
+    {
+      "what": "a shared API's list signed by its second entry's key",
+      "entries": [
+        "pair-a.example",
+        "pair-b.example"
+      ],
+      "home_listed": false,
+      "expect": {
+        "fetched": [
+          "https://po.pair.example/rp/v1"
+        ],
+        "gateways": [
+          {
+            "callsign": "KK4ODA-1",
+            "operator": "KK4ODA",
+            "grid": "EM73",
+            "place": "Atlanta, GA",
+            "channels": [
+              {
+                "dial_hz": 3590000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              },
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "copies": {
+              "users": 50,
+              "days": 7,
+              "max_air_bytes": 16384
+            },
+            "updated": 1793498400,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "N2CALL-5",
+            "operator": "N2CALL",
+            "grid": "EM73",
+            "place": "Atlanta, GA: the county EOC",
+            "channels": [
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "W6PAIR-1",
+            "operator": "W6PAIR",
+            "grid": "CM87",
+            "place": "Oakland",
+            "channels": [
+              {
+                "dial_hz": 7105000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "pair-a.example"
+          }
+        ],
+        "ambiguous": [],
+        "left_out": {}
+      }
+    },
+    {
+      "what": "a list that names a callsign twice",
+      "entries": [
+        "twice.example"
+      ],
+      "home_listed": false,
+      "expect": {
+        "fetched": [
+          "https://po.twice.example/rp/v1"
+        ],
+        "gateways": [
+          {
+            "callsign": "KK4ODA-1",
+            "operator": "KK4ODA",
+            "grid": "EM73",
+            "place": "Atlanta, GA",
+            "channels": [
+              {
+                "dial_hz": 3590000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              },
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "copies": {
+              "users": 50,
+              "days": 7,
+              "max_air_bytes": 16384
+            },
+            "updated": 1793498400,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "N2CALL-5",
+            "operator": "N2CALL",
+            "grid": "EM73",
+            "place": "Atlanta, GA: the county EOC",
+            "channels": [
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "W7TWO-1",
+            "operator": "W7TWO",
+            "grid": "DN17",
+            "place": "Boise, as first listed",
+            "channels": [
+              {
+                "dial_hz": 7106000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "twice.example"
+          }
+        ],
+        "ambiguous": [],
+        "left_out": {}
+      }
+    },
+    {
+      "what": "an entry for the home's own domain",
+      "entries": [
+        "radiopost.org",
+        "hampost.org"
+      ],
+      "home_listed": false,
+      "expect": {
+        "fetched": [
+          "https://po.hampost.org/rp/v1"
+        ],
+        "gateways": [
+          {
+            "callsign": "KK4ODA-1",
+            "operator": "KK4ODA",
+            "grid": "EM73",
+            "place": "Atlanta, GA",
+            "channels": [
+              {
+                "dial_hz": 3590000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              },
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300,
+                "scan_s": 14
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "copies": {
+              "users": 50,
+              "days": 7,
+              "max_air_bytes": 16384
+            },
+            "updated": 1793498400,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "N2CALL-5",
+            "operator": "N2CALL",
+            "grid": "EM73",
+            "place": "Atlanta, GA: the county EOC",
+            "channels": [
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "radiopost.org"
+          },
+          {
+            "callsign": "N1CALL-10",
+            "operator": "N1CALL",
+            "grid": "EM10",
+            "place": "Austin, TX",
+            "channels": [
+              {
+                "dial_hz": 7101000,
+                "mode": "USB",
+                "modem": "aether",
+                "bandwidth_hz": 2300
+              }
+            ],
+            "hours": "always",
+            "internet": true,
+            "updated": 1794148800,
+            "post_office": "hampost.org"
+          }
+        ],
+        "ambiguous": [],
+        "left_out": {}
+      }
+    }
+  ],
+  "listens_rule": "RP-5 §4.4: a record's `listens` are windows of RP-7 §5's form. One holds with integer `every_s` of 1 or more, `at_s` below it and `length_s` from 1 to `every_s`; the others are ignored (`kept`, null when none holds or there is no `listens`: the gateway listens as `hours` says, and `open` is true with no change). A window opens `at_s` seconds after each multiple of `every_s` since the Unix epoch, for `length_s` seconds. At `now`, `open` says whether any window is open, and `changes` when that changes: when the stretch of windows open at `now`, following on or overlapping, ends; else when the next window opens. Windows that cover every moment never close: `changes` is null.",
+  "listens_cases": [
+    {
+      "what": "no `listens`: it listens as `hours` says",
+      "record": {
+        "callsign": "N2CALL-5",
+        "hours": "1800-0200 UTC"
+      },
+      "now": 1794099600,
+      "kept": null,
+      "expect": {
+        "open": true,
+        "changes": null
+      }
+    },
+    {
+      "what": "18:00 to 02:00 UTC, at 20:00",
+      "record": {
+        "callsign": "N2CALL-5",
+        "hours": "1800-0200 UTC",
+        "listens": [
+          {
+            "every_s": 86400,
+            "at_s": 64800,
+            "length_s": 28800
+          }
+        ]
+      },
+      "now": 1794168000,
+      "kept": [
+        {
+          "every_s": 86400,
+          "at_s": 64800,
+          "length_s": 28800
+        }
+      ],
+      "expect": {
+        "open": true,
+        "changes": 1794189600
+      }
+    },
+    {
+      "what": "18:00 to 02:00 UTC, at noon",
+      "record": {
+        "callsign": "N2CALL-5",
+        "hours": "1800-0200 UTC",
+        "listens": [
+          {
+            "every_s": 86400,
+            "at_s": 64800,
+            "length_s": 28800
+          }
+        ]
+      },
+      "now": 1794139200,
+      "kept": [
+        {
+          "every_s": 86400,
+          "at_s": 64800,
+          "length_s": 28800
+        }
+      ],
+      "expect": {
+        "open": false,
+        "changes": 1794160800
+      }
+    },
+    {
+      "what": "18:00 to 02:00 UTC, at 01:00 the next day",
+      "record": {
+        "callsign": "N2CALL-5",
+        "hours": "1800-0200 UTC",
+        "listens": [
+          {
+            "every_s": 86400,
+            "at_s": 64800,
+            "length_s": 28800
+          }
+        ]
+      },
+      "now": 1794186000,
+      "kept": [
+        {
+          "every_s": 86400,
+          "at_s": 64800,
+          "length_s": 28800
+        }
+      ],
+      "expect": {
+        "open": true,
+        "changes": 1794189600
+      }
+    },
+    {
+      "what": "two windows one after the other, at 10:00",
+      "record": {
+        "callsign": "N2CALL-5",
+        "hours": "1800-0200 UTC",
+        "listens": [
+          {
+            "every_s": 86400,
+            "at_s": 28800,
+            "length_s": 14400
+          },
+          {
+            "every_s": 86400,
+            "at_s": 43200,
+            "length_s": 7200
+          }
+        ]
+      },
+      "now": 1794132000,
+      "kept": [
+        {
+          "every_s": 86400,
+          "at_s": 28800,
+          "length_s": 14400
+        },
+        {
+          "every_s": 86400,
+          "at_s": 43200,
+          "length_s": 7200
+        }
+      ],
+      "expect": {
+        "open": true,
+        "changes": 1794146400
+      }
+    },
+    {
+      "what": "windows that do not hold are ignored",
+      "record": {
+        "callsign": "N2CALL-5",
+        "hours": "1800-0200 UTC",
+        "listens": [
+          {
+            "every_s": 86400,
+            "at_s": 86400,
+            "length_s": 3600
+          },
+          {
+            "every_s": 86400,
+            "at_s": 3600,
+            "length_s": 0
+          },
+          {
+            "every_s": 86400,
+            "at_s": 3600,
+            "length_s": 86401
+          },
+          {
+            "every_s": "3600",
+            "at_s": 0,
+            "length_s": 600
+          },
+          {
+            "every_s": 0,
+            "at_s": 0,
+            "length_s": 0
+          },
+          {
+            "every_s": 3600,
+            "at_s": 0,
+            "length_s": 600
+          }
+        ]
+      },
+      "now": 1794103500,
+      "kept": [
+        {
+          "every_s": 3600,
+          "at_s": 0,
+          "length_s": 600
+        }
+      ],
+      "expect": {
+        "open": true,
+        "changes": 1794103800
+      }
+    },
+    {
+      "what": "none holds: as if there were none",
+      "record": {
+        "callsign": "N2CALL-5",
+        "hours": "1800-0200 UTC",
+        "listens": [
+          {
+            "every_s": 0,
+            "at_s": 0,
+            "length_s": 0
+          }
+        ]
+      },
+      "now": 1794096000,
+      "kept": null,
+      "expect": {
+        "open": true,
+        "changes": null
+      }
+    },
+    {
+      "what": "a window as long as its period",
+      "record": {
+        "callsign": "N2CALL-5",
+        "hours": "1800-0200 UTC",
+        "listens": [
+          {
+            "every_s": 86400,
+            "at_s": 0,
+            "length_s": 86400
+          }
+        ]
+      },
+      "now": 1794096005,
+      "kept": [
+        {
+          "every_s": 86400,
+          "at_s": 0,
+          "length_s": 86400
+        }
+      ],
+      "expect": {
+        "open": true,
+        "changes": null
+      }
+    },
+    {
+      "what": "two windows that cover the day",
+      "record": {
+        "callsign": "N2CALL-5",
+        "hours": "1800-0200 UTC",
+        "listens": [
+          {
+            "every_s": 86400,
+            "at_s": 0,
+            "length_s": 43200
+          },
+          {
+            "every_s": 86400,
+            "at_s": 43200,
+            "length_s": 43200
+          }
+        ]
+      },
+      "now": 1794099600,
+      "kept": [
+        {
+          "every_s": 86400,
+          "at_s": 0,
+          "length_s": 43200
+        },
+        {
+          "every_s": 86400,
+          "at_s": 43200,
+          "length_s": 43200
+        }
+      ],
+      "expect": {
+        "open": true,
+        "changes": null
+      }
+    }
+  ],
+  "site_cases": [
+    {
+      "what": "no `site`, no `station`",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500
+          }
+        ]
+      },
+      "site": null,
+      "station": {}
+    },
+    {
+      "what": "a site to four places, its antennas 18 m up",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "site": {
+          "lat": 32.8407,
+          "lon": -83.6324,
+          "agl_m": 18
+        },
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500,
+            "station": {
+              "power_w": 50,
+              "antenna": "j-pole",
+              "agl_m": 18,
+              "gain_dbi": 6.5,
+              "azimuth_deg": 270
+            }
+          }
+        ]
+      },
+      "site": {
+        "lat": 32.8407,
+        "lon": -83.6324,
+        "agl_m": 18
+      },
+      "station": {
+        "power_w": 50,
+        "antenna": "j-pole",
+        "agl_m": 18,
+        "gain_dbi": 6.5,
+        "azimuth_deg": 270
+      }
+    },
+    {
+      "what": "a site to two places, no height",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "site": {
+          "lat": 32.84,
+          "lon": -83.63
+        },
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500,
+            "station": {
+              "antenna": "vertical"
+            }
+          }
+        ]
+      },
+      "site": {
+        "lat": 32.84,
+        "lon": -83.63
+      },
+      "station": {
+        "antenna": "vertical"
+      }
+    },
+    {
+      "what": "a height out of range is left out",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "site": {
+          "lat": 32.84,
+          "lon": -83.63,
+          "agl_m": -3
+        },
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500,
+            "station": {}
+          }
+        ]
+      },
+      "site": {
+        "lat": 32.84,
+        "lon": -83.63
+      },
+      "station": {}
+    },
+    {
+      "what": "a latitude out of range: no site",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "site": {
+          "lat": 91,
+          "lon": -83.63
+        },
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500
+          }
+        ]
+      },
+      "site": null,
+      "station": {}
+    },
+    {
+      "what": "a longitude as text: no site",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "site": {
+          "lat": 32.84,
+          "lon": "-83.63"
+        },
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500
+          }
+        ]
+      },
+      "site": null,
+      "station": {}
+    },
+    {
+      "what": "a latitude that is a boolean: no site",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "site": {
+          "lat": true,
+          "lon": -83.63
+        },
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500
+          }
+        ]
+      },
+      "site": null,
+      "station": {}
+    },
+    {
+      "what": "no longitude: no site",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "site": {
+          "lat": 32.84
+        },
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500
+          }
+        ]
+      },
+      "site": null,
+      "station": {}
+    },
+    {
+      "what": "the edges of the world hold",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "site": {
+          "lat": -90,
+          "lon": 180,
+          "agl_m": 1000
+        },
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500
+          }
+        ]
+      },
+      "site": {
+        "lat": -90,
+        "lon": 180,
+        "agl_m": 1000
+      },
+      "station": {}
+    },
+    {
+      "what": "a station's members that do not hold are left out",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500,
+            "station": {
+              "power_w": 0,
+              "antenna": "rhombic",
+              "agl_m": 1001,
+              "gain_dbi": "6",
+              "azimuth_deg": 360
+            }
+          }
+        ]
+      },
+      "site": null,
+      "station": {}
+    },
+    {
+      "what": "an antenna named in another case: unknown",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500,
+            "station": {
+              "antenna": "Yagi",
+              "power_w": 25
+            }
+          }
+        ]
+      },
+      "site": null,
+      "station": {
+        "power_w": 25
+      }
+    },
+    {
+      "what": "a station that is not a map",
+      "record": {
+        "callsign": "N2CALL-5",
+        "grid": "EM82",
+        "channels": [
+          {
+            "dial_hz": 145050000,
+            "mode": "FM",
+            "modem": "ax25",
+            "bandwidth_hz": 12500,
+            "station": [
+              "power_w",
+              50
+            ]
+          }
+        ]
+      },
+      "site": null,
+      "station": {}
+    }
+  ]
+}

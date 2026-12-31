@@ -7,7 +7,10 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 import os
+import shutil
+import subprocess
 import unittest
+from hfmodem.tests import hermetic
 import logbook_catalogue as catalogue
 from test_logbook_evidence import requires_private_tools
 
@@ -764,6 +767,7 @@ class CatalogueTests(unittest.TestCase):
             ([], False),
             ([dict(verified, direction='tx')], False),
             ([dict(verified, direction='observed')], False),
+            ([dict(direction='rx', status='CRC pass')], True),
             ([dict(verified, crc_verdict='fail', status='CRC pass')], False),
             ([dict(verified, crc_verdict=None, status='control pattern matched')], False),
             ([dict(verified, recording_aligned=False)], False),
@@ -1119,6 +1123,17 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn('Mail: 1 sent · destination receipt confirmed · link dropped', page)
         self.assertIn('The link dropped after the message went over, with no close.', page)
 
+    def test_a_refused_call_is_listed_and_claims_no_mail(self):
+        import logbook_pages as pages
+        call = next(e for e in self.data['entries'] if e['id'] == '2026-12-29-183918-ko0ooo-data2g')
+        self.assertFalse(catalogue.mail_moved(call))
+        self.assertTrue(catalogue.admissible(call))
+        self.assertEqual(catalogue.public_outcome(call), 'call refused · no mail moved')
+        page = pages.shell(call, pages.manifest_for(call))
+        self.assertNotIn('Mail: ', page)
+        for expected in ('not listening', 'no mail moved either way', 'joins the two calls end to end'):
+            self.assertIn(expected, page)
+
     def test_second_pactor_4_mail_binds_the_delivering_flight(self):
         import logbook_pages as pages
         mail = next(e for e in self.data['entries'] if e['id'] == '2026-12-15-152957-ws8eoc-pactor-4')
@@ -1228,7 +1243,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertTrue({'NS0A','N5TW','KB5LZK','W6IDS','K4MSU'}.issubset({e['peer'] for e in admitted}))
         self.assertFalse(any(e['mode'] == 'PACTOR-2' for e in admitted))
         self.assertEqual([e['id'] for e in admitted if e['mode'] == 'PACTOR-4'],
-                         ['2026-12-24-055613-k4msu-pactor-4', '2026-12-24-012243-ws8eoc-pactor-4', '2026-12-23-200547-ve3kpg-pactor-4', '2026-12-19-164507-ve3kpg-pactor-4', '2026-12-19-045229-k4msu-pactor-4', '2026-12-18-160011-k4msu-pactor-4', '2026-12-18-054201-ve3kpg-pactor-4', '2026-12-18-022455-ve3kpg-pactor-4', '2026-12-18-015200-ve3kpg-pactor-4', '2026-12-16-204253-ve3kpg-pactor-4', '2026-12-16-145638-ws8eoc-pactor-4', '2026-12-16-005315-k4msu-pactor-4', '2026-12-15-152957-ws8eoc-pactor-4',
+                         ['2026-12-30-151109-ve3kpg-pactor-4', '2026-12-30-150138-ws8eoc-pactor-4', '2026-12-24-055613-k4msu-pactor-4', '2026-12-24-012243-ws8eoc-pactor-4', '2026-12-23-200547-ve3kpg-pactor-4', '2026-12-19-164507-ve3kpg-pactor-4', '2026-12-19-045229-k4msu-pactor-4', '2026-12-18-160011-k4msu-pactor-4', '2026-12-18-054201-ve3kpg-pactor-4', '2026-12-18-022455-ve3kpg-pactor-4', '2026-12-18-015200-ve3kpg-pactor-4', '2026-12-16-204253-ve3kpg-pactor-4', '2026-12-16-145638-ws8eoc-pactor-4', '2026-12-16-005315-k4msu-pactor-4', '2026-12-15-152957-ws8eoc-pactor-4',
                           '2026-12-13-002111-ws8eoc-pactor-4'])
         for candidate in self.data['candidates']:
             self.assertTrue(candidate['reason'])
@@ -1437,6 +1452,7 @@ class CatalogueTests(unittest.TestCase):
             '1 sent · destination receipt confirmed · link dropped': '↑1 receipt✓ dropped',
             'VARA chat · text both ways': 'chat text↑↓',
             'VARA chat · text received · 2 messages received': 'chat text↓ ↓2',
+            'call refused · no mail moved': 'call refused no mail',
             'unfamiliar retained fact': 'unfamiliar retained fact',
         }
         for full, compact in cases.items():
@@ -1448,6 +1464,27 @@ class CatalogueTests(unittest.TestCase):
             self.assertIn('class="ledger-coordinates" aria-hidden="true"', html)
             self.assertIn('class="ledger-tuning" aria-hidden="true"', html)
             self.assertIn(f'<span>{row["startedUtc"][:10]} {row["startedUtc"][11:19]}</span>', html)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node is required to read the catalogue as the page does')
+    def test_the_home_page_accepts_every_published_contact(self):
+        import logbook_pages as pages
+        rows = pages.public_rows()
+        script = '''
+import {readFileSync} from 'node:fs';
+const {publicContacts} = await import(process.argv[1]);
+const {compactOutcome} = await import(process.argv[2]);
+const rows = publicContacts(JSON.parse(readFileSync(0, 'utf8')));
+console.log(JSON.stringify(rows.map(row => [row.id, compactOutcome(row.outcome)])));
+'''
+        js = catalogue.ROOT/'site/js'
+        command = [shutil.which('node'), '--input-type=module', '-e', script,
+                   (js/'demo/public-qsos.mjs').as_uri(), (js/'logbook/ledger-values.mjs').as_uri()]
+        hermetic.guard.admit(command, os.environ, exact=True)
+        result = subprocess.run(
+            command, input=json.dumps(rows), capture_output=True, text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         [[row['id'], pages.compact_outcome(row['outcome'])] for row in rows])
 
     def test_every_contact_sits_in_the_band_of_its_dial_frequency(self):
         for e in self.data['entries']:

@@ -14,7 +14,7 @@ from hfmodem.contact.chat_roam import FOLLOW_S, SILENT_S, Roam, Stack, home_chan
 from hfmodem.contact import choose as choosing
 from hfmodem.contact.choose import bits
 from hfmodem.contact.peer import Book, Peer
-from hfmodem.contact.talk import HOLD_S, MOVE_S, PAUSE_S, Talk, Way
+from hfmodem.contact.talk import MOVE_S, PAUSE_S, Talk, Way
 from hfmodem.core import mark
 from hfmodem.core.config import MARK_MODES
 from hfmodem.contact.vchat import AGAIN_S, HostError, Session as ChatSession
@@ -85,6 +85,7 @@ class Ears(Listener):
             rig=SimpleNamespace(profile=profile('part97', licence='general'), control=Control.LOCAL),
             cfg=SimpleNamespace(declared_power_w=40.))
         self.hosts, self.incoming, self.failed, self.heard, self.caps = {}, {}, {}, [], {}
+        self.pending, self.services = set(), {}
         self.vara_bandwidth, self.channel, self.send, self.busy = 500, None, owner.send, ()
 
     def poll(self):
@@ -553,7 +554,7 @@ def test_a_message_held_for_a_change_that_fails_goes_by_the_way_back(rates):
     there.listener.dial_hz = 7_110_000
     here.driver.command('x' * 400)
     session.contact = None
-    assert air.run(HOLD_S['vara'] + 30, until=lambda: placed(here))
+    assert air.run(80 + 30, until=lambda: placed(here))
     assert placed(here) == [('vara', 7_103_200)]
     session.steps, session.contact = None, object()
     here.driver.tick(0)
@@ -759,7 +760,7 @@ def test_a_false_find_costs_one_probe_whatever_the_ssid(ssid):
     here.driver.find = False
     here.driver.command('/move')
     session.contact = None
-    assert air.run(HOLD_S['vara'] + 30, until=lambda: placed(here))
+    assert air.run(80 + 30, until=lambda: placed(here))
     assert here.sent.count(('Sabir probe', 7_103_200)) == 1 and placed(here) == [('vara', 7_103_200)]
     assert not book.get(ssid).marked
     # The same false find on the next link of this talk counts for nothing.
@@ -827,8 +828,8 @@ def test_a_new_call_waits_until_the_last_link_is_down_at_both_ends(answered):
     here.driver.command('typed while leaving')
     session.contact, began = None, here.seconds
     session.client.resend = ['on its way at the goodbye']
-    assert air.run(HOLD_S['vara'] + 30, until=lambda: placed(here))
-    assert (here.seconds - began > HOLD_S['vara']) is not answered
+    assert air.run(80 + 30, until=lambda: placed(here))
+    assert (here.seconds - began > 80) is not answered
     assert [name for name, _ in here.sent].count('Sabir probe') == (1 if answered else 2)
     session = here.roam.stacks['ardop'].session
     session.steps, session.contact, session.client.connected = None, object(), True
@@ -878,7 +879,7 @@ def test_a_station_that_missed_the_goodbye_sees_the_move_and_is_free_for_the_cal
     here.driver.command('/move ardop')
     there.seconds = SILENT_S
     session.contact, began = None, here.seconds
-    assert air.run(HOLD_S['vara'], until=lambda: placed(here))
+    assert air.run(80, until=lambda: placed(here))
     assert here.seconds - began < 20 and len(dropped) == 1 and placed(here) == [('ardop', 7_103_200)]
     assert there.said == ['Moving to ARDOP...'] and there.roam.awaited() == 'W1AW'
     # The link that follows takes what was typed for the last one, and before this one.
@@ -1000,7 +1001,7 @@ def test_a_move_while_talking_to_someone_else_calls_them_back():
     session.peer = 'K1XYZ'
     here.driver.command('/move ardop')
     session.contact = None
-    assert air.run(HOLD_S['vara'] + 30, until=lambda: placed(here))
+    assert air.run(80 + 30, until=lambda: placed(here))
     assert here.roam.stacks['ardop'].session.calls[-1][1] == 'K1XYZ'
 
 
@@ -1714,17 +1715,25 @@ def test_a_busy_modem_cannot_extend_the_callback_window():
 @pytest.mark.parametrize('mode, width', [
     ('mercury', 500), ('mercury', 2300), ('mercury', 2750),
     ('data2g', 500), ('data2g', 1200), ('data2g', 2300),
-    ('aether', 500), ('aether', 2300), ('ion', 2450)])
+    ('aether', 500), ('aether', 2300), ('ion', 2450), ('modem73', 2400), ('ohf2800', 500), ('ohf2800', 2800),
+    ('sabir', 500), ('sabir', 1500), ('sabir', 2750)])
 def test_probe_call_uses_the_widest_form_that_fits_at_both_ends(mode, width):
     dial = 7_103_200
     saved = Way(mode, dial, 2750 if mode == 'mercury' else None)
     here, there, _ = pair(there_hz=dial, there_modes=(mode,), ways=[saved])
-    here.roam.move(home_channel(dial, width=2750))
+    here.roam.move(home_channel(dial, width=max(2750, width)))
     there.roam.move(home_channel(dial, width=width))
     probe = wire.Probe(wire.ANSWER, 'K6XYZ', 'W1AW', bits([mode]), width_hz=there.roam.prober._width())
     assert here.driver._answered(dial, wire.Probe.unpack(probe.pack()), sounding.Path(10, 0, 1))
     assert placed(here) == [(mode, dial)]
     assert here.roam.stacks[mode].session.calls[-1][2]['bandwidth'] == width
+
+
+def test_probe_advertises_the_answer_limit():
+    here, _, _ = pair()
+    here.roam.move(home_channel(here.dial_hz, width=2750))
+    here.listener.config = SimpleNamespace(answer_bw=500)
+    assert here.roam.prober._width() == 500
 
 
 @pytest.mark.parametrize('local, remote', [(2400, 2500), (2500, 2400)])
@@ -1740,7 +1749,14 @@ def test_ion_needs_room_at_both_ends(local, remote):
     assert here.driver._better(session) is None
 
 
-@pytest.mark.parametrize('old, new', [('vara', 'ion'), ('ion', 'vara')])
+def test_sabir_has_no_timed_advantage_over_a_live_link():
+    here, _, _ = pair()
+    session = writing(here, snr=10)
+    session.client.peer.modems = bits(['sabir'])
+    assert here.driver._better(session, text=600) is None
+
+
+@pytest.mark.parametrize('old, new', [('vara', 'ion'), ('ion', 'vara'), ('vara', 'sabir'), ('sabir', 'vara')])
 def test_a_named_move_carries_the_next_line_once(old, new):
     dial = 7_103_200
     here, there, air = pair(there_hz=dial, there_modes=(old, new))
@@ -1784,3 +1800,17 @@ def test_the_message_saving_uses_both_modems_rates(monkeypatch, old, new):
         monkeypatch.setitem(choosing.MODEMS, mode, replace(choosing.MODEMS[mode], text_rate=table))
     assert here.driver._better(session, 30) is None
     assert here.driver._better(session, 600) == new
+
+
+def test_scan_waits_for_identification_and_discards_other_dials():
+    here, there, air = pair(there_hz=7_103_200)
+    prober = there.roam.prober
+    assert not prober.pending()
+    here.driver.place()
+    assert air.run(30, until=lambda: there.sent)
+    assert prober.pending()
+    air.run(IDENT_S + 2)
+    assert not prober.pending()
+    prober.retuned()
+    prober.poll()
+    assert not prober._audio.size

@@ -60,7 +60,7 @@ SHORTEST = min(f.symbols for f in FORMS)
 
 
 def frame(envelope: bytes, fill: bytes = b'') -> bytes:
-    """The lead frame for a type-4 `envelope`, the smallest that holds it, padded with `fill` then zeros."""
+    """The lead frame for a checked `envelope`, the smallest that holds it, padded with `fill` then zeros."""
     form = next((f for f in FORMS if 0 < len(envelope) <= f.rows - 4), None)
     if form is None:
         raise ValueError(f'a lead carries an envelope of 1-{FORMS[-1].rows - 4} bytes')
@@ -110,10 +110,10 @@ class Observation:
 
     @property
     def envelope(self) -> bytes | None:
-        """The envelope the frame's length field names, when it is a whole type-4 one."""
+        """The envelope the frame's length field names, when it is a whole broadcast or gateway report."""
         n = int.from_bytes(self.raw[-4:-2], 'little')
         data = self.raw[:n]
-        return data if n <= len(self.raw) - 4 and re.fullmatch(rb'<4\|.*>', data, re.S) else None
+        return data if n <= len(self.raw) - 4 and re.fullmatch(rb'<[45]\|.*>', data, re.S) else None
 
 
 def _symbols(c, at, n, tracked):

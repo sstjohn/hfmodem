@@ -256,10 +256,12 @@ def test_rounds(module, compression, hold):
             assert set(end.data_modes()) == {hold}
             if module is osprey:
                 assert any(rows.get(hold, (0, 0))[1] == 2*osprey.MODES[hold].payload for rows in end.rounds)
-    assert any(not taken for end in ends for rows in end.rounds
-               for mode, (taken, _) in rows.items() if end.catalog[mode] == 'data')
-    if module is goshawk and not hold:
-        # The first data keying was lost. The same data goes again, and an answer to it permits the change.
+    if module is not goshawk or hold:
+        assert any(not taken for end in ends for rows in end.rounds
+                   for mode, (taken, _) in rows.items() if end.catalog[mode] == 'data')
+    else:
+        # The first data keying was lost. Its data goes again in the same mode, with new data when a
+        # control came first, and an answer to it permits the change.
         first, second, third, *_ = ends[0].data_modes()
         assert first == second != third
 

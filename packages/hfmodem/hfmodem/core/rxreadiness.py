@@ -200,7 +200,7 @@ def validate_mode_width(actual: RadioMode, *, expected_mode: str, model: int,
 
 def verify_receiver_startup(rig, *, expected_mode: str, model: int,
                             pactor1_only: bool = False, output_dir: Path,
-                            occupied_key=None, advisory=False) -> dict:
+                            occupied_key=None, advisory=False, after_mode=None, raw_receiver=None) -> dict:
     """Request, observe and gate before first RF; preserve exact startup evidence.
 
     Mode/nominal-width only. IF shift, DATA-menu cuts, DSP and analog/codec
@@ -223,14 +223,15 @@ def verify_receiver_startup(rig, *, expected_mode: str, model: int,
         from .rigs import RIGS
         profile = RIGS['ftdx10']
         report['requested'] = dict(mode=expected_mode, passband_hz=profile['rx_width_hz'],
-                                   roofing_hz=profile['roofing_hz'], setters=False)
+                                   roofing_hz=profile['roofing_hz'], setters=raw_receiver is not None)
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
         path = session_readback_path(output_dir, now.strftime("%Y%m%dT%H%M%S.%fZ"))
         with path.open("x") as handle:
             try:
                 if model == 1042:
-                    actual, roof = rig.get_receiver_filters()
+                    actual, roof = (rig.get_receiver_filters() if raw_receiver is None else
+                                    rig.parse_filters(raw_receiver))
                     report['actual'] = asdict(actual)
                     report['roofing_hz'] = roof
                     report['warnings'] = [
@@ -240,9 +241,20 @@ def verify_receiver_startup(rig, *, expected_mode: str, model: int,
                             ('roofing filter', roof, profile['roofing_hz']))
                         if reading != expected]
                 else:
-                    if rig.set_mode(expected_mode, passband=FILTER_HZ) is not True:
-                        raise ReceiverReadbackError("mode request did not enter the CAT transport")
-                    actual = rig.get_mode()
+                    from .dialcheck import mode
+                    def request(name, width):
+                        if rig.set_mode(name, passband=width) is not True:
+                            raise ReceiverReadbackError("mode request did not enter the CAT transport")
+
+                    def read():
+                        try:
+                            return rig.get_mode()
+                        except ReceiverReadbackError:
+                            if not advisory:
+                                raise
+                    actual = mode(expected_mode, FILTER_HZ, read, request, after=after_mode)
+                    if actual is None:
+                        raise ReceiverReadbackError("mode readback unavailable")
                 report["actual"] = asdict(actual)
                 report.update(validate_mode_width(actual, expected_mode=expected_mode,
                     model=model, span_hz=occupied_hz(*(occupied_key or

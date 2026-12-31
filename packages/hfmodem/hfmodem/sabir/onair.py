@@ -25,7 +25,7 @@ from hfmodem.core.busy import FULL_BAND, is_busy, level_range, receiver_fault
 from hfmodem.core.claim import ADMISSION_TIMEOUT
 from hfmodem.core.devices import find_device, list_devices
 from hfmodem.core.ptt import PttError, arming_refusal
-from hfmodem.core.dialcheck import hold_dial
+from hfmodem.core.dialcheck import hold_dial, packet
 from hfmodem.core.rig import RigError
 from hfmodem.core.rigs import RIGS
 from hfmodem.sabir import offair, radio
@@ -150,10 +150,7 @@ class Sense:
 
     @property
     def overridable(self) -> bool:
-        """Only a judgement about the band is. A receiver `core.busy` will not
-        trust has judged nothing, so there is nothing for `--force` to weigh --
-        and `--force` past it once keyed over an occupant nobody here could have
-        heard."""
+        """An occupied channel, rather than a receiver that could not judge it."""
         return self.verdict == "busy"
 
 
@@ -344,8 +341,8 @@ def _keyed(args, burst: Burst, dial: int, rules: regulatory.Profile, admission, 
             print("the radio is ALREADY transmitting -- something else holds "
                   "PTT; not keying")
             return 2
-        got = rig.qsy(dial)
-    except radio.CatError as exc:
+        got = packet(rig, dial, radio.RIGS[args.radio])
+    except (radio.CatError, RigError) as exc:
         # Before the line is opened and before anything is armed, so a station
         # with no hamlib finds out here rather than at a key-down.
         print(exc)
@@ -357,21 +354,20 @@ def _keyed(args, burst: Burst, dial: int, rules: regulatory.Profile, admission, 
         print(f"QSY FAILED: asked {dial} Hz, rig reports "
               f"{got if got is not None else 'nothing readable'} -- not keying")
         return 2
-    rig.set_mode()
+    rig.dial_hz = got
     print(f"dial {got / 1e6:.6f} MHz verified, mode {rig.mode}, "
           f"TX drive {args.gain:.2f} peak")
 
     rx = rec.stream('sense-rx', rate=int(FS), clock='sense')
     tx = rec.stream('submitted-tx', rate=int(FS), clock='output')
-    heard = listen(args.listen, rx_device, args.audio_in, band=burst.span_hz, lane=rx)
-    if heard.verdict != "clear":
+    if args.force:
+        print("  --force: transmitting now, without listening first")
+    elif (heard := listen(args.listen, rx_device, args.audio_in, band=burst.span_hz, lane=rx)).verdict != "clear":
         if not heard.overridable:
             return 2
-        if not args.force:
-            print("  channel in use -- NOT transmitting (pass --force to "
-                  "override, after listening yourself)")
-            return 1
-        print("  --force: transmitting over an occupant")
+        print("  channel in use -- NOT transmitting (pass --force to "
+              "override, after listening yourself)")
+        return 1
 
     try:
         hold_dial(dial, rig.get_freq, rig.qsy)
@@ -492,8 +488,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="ARM the rig (licensed operator on frequency). Without "
                          "it this renders and describes and keys nothing")
     tx.add_argument("--force", action="store_true",
-                    help="transmit over an occupied channel. It does not "
-                         "override a deaf receiver")
+                    help="transmit without listening first")
     tx.add_argument("--listen", type=float, default=LISTEN_S, metavar="SECONDS",
                     help=f"channel sense window (default {LISTEN_S:g})")
     tx.add_argument("--gain", type=float, default=None,

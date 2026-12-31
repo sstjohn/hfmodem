@@ -38,7 +38,7 @@ def test_logged_setup_displays_identity_text_mode_and_requested_level(sample, ca
     assert f'{caller} (link setup)' in line
     assert ev.caller == caller and ev.called == called and heard == [caller]
     assert not ev.text and not ev.last_chunk
-    assert S.VF.is_link_setup(wire) == (marker == 0x8b)
+    assert S.VF.is_link_setup(wire)
 
 
 @pytest.mark.parametrize('mutation', ['identity', 'mode', 'ask', 'marker', 'crc'])
@@ -56,6 +56,8 @@ def test_passive_setup_requires_valid_identity_and_envelope(mutation):
     if mutation == 'crc':
         wire = wire[:-1] + bytes([wire[-1] ^ 1])
     assert not S.VF.is_link_setup(wire, passive=True)
+    if mutation != 'crc':
+        assert not S.VF.is_link_setup(wire)
 
 
 def test_setup_with_no_called_station_does_not_invent_one():

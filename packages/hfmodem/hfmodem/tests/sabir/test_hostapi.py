@@ -325,6 +325,20 @@ def _connected_modem():
     return modem, cap
 
 
+def test_partial_receipts_count_the_union_after_a_recut():
+    modem, cap = _connected_modem()
+    reports = []
+    cap.modem_told = lambda way, text: reports.append((way, text))
+    modem.transmit(b'a message worth compressing ' * 4)
+    link = modem.link
+    link.receipt('rx', 0, 8, [bytes(8)] * 3, [1], 0)
+    link.receipt('rx', 0, 6, [bytes(6)] * 4, [1, 2], 0)
+    link.receipt('rx', 0, 6, [bytes(6)] * 4, [1, 2], 0)
+    link.receipt('tx', 0, 8, [None, bytes(7)], [1], 0)
+    assert reports == [('rx', 'acknowledged ack=0/8'), ('rx', 'acknowledged ack=0/12'),
+                       ('rx', 'acknowledged ack=0/12'), ('tx', 'acknowledged ack=0/7')]
+
+
 def test_capability_image_reflects_negotiation():
     modem, cap = _connected_modem()
     assert modem.connected
@@ -413,8 +427,24 @@ def test_state_changed_carries_and_omits_reason(linked):
 
 def test_queue_bytes_is_application_payload():
     modem, cap = _connected_modem()
-    modem.transmit(b"x" * 100)                           # 104-byte record
+    modem.transmit(b"x" * 100)
     assert modem.link_snapshot()["queue_bytes"] == 100   # payload, not record
+
+
+def test_receipts_exclude_headers_and_trailers_and_wait_for_compressed_records():
+    modem, cap = _connected_modem()
+    reports = []
+    cap.modem_told = lambda way, text: reports.append(text)
+    modem.transmit(bytes(101))
+    first = modem.link_bytes_tx
+    modem.transmit(bytes(1749))
+    second = modem.link_bytes_tx
+    assert modem.transmit(bytes(500), deflate=True)
+    assert modem.acknowledged() == 0
+    for through, count in [(4, 0), (105, 101), (first + 4, 101), (first + 76, 173),
+                           (second - 1, 1850), (modem.link_bytes_tx - 1, 1850), (modem.link_bytes_tx, 2350)]:
+        modem.link.receipt('rx', 0, through, [bytes(through)], [0], through)
+        assert reports[-1] == f'acknowledged ack={count}/{through}'
 
 
 def test_after_step_emits_stats_and_id():

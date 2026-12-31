@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import time
 
+from . import signing
 from .errors import RadioPostError
 from .identity import REPLAY_S, Credential, DeviceKey, OfficeKey, PostOffices, base_call, lowercase, same_address
 from .message import open_air
@@ -24,23 +25,29 @@ PARTIAL_DAYS = 7
 #: Free space left alone when a peer offers mail.
 RESERVE = 256 << 20
 
-_SCHEMA = """
+_BASE = """
 CREATE TABLE IF NOT EXISTS account(name TEXT PRIMARY KEY, value BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS contact(address TEXT, public BLOB, added INTEGER NOT NULL,
+    PRIMARY KEY(address, public));
 CREATE TABLE IF NOT EXISTS office_key(domain TEXT, public BLOB, not_before INTEGER, not_after INTEGER,
     PRIMARY KEY(domain, public));
 CREATE TABLE IF NOT EXISTS revoked(domain TEXT, serial INTEGER, kid BLOB);
 CREATE TABLE IF NOT EXISTS session(id INTEGER PRIMARY KEY, role TEXT NOT NULL, peer TEXT NOT NULL,
     started INTEGER NOT NULL, my_credential BLOB, my_statement BLOB, my_signature BLOB,
     credential BLOB, statement BLOB, signature BLOB);
+CREATE TABLE IF NOT EXISTS deferred(id BLOB PRIMARY KEY, gateway TEXT, at INTEGER);
+CREATE TABLE IF NOT EXISTS piece(source TEXT, id BLOB, total INTEGER, start INTEGER, data BLOB,
+    at INTEGER NOT NULL, PRIMARY KEY(source, id, start));
+CREATE TABLE IF NOT EXISTS heard(address TEXT, nonce BLOB, at INTEGER NOT NULL, PRIMARY KEY(address, nonce));
+"""
+
+_SCHEMA = _BASE + """
 CREATE TABLE IF NOT EXISTS outgoing(serial INTEGER PRIMARY KEY AUTOINCREMENT, id BLOB UNIQUE NOT NULL,
     air BLOB NOT NULL, priority INTEGER NOT NULL, date INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS recipient(id BLOB NOT NULL, address TEXT NOT NULL, delivered INTEGER,
     session INTEGER, PRIMARY KEY(id, address));
 CREATE TABLE IF NOT EXISTS incoming(id BLOB PRIMARY KEY, air BLOB NOT NULL, received INTEGER NOT NULL,
     session INTEGER, read INTEGER);
-CREATE TABLE IF NOT EXISTS piece(source TEXT, id BLOB, total INTEGER, start INTEGER, data BLOB,
-    at INTEGER NOT NULL, PRIMARY KEY(source, id, start));
-CREATE TABLE IF NOT EXISTS heard(address TEXT, nonce BLOB, at INTEGER NOT NULL, PRIMARY KEY(address, nonce));
 """
 
 Queued = namedtuple('Queued', 'serial id air priority message waiting_for')
@@ -58,14 +65,21 @@ def _readable(air):
 
 
 class Store:
-    def __init__(self, path, *, clock=time.time):
+    schema = _SCHEMA
+
+    def __init__(self, path, *, clock=time.time, existing=False):
         self.path, self.clock = Path(path), clock
+        self._lock = threading.RLock()
+        if existing:
+            # Browsing must neither create a mailbox nor run transfer housekeeping.
+            self._db = sqlite3.connect(self.path.absolute().as_uri() + '?mode=rw', uri=True,
+                                       timeout=.25, check_same_thread=False)
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # The device's private key is in here.
         os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
-        self._lock = threading.RLock()
         self._db = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
-        self._db.executescript(_SCHEMA)
+        self._db.executescript(self.schema)
         with self._change() as db:
             # An upload goes whole: what is left of one with a hole in it can't be resumed.
             db.execute('DELETE FROM piece WHERE (source, id) IN (SELECT source, id FROM piece GROUP BY source, id'
@@ -101,6 +115,8 @@ class Store:
     @property
     def device(self):
         """This station's key, made the first time it is asked for."""
+        if seed := self._get('device'):
+            return DeviceKey(seed)
         with self._change() as db:
             db.execute('INSERT OR IGNORE INTO account VALUES (?, ?)', ('device', secrets.token_bytes(32)))
         return DeviceKey(self._get('device'))
@@ -141,6 +157,78 @@ class Store:
     def advance(self, serial):
         if serial > self.cursor:
             self._set('cursor', min(serial, (1 << 63) - 1))
+
+    # -- personal signatures
+
+    @property
+    def signing_path(self):
+        return self.path.with_suffix('.private') / 'signing.key'
+
+    @property
+    def signing_public(self):
+        return self._get('signing public')
+
+    def signing_key(self, *, create=False, new=False):
+        with self._change() as db:
+            # Keep the file and the saved public key in step across station processes.
+            if not db.in_transaction:
+                db.execute('BEGIN IMMEDIATE')
+            known = self.signing_public
+            key = None if new else signing.personal_key(self.signing_path)
+            if known is not None and not new:
+                recovery = f'Restore {self.signing_path} or run hfmodem rp sign --new.'
+                if key is None:
+                    raise ValueError(f'Missing signing key. {recovery}')
+                if known == key.public:
+                    return key
+                # An owner who puts a replaced key back is using it again.
+                if key.public not in self.own_keys():
+                    raise ValueError(f'The signing key has changed. {recovery}')
+            if key is None:
+                if not (create or new):
+                    return None
+                key = signing.new_key(self.signing_path)
+            db.execute('INSERT OR REPLACE INTO account VALUES (?, ?)', ('signing public', key.public))
+            db.execute('INSERT OR IGNORE INTO account VALUES (?, ?)', (f'own key {key.public.hex()}', self._now()))
+            return key
+
+    def own_keys(self):
+        """Every key this station has signed with, and when it began."""
+        return {bytes.fromhex(name.rpartition(' ')[2]): since for name, since in self._rows(
+            "SELECT name, value FROM account WHERE name LIKE 'own key %'")}
+
+    def sign(self, message):
+        key = self.signing_key()
+        if key is None:
+            return message
+        if not (owner := self.credential) or not same_address(message.sender, owner.address):
+            raise ValueError('You can sign mail only from your own address.')
+        return signing.sign(message, key)
+
+    def contacts(self):
+        return {(address, public): added for address, public, added in self._rows(
+            'SELECT address, public, added FROM contact ORDER BY address, added, public')}
+
+    def add_contact(self, address, public):
+        name, _, domain = address.partition('@')
+        if not name or not domain or '@' in domain or not address.isprintable() or ' ' in address:
+            raise ValueError('Give the address as name@domain.')
+        with self._change() as db:
+            db.execute('INSERT OR IGNORE INTO contact VALUES (?, ?, ?)', (lowercase(address), public, self._now()))
+
+    def forget_contact(self, address, public):
+        with self._change() as db:
+            db.execute('DELETE FROM contact WHERE address = ? AND public = ?', (lowercase(address), public))
+
+    def signature_status(self, message, *, outgoing=False):
+        contacts = self.contacts()
+        if outgoing:
+            if (owner := self.credential) and same_address(message.sender, owner.address):
+                contacts |= {(lowercase(message.sender), public): since for public, since in self.own_keys().items()}
+        elif signing.SIGNATURE in message.fields:
+            if not (owner := self.credential) or not message.addressed_to(owner.address):
+                return 'Warning! This message is addressed to someone else.'
+        return signing.status(message, contacts)
 
     # -- post offices
 
@@ -188,6 +276,15 @@ class Store:
             return db.execute('INSERT OR IGNORE INTO heard VALUES (?, ?, ?)',
                               (lowercase(address), nonce, now)).rowcount > 0
 
+    def met(self, call, credential):
+        return bool(self._rows('''SELECT 1 FROM session WHERE peer=? AND my_credential=?
+                                  AND credential IS NOT NULL LIMIT 1''', call, credential.raw))
+
+    def cached(self, digest):
+        for raw, in self._rows('SELECT DISTINCT credential FROM session WHERE credential IS NOT NULL'):
+            if Credential.parse(raw).hash == digest:
+                return raw
+
     def accounts(self, call):
         """The accounts that have answered at `call` or belong to its operator, whatever its SSID."""
         found = set()
@@ -197,14 +294,23 @@ class Store:
                 found.add(lowercase(credential.address))
         return found
 
+    def waiting_calls(self):
+        waiting = {lowercase(address) for item in self.queued() for address in item.waiting_for}
+        for raw, in self._rows('SELECT DISTINCT credential FROM session WHERE credential IS NOT NULL'):
+            cred = Credential.parse(raw)
+            if lowercase(cred.address) in waiting and cred.expires > self._now():
+                yield base_call(cred.operator)
+
     # -- mail to send
 
     def queue(self, message, air=None):
+        air = air or message.air()
         with self._change() as db:
             db.execute('INSERT OR IGNORE INTO outgoing(id, air, priority, date) VALUES (?, ?, ?, ?)',
-                       (message.content_id, air or message.air(), message.priority or 0, message.date))
+                       (message.content_id, air, message.priority or 0, message.date))
             db.executemany('INSERT OR IGNORE INTO recipient(id, address) VALUES (?, ?)',
                            [(message.content_id, lowercase(address)) for address in message.recipients])
+        return message, air
 
     def queued(self, address=None):
         """Messages some recipient still waits for, or `address` does: the most
@@ -228,22 +334,47 @@ class Store:
             'SELECT id, air FROM outgoing WHERE id IN (SELECT id FROM recipient WHERE delivered IS NULL)')
             if _readable(air) is None]
 
+    def deferred(self):
+        return {mid: (gateway, at) for mid, gateway, at in self._rows('select * from deferred')}
+
+    def defer(self, content_id, gateway, now):
+        with self._change() as db:
+            db.execute('insert or ignore into deferred values(?,?,?)', (content_id, gateway, now))
+
+    def outgoing(self):
+        """Each retained message and the handoff known for each recipient."""
+        receipts = {}
+        for ident, address, taken, peer in self._rows(
+                'SELECT r.id, r.address, r.delivered, s.peer FROM recipient r LEFT JOIN session s ON s.id=r.session'):
+            receipts.setdefault(ident, []).append((address, taken, peer))
+        for ident, air in self._rows('SELECT id, air FROM outgoing ORDER BY date DESC, serial DESC'):
+            if ident in receipts:
+                yield open_air(air), len(air), receipts[ident]
+
     def delivered(self, content_id, session, address=None):
         """`address` holds the message, or a gateway took it for everyone."""
         with self._change() as db:
-            return db.execute('UPDATE recipient SET delivered = ?, session = ? WHERE id = ? AND delivered IS NULL'
-                       ' AND (? IS NULL OR address = ?)',
-                       (self._now(), session, content_id, address and lowercase(address),
-                        address and lowercase(address))).rowcount
+            target = lowercase(address) if address else None
+            changed = db.execute('UPDATE recipient SET delivered = ?, session = ? WHERE id = ? AND delivered IS NULL'
+                                 ' AND (? IS NULL OR address = ?)',
+                                 (self._now(), session, content_id, target, target)).rowcount
+            db.execute('delete from deferred where id=? and not exists'
+                       ' (select 1 from recipient where id=? and delivered is null)', (content_id, content_id))
+            return changed
 
     def withdraw(self, content_id):
         with self._change() as db:
+            db.execute('delete from deferred where id=?', (content_id,))
             db.execute('DELETE FROM recipient WHERE id = ? AND delivered IS NULL', (content_id,))
 
     # -- mail received
 
     def has(self, content_id):
         return bool(self._rows('SELECT 1 FROM incoming WHERE id = ?', content_id))
+
+    def received_air(self, content_id):
+        rows = self._rows('select air from incoming where id=?', content_id)
+        return rows[0][0] if rows else None
 
     def room(self, size):
         return shutil.disk_usage(self.path.parent).free > RESERVE + size
@@ -279,16 +410,21 @@ class Store:
         return b''.join(data for data, in self._rows(
             'SELECT data FROM piece WHERE source = ? AND id = ? ORDER BY start', source, content_id))
 
-    def receive(self, content_id, air, session):
+    def receive(self, content_id, air, session, *, add_proof=False, third_party=None):
         with self._change() as db:
-            db.execute('INSERT OR IGNORE INTO incoming(id, air, received, session) VALUES (?, ?, ?, ?)',
-                       (content_id, air, self._now(), session))
+            new = db.execute('INSERT OR IGNORE INTO incoming(id, air, received, session) VALUES (?, ?, ?, ?)',
+                             (content_id, air, self._now(), session)).rowcount
+            if not new and add_proof and self.proof(session):
+                db.execute('''update incoming set session=? where id=? and not exists
+                              (select 1 from session where id=incoming.session and credential is not null)''',
+                           (session, content_id))
+            return bool(new)
 
-    def inbox(self):
+    def inbox(self, *, strict=False):
         found = []
         for content_id, air, received, read, session in self._rows(
                 'SELECT id, air, received, read, session FROM incoming ORDER BY received, rowid'):
-            if (message := _readable(air)) is not None:
+            if (message := (open_air if strict else _readable)(air)) is not None:
                 found.append(Received(content_id, message, received, read, session))
         return found
 

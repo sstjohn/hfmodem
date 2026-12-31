@@ -202,8 +202,12 @@ class BurstDamaged(BurstInvalidated):
 _HELD: dict[tuple[str, int], object] = {}
 
 
-def playback_callback(samples, *, submitted=None, complete=None, failed=None, transmit=True):
-    """Callback playback with the same submitted(offset, PCM) hook as play_drained."""
+def playback_callback(samples, *, submitted=None, complete=None, failed=None, underrun=None, tail=0, transmit=True):
+    """Callback playback with the same submitted(offset, PCM) hook as play_drained.
+
+    A late callback leaves a short gap and playback goes on. `tail` frames of
+    silence follow the samples, since stopping drops what the card still holds.
+    """
     index = 0
     lead = None
     def callback(out, frames, times, status):
@@ -214,10 +218,8 @@ def playback_callback(samples, *, submitted=None, complete=None, failed=None, tr
             if failed is not None:
                 failed('unkeyed')
             raise sd.CallbackAbort
-        if status:
-            if failed is not None:
-                failed(str(status))
-            raise sd.CallbackAbort
+        if status and underrun is not None:
+            underrun()
         if transmit and index == 0:
             if lead is None:
                 lead = vox.lead(rates.CARD_RATE_HZ)
@@ -227,13 +229,13 @@ def playback_callback(samples, *, submitted=None, complete=None, failed=None, tr
                 if n == frames:
                     return
                 out, frames = out[n:], frames - n
-        count = min(frames, len(samples) - index)
-        if count:
+        if index < len(samples):
+            count = min(frames, len(samples) - index)
             out[:count, 0] = samples[index:index + count]
-            if submitted is not None:
-                submitted(index, out[:, 0])
-            index += count
-        if index >= len(samples):
+        if submitted is not None:
+            submitted(index, out[:, 0])
+        index += frames
+        if index >= len(samples) + tail:
             if complete is not None:
                 complete()
             raise sd.CallbackStop

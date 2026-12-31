@@ -12,6 +12,15 @@ def duration(seconds):
     return f'{max(seconds, 1):.0f} s' if seconds < 90 else f'{seconds / 60:.0f} min'
 
 
+def elapsed(seconds):
+    if seconds < 60:
+        return f'{max(seconds, 0):.0f} s'
+    minutes = int(seconds // 60)
+    days, hours, minutes = minutes // 1440, minutes // 60 % 24, minutes % 60
+    parts = (days, 'day' if days == 1 else 'days'), (hours, 'h'), (minutes, 'min')
+    return ' '.join(f'{count} {unit}' for count, unit in parts if count)
+
+
 def amount(done, total, note, rate=None, *, separator=' of '):
     text = f'{done}{separator}{total} bytes {note}, {100 * done // max(total, 1)}%'
     if rate:
@@ -74,6 +83,31 @@ class Transfer:
             title, done, total = message
             return f'Receiving "{one_line(title)}": ' + amount(done, total, 'received')
         return f'{self.received} bytes received' if self.received else ''
+
+
+ACK = re.compile(r' ack=(\d+)(?:\+(\d+))?(?:/(\d+))?\b')
+
+
+class Receipts:
+    """Absolute modem positions, one per direction. Held bytes count on first receipt."""
+
+    def __init__(self):
+        self.seen = dict(rx=0, tx=0)
+
+    def read(self, way, line):
+        if match := ACK.search(line):
+            return self.note(way, int(match[1]), int(match[2] or 0), wire=int(match[3]) if match[3] else None)
+        return ''
+
+    def note(self, way, position, held=0, *, message=None, wire=None):
+        total = position + held if wire is None else wire
+        new = max(0, total - self.seen[way])
+        self.seen[way] += new
+        amount = f'{new} bytes' if not new or wire is None or wire == position else f'{new} link bytes'
+        done = f'{message[0]} of {message[1]}' if message else f'{position} so far'
+        if held:
+            done = (done if message else str(position)) + f' in order, {held} held'
+        return f', {amount}, {done}'
 
 
 class MailScreen:

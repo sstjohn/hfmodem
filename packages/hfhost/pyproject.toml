@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hfhost"
-version = "0.10.4"
+version = "0.10.5"
 description = "Host clients for HF modems, including VARA-style TCP and Sabir framed CBOR"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE", "LICENSES/*.txt"]
@@ -27,7 +27,7 @@ so it stays free of anything that would drag numerical or audio dependencies int
 a process that only needs to talk to a modem over a socket.
 
 Part of [hfmodem](https://github.com/sstjohn/hfmodem), where it is used by the
-station process and by the conformance bench. Pre-alpha.
+station process and the receive monitors. Pre-alpha.
 """ }
 
 [project.urls]

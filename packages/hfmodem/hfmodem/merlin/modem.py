@@ -11,13 +11,12 @@ from scipy.io import wavfile
 from scipy.signal import butter, sosfilt
 from hfmodem.core import cwid
 from hfmodem.core.levels import at_drive
+from hfmodem.core.morse import PROSIGNS, envelope as character_envelope
 from hfmodem.monitor.cw import CwReader
 from hfmodem.contact.audio import RATE, resample
 from hfmodem.contact.calls import CALL
 from hfmodem.contact.frame import Over
 from . import script
-
-PROSIGNS = {'<SK>': '...-.-', '<KN>': '-.--.', '<AR>': '.-.-.'}
 
 
 def render(text, wpm=20., tone=700., rate=RATE, *, max_samples=None):
@@ -41,15 +40,7 @@ def render(text, wpm=20., tone=700., rate=RATE, *, max_samples=None):
             code = PROSIGNS.get(token) or alphabet.get(token)
             if code is None:
                 raise ValueError(f'No CW code for {token!r}')
-            for element_index, element in enumerate(code):
-                if element_index:
-                    add(np.zeros(round(dit * rate)))
-                count = round((3 if element == '-' else 1) * dit * rate)
-                envelope = np.ones(count)
-                ramp = max(1, round(min(cwid.RAMP_S, dit / 4) * rate))
-                rise = .5 - .5 * np.cos(np.pi * np.arange(ramp) / ramp)
-                envelope[:ramp], envelope[-ramp:] = rise, rise[::-1]
-                add(envelope)
+            add(character_envelope(code, dit, rate))
     if not pieces:
         raise ValueError('CW script is empty')
     envelope = np.concatenate([np.zeros(round(.6 * rate)), *pieces, np.zeros(round(.4 * rate))])
@@ -121,6 +112,7 @@ class CwIO:
 
 class CwWaveform:
     name = 'cw'
+    digital = False
     designator = '150HJ2A'
     codec = script
     spoken = False

@@ -249,6 +249,12 @@ class Link:
             return (RQ,) if self.caller else QUERY
         return None if s != self.CLOSED or self._answer is None else (self._answer,)
 
+    @property
+    def outgoing_text(self) -> str:
+        if self.state != self.SENDING or self._ask:
+            return ""
+        return self._begun[:-1] if self._words else self._begun
+
     def transmit(self) -> tuple[int, ...] | None:
         """`outgoing`, which has now been sent."""
         out = self.outgoing

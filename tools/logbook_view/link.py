@@ -36,6 +36,7 @@ UNTAKEN = re.compile(r'\bmail: (?:not transmitted (\w+)\b|(?:prepared|transmitte
 # of the same event. A windowed sense line reads one window, so only a full count of them clears.
 CLEARED = re.compile(r'occupancy decision complete|channel is free(?! -- one more window)|'
                      r'channel sense: [^\n]*(?:-> clear|\(clear\)(?:$|;[^\n]*clear windows (\d+)/\1\b))', re.M)
+CALL_ANSWER = re.compile(r'^  call answered: (.+)$', re.M)
 # The line the peer's grant leaves, and the submode the link entered on it.
 PACTOR_ENTRY = {'0x59A grant -> PACTOR-3 entry packet': 'PAC3',
                 '0x6A9 experimental entry response -> PACTOR-2 SL1': 'PAC2'}
@@ -61,18 +62,27 @@ MILESTONES = {
         ('greeting', re.compile(r'\bmail: remote SID ')),
         ('mail', re.compile(r'\bmail: exchange complete')),
     ),
+    'rpr': (
+        ('cleared', CLEARED),
+        ('keyed', re.compile(r'^PTT ON', re.M)),
+        ('answer', CALL_ANSWER),
+        ('connect', re.compile(r'^  CONNECTED [A-Z0-9-]+$', re.M)),
+        ('greeting', re.compile(r'\bmail: remote SID ')),
+        ('mail', re.compile(r'^session ended: the exchange finished and the link was closed$', re.M)),
+    ),
     'ardop': (
         ('cleared', CLEARED),
         ('keyed', re.compile(r'PTT ON|INFO TX |\bTX ConReq')),
-        ('answer', re.compile(r'INFO RX Con\w+|CONNECTION REJECTED BY ')),
+        ('answer', re.compile(r'INFO RX Con\w+|CONNECTION REJECTED BY |' + CALL_ANSWER.pattern, re.M)),
         ('connect', re.compile(r'ARQ CONNECTION ESTABLISHED WITH |^\s*CONNECTED [A-Z0-9/-]+ @ \d+ Hz', re.M)),
         ('greeting', re.compile(r'\bmail: remote SID ')),
         ('mail', re.compile(r'\bmail: exchange complete')),
     ),
 }
-MILESTONES['mercury'] = MILESTONES['data2g'] = MILESTONES['aether'] = MILESTONES['ion'] = (
+MILESTONES['mercury'] = MILESTONES['data2g'] = MILESTONES['aether'] = MILESTONES['ion'] = MILESTONES['ohf2800'] = MILESTONES['modem73'] = MILESTONES['sabir'] = (
     ('cleared', CLEARED),
     ('keyed', re.compile(r'^PTT ON', re.M)),
+    ('answer', CALL_ANSWER),
     ('connect', re.compile(r'^\s*CONNECTED [A-Z0-9/-]+ @ \d+ Hz', re.M)),
     ('greeting', re.compile(r'\bmail: remote SID ')),
     ('mail', re.compile(r'\bmail: exchange complete')),

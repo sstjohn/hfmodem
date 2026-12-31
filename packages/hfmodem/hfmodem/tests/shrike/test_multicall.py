@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from hfhost.ptc import PtcClient
-from hfmodem.contact.pchat import PtcLink, PtcVaraHost
+from hfmodem.contact.pchat import PtcLink, PtcCarrier
 from hfmodem.shrike import onair, p1rx, pactor1, rxfront, station_runtime
 from hfmodem.shrike.arq import State
 from hfmodem.shrike.ptc import PtcHost, SimPeer
@@ -60,10 +60,10 @@ def test_host_answers_and_client_reports_called_call(target):
     assert not host.channel(host.ptchn).link
     host.deliver(b'1K7ABC\r')
     assert list(host.channel(host.ptchn).link) == [f'(31) CONNECTED to K7ABC via {target}']
-    adapter = PtcVaraHost(link, sleep=lambda seconds: None)
+    adapter = PtcCarrier(link, sleep=lambda seconds: None)
     adapter.pump()
     assert link.called == target and link.peer == 'K7ABC'
-    assert f'CONNECTED K7ABC {target} 500\r'.encode() in adapter.command.incoming
+    assert ('peer', ('K7ABC', target)) in adapter.events
 
 
 def test_unregistered_decoded_call_is_not_answered():

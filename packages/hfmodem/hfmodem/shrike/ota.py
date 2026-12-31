@@ -40,7 +40,7 @@ from pathlib import Path
 
 from hfhost import executables
 from . import session, spec
-from ..core import keying, posix
+from ..core import band, keying, posix
 from ..core.audio import play_drained, warm_output
 from ..core.claim import ClaimError
 from ..core.config import cat_line_argv, ptt_line
@@ -49,8 +49,8 @@ from ..core.occupied import FILTER_HZ
 from ..core.rxreadiness import RadioMode, parse_mode_readback, parse_frequency_readback, ReceiverReadbackError
 from ..core.ptt import (VOX_DEVICE, LineKeyer, PttError, derive_ptt_port,
                         require_char_device)
-from ..core.dialcheck import hold_dial
-from ..core.rig import arm_deadman
+from ..core.dialcheck import hold_dial, mode, point
+from ..core.rig import RigError, arm_deadman
 from ..core.rigs import RIGS, flight_defaults, mode_passband
 from hfhost.waits import sleep_until
 
@@ -217,6 +217,56 @@ def cat_once(argv, timeout, *, own_session=False, descriptor=None):
         raise
     return subprocess.CompletedProcess(argv, child._process.returncode,
                                        out.decode(errors="replace"), err.decode(errors="replace"))
+
+
+def tune_data(rig, dial):
+    from contextlib import closing
+    from ..core import dialcheck, ftdx10
+    from ..core.cat import YaesuCat
+    try:
+        rig._close()
+        if cat_line_argv():
+            got, state = ftdx10.data(ftdx10.native_exchange(rig._once), dial)
+        else:
+            profile = dict(RIGS['ftdx10'], baud=rig.baud, ptt_port=rig.ptt_port)
+            with closing(YaesuCat(rig.serial, profile)) as cat:
+                cat.open()
+                cat.identify()
+                got, state = ftdx10.data(dialcheck.raw_exchange(cat), dial)
+    except (RigError, OSError, subprocess.TimeoutExpired, ClaimError) as error:
+        raise SystemExit(f'NOT KEYING: {error}') from error
+    if state.get('IS0') != '0+0500' or state.get('NA0') != '0':
+        print('  !! Check the IF shift and NARROW setting on the radio', flush=True)
+    rig._line_mode_checked = state['MD0'] == 'C'
+    return got, ''.join(f'{key}{value};' for key, value in state.items() if value)
+
+
+def tune_dial(rig, dial):
+    def read():
+        value = str(rig.get_freq())
+        return int(value) if value.isdigit() else None
+
+    def write(hz):
+        if not rig.set_freq(hz):
+            raise SystemExit("NOT KEYING: the CAT channel did not take the mode/frequency commands")
+    return point(dial, read, write)
+
+
+def setup(rig, dial, profile):
+    got = tune_dial(rig, dial)
+    if not got:
+        raise SystemExit("NOT KEYING: the rig did not answer a frequency readback")
+    if abs(got - dial) > band.QSY_TOLERANCE_HZ:
+        raise SystemExit(f"NOT KEYING: asked {dial} Hz, rig reports {got} Hz")
+    name = profile["mode"]
+    try:
+        actual = mode(name, mode_passband(profile, FILTER_HZ), rig.get_mode, rig.set_mode,
+                      after=lambda: hold_ota_dial(rig, dial))
+    except (ReceiverReadbackError, RigError) as exc:
+        raise SystemExit(f"NOT KEYING: mode/frequency commands failed: {exc}") from exc
+    if actual is not None and actual.mode != name:
+        raise SystemExit(f"NOT KEYING: asked {name}, rig reports {actual.mode}")
+    return got
 
 
 def hold_ota_dial(rig, dial):
@@ -427,12 +477,9 @@ class Rig:
         return None
 
     def get_mode(self):
-        """Read mode/width after releasing our interactive CAT owner, before RF.
-
-        This getter never opens the separate PTT port. Unlike a successful
-        pipe write, its process status and actual response are required.
-        The established get_freq close/read behavior is otherwise unchanged.
-        """
+        """Check the one-shot CAT reply and process status before RF."""
+        if self.model == 1042:
+            return self.get_receiver_filters()[0]
         try:
             result = self._once("m")
         except (OSError, ClaimError, subprocess.TimeoutExpired) as exc:
@@ -453,26 +500,26 @@ class Rig:
                 return False
         elif self._keyer.transport.sense() is not False:
             return False
-        registers = list(setting.registers(profile))
-        words = [prefix + value + ';' for prefix, value, _ in registers]
-        words.extend(prefix + ';' for prefix, _, _ in registers)
+        from ..core import ftdx10, rxwidth
+        from ..core.rig import RigError
         self._close()
-        timeout = within_deadman(seconds)
-        if timeout < seconds:
+        if within_deadman(seconds) < seconds:
             return False
+        end = time.monotonic() + seconds
+
+        def run(*words):
+            timeout = within_deadman(end - time.monotonic())
+            if timeout <= 0:
+                raise RuntimeError('receiver filter deadline expired')
+            return cat_once(self._argv(*words), timeout, own_session=True, descriptor=self.descriptor)
+
         try:
-            result = cat_once(self._argv(*(arg for word in words for arg in ('w', word))),
-                              timeout, own_session=True, descriptor=self.descriptor)
-        except (ClaimError, subprocess.TimeoutExpired) as error:
-            raise RuntimeError('receiver filter command failed') from error
-        from ..core.ftdx10 import answer
-        for prefix, _, expected in registers:
-            if result.returncode or answer(r'\b' + prefix + r'([^;\s]+);', result.stdout) != expected:
-                raise RuntimeError(f'{prefix} readback failed')
+            rxwidth.apply_filter(ftdx10.native_exchange(run), profile, setting)
+        except (ClaimError, subprocess.TimeoutExpired, RigError) as error:
+            raise RuntimeError(f'receiver filter readback failed: {error}') from error
         return True
 
     def get_receiver_filters(self):
-        from ..core.ftdx10 import read_filters
         try:
             result = self._once("w", "VS;", "w", "MD0;", "w", "MD1;", "w", "SH0;", "w", "RF0;")
         except (OSError, ClaimError, subprocess.TimeoutExpired) as exc:
@@ -480,14 +527,19 @@ class Rig:
         if (result.returncode or "error =" in result.stdout or "error =" in result.stderr
                 or "RPRT -" in result.stdout or "RPRT -" in result.stderr):
             raise ReceiverReadbackError("raw receiver readback failed")
-        vfos = re.findall(r"\bVS([01]);", result.stdout)
-        modes = (re.findall(rf"\bMD{vfos[0]}([0-9A-F]);", result.stdout)
+        return self.parse_filters(result.stdout)
+
+    @staticmethod
+    def parse_filters(reply):
+        from ..core.ftdx10 import read_filters
+        vfos = re.findall(r"\bVS([01]);", reply)
+        modes = (re.findall(rf"\bMD{vfos[0]}([0-9A-F]);", reply)
                  if len(vfos) == 1 else [])
-        width, roof = read_filters(result.stdout)
+        width, roof = read_filters(reply)
         if len(modes) != 1 or width is None or roof is None:
             raise ReceiverReadbackError("missing or unknown raw receiver readback")
         return RadioMode("PKTUSB" if modes[0] == "C" else modes[0], width,
-                         result.stdout), roof
+                         reply), roof
 
     def get_frequency_readback(self):
         """Strict CAT-only getter for an already assessed non-retuning child."""
@@ -929,21 +981,7 @@ def _run(args, *, admission=None):
                   ptt_type="LINE", ptt_port=ptt_port, ptt_line=getattr(args, "_ptt_line", None) or ptt_line(),
                   descriptor=admission.claim, max_key_s=args.max_key)
     try:
-        if not (rig.set_mode(r["mode"], mode_passband(r, FILTER_HZ)) and rig.set_freq(dial)):
-            raise SystemExit(f"NOT KEYING: rigctl on {args.serial} did not take "
-                             f"the mode/frequency commands -- the CAT channel "
-                             f"is not standing")
-        # The readback is the readback, never the number we asked for: `f`
-        # answering nothing used to become `int("" or dial)`, the intended dial
-        # printed as though the rig had confirmed it -- on the same CAT channel
-        # the session was about to trust for every key-down.
-        readback = rig.get_freq()
-        if not readback.isdigit():
-            raise SystemExit(f"NOT KEYING: the rig did not answer a frequency "
-                             f"readback on {args.serial} (got {readback!r}) -- "
-                             f"a radio that cannot be read cannot be trusted "
-                             f"to key (powered off, or the port is contended)")
-        readback = int(readback)
+        readback = setup(rig, dial, r)
         print(f"rig dial {readback} Hz (signal centre ~{readback + int(spec.CENTER_FREQ_HZ)} Hz).")
         # A beat between tuning and the first key. No channel check runs here:
         # whether to transmit on a shared band is the operator's judgement.

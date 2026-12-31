@@ -98,13 +98,13 @@ def band_rig(tools, monkeypatch):
 def test_band_stack_filters_are_restored_in_order_and_atu_is_advisory(band_rig):
     launch, rig, state, requests = band_rig
     said = []
-    assert launch.change_band(rig, 14_105_000, 500, said.append, settle=0) == dict(
+    assert launch.change_band(rig, 14_105_000, 500, said.append) == dict(
         verified=True, tuner_on=True, atu_match_known=False)
     assert state['MD0;'] == 'MD0C;' and state['SH0;'] == 'SH0021;'
     assert state['RF0;'] == 'RF06;' and state['IS0;'] == 'IS00+0500;'
-    assert requests.index('+\\send_cmd FA014105000;') < requests.index('+\\send_cmd MD0C;')
-    assert requests.index('+\\send_cmd RF01;') < requests.index('+\\send_cmd SH0021;')
-    assert requests.index('+\\send_cmd SH0021;') < requests.index('+\\send_cmd SH0;')
+    assert requests.index('+\\send_raw 0 FA014105000;') < requests.index('+\\send_raw 0 MD0C;')
+    assert requests.index('+\\send_raw 0 RF01;') < requests.index('+\\send_raw 0 SH0021;')
+    assert requests.index('+\\send_raw 0 SH0021;') < requests.index('+\\send_cmd SH0;', requests.index('+\\send_raw 0 SH0021;'))
     assert 'press TUNE on the rig' in said[-1]
     assert '+\\send_cmd AC;' in requests
     assert not any('AC00' in request or 'set_ptt' in request for request in requests)
@@ -115,7 +115,7 @@ def test_failed_band_readback_is_fatal(band_rig, ignored):
     launch, rig, state, requests = band_rig
     rig.ignores = (ignored,)
     with pytest.raises(v.HostError, match='band change'):
-        launch.change_band(rig, 14_105_000, 500, lambda line: None, settle=0)
+        launch.change_band(rig, 14_105_000, 500, lambda line: None)
     assert '+\\send_cmd AC;' not in requests
 
 
@@ -133,7 +133,7 @@ def test_pending_link_received_when_disabling_listen_cancels_band_change():
 def test_atu_readback_never_claims_a_known_match(band_rig, reply, on):
     launch, rig, state, requests = band_rig
     state['AC;'] = reply
-    result = launch.change_band(rig, 14_105_000, 500, lambda line: None, settle=0)
+    result = launch.change_band(rig, 14_105_000, 500, lambda line: None)
     assert result == dict(verified=True, tuner_on=on, atu_match_known=False)
 
 
@@ -182,8 +182,9 @@ def test_wrong_session_setup_readback_cannot_pass_on_good_filter_readback(band_r
     def wrong(text):
         reply = batch(text)
         if level == 'VFO':
-            return reply.replace('VFO: VFOA', 'VFO: VFOB')
-        return reply.replace(f'get_level: {level}\n0\n', f'get_level: {level}\n6\n')
+            return reply.replace('VS0;', 'VS1;')
+        prefix = 'GT0' if level == 'AGC' else 'PA0'
+        return reply.replace(prefix + '0;', prefix + '6;')
     rig.batch = wrong
     with pytest.raises(v.HostError, match='setup unverified'):
-        launch.change_band(rig, 14_105_000, 500, lambda line: None, settle=0)
+        launch.change_band(rig, 14_105_000, 500, lambda line: None)

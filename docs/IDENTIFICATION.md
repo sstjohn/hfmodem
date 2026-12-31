@@ -3,7 +3,7 @@
 # Station identification
 
 From the first call offer through the end of the link, the station clock
-and chat client leave the channel to the contact. They never hold data,
+and CHAT leave the channel to the contact. They never hold data,
 take a turn or break in to identify. This includes BBS, mail and encrypted
 links. At the keyboard, type your call when you want to identify.
 
@@ -23,6 +23,14 @@ data too. No ID precedes an idle frame, poll or goodbye, or goes between
 Burst offers. A station that only receives identifies once after the link
 closes. Mail, an unattended BBS and a program on the ARDOP port use this
 rule. An operator at the chat keyboard disables the interval ID.
+
+Every MODEM73 AX.25 frame names its source. The station counts it for
+identification when the base call matches the station ID. A separate ID
+callsign still needs its own identification.
+
+OHF 2800 names the station in its disconnect or in the identification
+frame sent in reply. That covers the closing ID when the callsign matches
+the station's ID. A separate ID callsign still needs its own identification.
 
 Data2G sends its native callsign message at intervals and on close.
 The listener marks an attended chat for the modem and clears that mark
@@ -78,7 +86,7 @@ MYCALL=TACTIC hfmodem console ardop fly PEER --sense --dry-run --idcall N0CALL
 
 Replace the example calls and peer with your actual station and destination.
 The same `--idcall` reaches `tools/onair.sh pactor`, `pactor-answer`, `vara`,
-`vara-mail`, `ardop-mail`, `rpr-mail`, `mercury-mail`, `data2g-mail`, `aether-mail`, `ion-mail`, the chat verbs, and their calling Python
+`vara-mail`, `ardop-mail`, `rpr-mail`, `mercury-mail`, `data2g-mail`, `aether-mail`, `ion-mail`, `ohf2800-mail`, `modem73-mail`, `sabir-mail`, the chat verbs, and their calling Python
 entry points. Identity options must be spelled completely (`--mycall`,
 `--idcall`); these entry points do not abbreviate options. Final passthrough
 identity options take precedence over console-native values. Console plans
@@ -147,7 +155,7 @@ it was told. The peer wait on a closing ID is bounded at 590 seconds
 from the first unidentified transmission. A later contact's ID covers both
 contacts. Retuning drops a pending ID for the old frequency.
 
-## VARA chat identification schedule
+## CHAT over VARA identification schedule
 
 Outside a link, `[station] id_interval_s` runs from the first transmission
 since identification. The default is 540 seconds and zero disables the timer.

@@ -160,7 +160,7 @@ def run(core, peer, *, incoming=None, outgoing=None, transcript=None, ansi=False
     pending_event = None
     goodbye = None
     input_buffer = bytearray()
-    eof = False
+    eof = paused = False
     counter = 0
 
     def record(direction, value):
@@ -193,6 +193,11 @@ def run(core, peer, *, incoming=None, outgoing=None, transcript=None, ansi=False
                 if goodbye is not None and time.monotonic() >= goodbye:
                     cancelled()
                     return 0
+                if not s.paused:
+                    paused = False
+                elif not paused and not pending and s.state != 'closed':
+                    paused = True
+                    pending = b'[Enter] Continue  [R] Repeat  [Q] Stop reading\n'
                 if pending:
                     try:
                         written = streams.write(pending)
@@ -209,8 +214,6 @@ def run(core, peer, *, incoming=None, outgoing=None, transcript=None, ansi=False
                         record('delivery', {'output_id': event.output_id, 'disposition': 'complete'})
                         if event.kind in ('close', 'exit'):
                             return 0
-                        if core.session.state != 'closed' and core.session.paused:
-                            pending = b'[Enter] Continue  [R] Repeat  [Q] Stop reading\n'
                     if pending:
                         streams.wait(reading=False, writing=True)
                     continue
@@ -228,7 +231,7 @@ def run(core, peer, *, incoming=None, outgoing=None, transcript=None, ansi=False
                 s = core.session
                 if s.state == 'closed':
                     return 0
-                if s.state in ('loading', 'probing', 'starting', 'admitting', 'stopping') or core.message_ui.busy:
+                if s.state in ('loading', 'probing', 'starting', 'admitting', 'stopping') or core.message_ui.busy or core.mail.busy:
                     streams.wait(reading=False, writing=False)
                     continue
                 if b'\n' in input_buffer:
@@ -303,7 +306,7 @@ def main(argv=None):
         path = configured_path(args.config)
         if path is None:
             raise ValueError('supply --config or set [bbs] config in HFMODEM_STATION')
-        with open_service(path) as service:
+        with open_service(path, local=True) as service:
             return run(service.core, args.peer, transcript=args.transcript,
                        ansi=args.ansi16 and sys.stdout.isatty())
     except (OSError, ValueError, RuntimeError, BusyError) as error:

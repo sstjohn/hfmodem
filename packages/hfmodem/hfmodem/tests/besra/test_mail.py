@@ -206,6 +206,23 @@ def test_run_mail_carries_an_exchange_over_the_live_observer_seam(tmp_path, caps
     assert len(written) == 1 and written[0].read_bytes() == back.render()
 
 
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_mail_result_counts_the_station_outbox_without_named_files(tmp_path, capsys, monkeypatch, duplicate):
+    from hfmodem.besra.host import run_server
+    from hfmodem.winlink import receive
+
+    message, _ = _outgoing(tmp_path)
+    session = B2FSession("W9SSJ", target="K7ABC", outbox=[message])
+    monkeypatch.setattr(receive, "calling_session", lambda *args: session)
+    rms = B2FSession("K7ABC", role="answering", target="W9SSJ")
+    if duplicate:
+        rms.inbox.append(message)
+    assert run_server._run_mail(_mail_args(tmp_path), _WiredModem(rms)) == int(duplicate)
+    out = capsys.readouterr().out
+    assert ("session ended: not sent: OWN000000001 (already held)" in out) == duplicate
+    assert ("mail: exchange complete" in out) != duplicate
+
+
 class _SlowModem(_WiredModem):
     """A link that carries `chunk` bytes at a time, `wait` seconds apart, and may stop."""
 
@@ -296,6 +313,26 @@ def test_a_run_that_never_linked_still_says_how_it_ended(tmp_path, capsys, try_b
     out = capsys.readouterr().out
     assert rc == 1, out
     assert "session ended: no link — nothing answered the connect request" in out
+
+
+@pytest.mark.parametrize('busy, words', [(True, 'is in another contact'),
+                                        (False, 'does not accept the requested ARDOP bandwidth')])
+@pytest.mark.parametrize('burst_only', [False, True])
+def test_a_rejection_ends_the_call_at_once(tmp_path, capsys, monkeypatch, busy, words, burst_only):
+    from hfmodem.besra.host import run_server
+
+    class Rejected(_WiredModem):
+        def connect(self, target, **options):
+            self.obs.modem_status(f"ARQ CONNECTION REJECTED BY {target}, "
+                                  + ("REMOTE STATION BUSY" if busy else "INCOMPATIBLE BW"))
+            self.obs.modem_rejected(target, busy)
+
+    monkeypatch.setattr(run_server.time, 'sleep', lambda _: pytest.fail('still waiting for an answer'))
+    assert run_server._run_mail(_mail_args(tmp_path, burst_only=burst_only), Rejected(None)) == 1
+    out = capsys.readouterr().out
+    assert f'call answered: K7ABC {words}' in out
+    assert out.count(words) == 1 and 'CONNECTION REJECTED BY' not in out
+    assert 'session ended: no link\n' in out and 'nothing answered' not in out
 
 
 def test_a_swallowed_delivery_leaves_the_live_exchange_dead(tmp_path, capsys):
@@ -918,12 +955,12 @@ def test_burst_only_waits_for_the_modems_disconnect_and_id(monkeypatch, tmp_path
     modem = NoBurst(None)
 
     def advance(seconds):
-        modem.identification_holds_channel = modem.connected
+        modem.finishing = modem.connected
         modem.connected = False
 
     monkeypatch.setattr(run_server, 'time', SimpleNamespace(sleep=advance))
     assert run_server._run_mail(_mail_args(tmp_path, burst_only=True), modem) == 1
-    assert not modem.connected and not modem.identification_holds_channel
+    assert not modem.connected and not modem.finishing
     assert 'session ended: Burst unavailable, no mail exchanged' in capsys.readouterr().out.splitlines()
 
 

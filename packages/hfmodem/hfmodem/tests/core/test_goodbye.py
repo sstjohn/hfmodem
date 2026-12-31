@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Ctrl-G and the first Ctrl-C ask a call to close its link; the second stops it at once."""
+"""Ctrl-G and the first Ctrl-C ask a call to close its link; only Ctrl-C can cut it short."""
 import io
 import os
 import signal
@@ -75,19 +75,52 @@ def test_one_request_only_asks(ask, terminal, unkey, capsys):
         leaving.outcome = goodbye.CLOSED
     assert not unkey
     assert capsys.readouterr().out.splitlines() == [
-        goodbye.announcement(30), 'operator QRT: closing the link', 'closed cleanly']
+        goodbye.announcement(30), 'Closing the link. This can take up to 30 s. Ctrl-C stops at once.', 'closed cleanly']
 
 
 def test_the_first_line_says_what_each_key_does():
     assert goodbye.announcement(60) == (
-        'Ctrl-G or Ctrl-C: close the link cleanly (60 s max). Press again: unkey and stop now')
+        'Ctrl-G or Ctrl-C: close the link cleanly (60 s max). Ctrl-C again: unkey and stop now')
     assert goodbye.announcement(60, ctrl_g=False) == (
-        'Ctrl-C: close the link cleanly (60 s max). Press again: unkey and stop now')
+        'Ctrl-C: close the link cleanly (60 s max). Ctrl-C again: unkey and stop now')
     assert goodbye.announcement(30, interrupt_closes=False) == (
         'Ctrl-G: close the link cleanly (30 s max). Ctrl-C: unkey and stop now')
 
 
-@pytest.mark.parametrize('first,second', [('key', 'key'), (signal.SIGINT, signal.SIGINT),
+@pytest.mark.parametrize('first', ['key', signal.SIGINT])
+def test_ctrl_g_during_close_only_reports_time_left(first, terminal, unkey, capsys):
+    master, stdin, _ = terminal
+    with goodbye.flight(65, stdin=stdin) as leaving:
+        start = time.monotonic()
+        os.write(master, b'\x07') if first == 'key' else os.kill(os.getpid(), first)
+        until(lambda: leaving.requested)
+        original = leaving.at
+        os.write(master, b'\x07' * 32)
+        time.sleep(.2)
+        assert time.monotonic() - start < .5
+        assert capsys.readouterr().out.splitlines() == [
+            goodbye.announcement(65), 'Closing the link. This can take up to 65 s. Ctrl-C stops at once.',
+            'Still closing the link, up to 65 s left. Ctrl-C stops at once.']
+        assert leaving.at == original and leaving.stopped_at is None
+        leaving.outcome = goodbye.CLOSED
+    assert not unkey
+
+
+def test_replies_are_rounded_up_and_at_most_once_a_second(capsys):
+    now = 10.
+    leaving = goodbye.Goodbye(65, clock=lambda: now)
+    leaving.calling = True
+    assert leaving.press()
+    for now in (35.1, 35.5, 36., 36.2):
+        assert not leaving.press()
+    assert leaving.at == 10.
+    assert capsys.readouterr().out.splitlines() == [
+        'Stopping the call. This can take up to 65 s. Ctrl-C stops at once.',
+        'Still closing the link, up to 40 s left. Ctrl-C stops at once.',
+        'Still closing the link, up to 39 s left. Ctrl-C stops at once.']
+
+
+@pytest.mark.parametrize('first,second', [(signal.SIGINT, signal.SIGINT),
                                           ('key', signal.SIGINT), (signal.SIGUSR2, signal.SIGINT)])
 def test_the_second_request_takes_the_unkeying_handler_at_once(first, second, terminal, unkey, capsys):
     master, stdin, modes = terminal
@@ -141,9 +174,11 @@ def test_the_end_of_the_time_allowed_unkeys(unkey, capsys):
     assert capsys.readouterr().out.endswith('QRT not confirmed in 0.3 s; stopped locally\n')
 
 
-def test_a_wait_for_the_channel_stops_on_the_first_request(unkey, capsys):
-    with pytest.raises(Stopped), goodbye.flight(waiting=True, stdin=io.StringIO()):
-        os.kill(os.getpid(), signal.SIGINT)
+@pytest.mark.parametrize('key', [False, True])
+def test_a_wait_for_the_channel_stops_on_the_first_request(key, terminal, unkey, capsys):
+    master, stdin, _ = terminal
+    with pytest.raises(Stopped), goodbye.flight(waiting=True, stdin=stdin):
+        os.write(master, b'\x07') if key else os.kill(os.getpid(), signal.SIGINT)
         time.sleep(5)
     assert unkey == [signal.SIGTERM]
     assert capsys.readouterr().out == f'{goodbye.WAITING}\n{goodbye.NOT_LINKED}\n'
@@ -264,7 +299,7 @@ def unkey(*_):
     print('unkeyed', flush=True)
     raise SystemExit(1)
 signal.signal(signal.SIGTERM, unkey)
-with goodbye.flight(stdin=io.StringIO(), stuck=int(sys.argv[2])) as leaving:
+with goodbye.flight(stuck=int(sys.argv[2])) as leaving:
     print('ready', flush=True)
     # In C with the interpreter free: no signal interrupts it and no handler runs.
     rounds = 200_000
@@ -276,9 +311,9 @@ with goodbye.flight(stdin=io.StringIO(), stuck=int(sys.argv[2])) as leaving:
 """
 
 
-def busy(seconds, presses, stuck=goodbye.STUCK):
+def busy(seconds, presses, stuck=goodbye.STUCK, terminal=None):
     child = subprocess.Popen([sys.executable, '-c', BUSY, str(seconds), str(stuck)],
-                             stdout=subprocess.PIPE, text=True)
+                             stdin=terminal[1] if terminal else subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
     try:
         while child.stdout.readline() != 'ready\n':
             assert child.poll() is None
@@ -286,7 +321,9 @@ def busy(seconds, presses, stuck=goodbye.STUCK):
         began = time.monotonic()
         for _ in range(presses):
             child.send_signal(signal.SIGINT)
-            time.sleep(.4)
+            time.sleep(.01 if terminal else .4)
+        if terminal:
+            os.write(terminal[0], b'\x07' * 20)
         said, _ = child.communicate(timeout=60)
         return child.returncode, said, time.monotonic() - began
     finally:
@@ -302,8 +339,14 @@ def test_a_second_ctrl_c_ends_a_modem_whose_main_thread_is_in_c(stuck):
     assert 'back' not in said and 'unkeyed' not in said
 
 
+def test_ctrl_g_cannot_turn_a_pending_ctrl_c_into_a_stop(terminal):
+    status, said, _ = busy(6, 1, terminal=terminal)
+    assert status == 0 and said.endswith('closed cleanly\n')
+    assert said.count('Still closing the link') == 1
+
+
 def test_one_ctrl_c_during_long_work_in_c_still_closes_the_link():
     status, said, _ = busy(6, 1)
     assert status == 0
-    assert 'operator QRT: closing the link\nback True\n' in said and said.endswith('closed cleanly\n')
+    assert 'Closing the link. This can take up to 30 s. Ctrl-C stops at once.\nback True\n' in said and said.endswith('closed cleanly\n')
 

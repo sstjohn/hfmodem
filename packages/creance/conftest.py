@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""What the repo-root conftest does, for a run that never reaches it.
-
-This package declares its own `[tool.pytest.ini_options]` so its suite works from
-a checkout of the package alone, and that makes `packages/creance` the rootdir --
-which is also where pytest stops collecting conftests. So the root one is invisible
-to every invocation that names a path in here, however it was launched.
-
-That costs the `realtime` contention note, and it costs it on the suite the note
-was written for: `tests/test_conformance_live.py`'s pair gate is the failure the
-root conftest quotes. The hooks are taken from there rather than copied, so there
-is still one implementation of what a contended machine looks like.
-"""
+"""Load the repository test hooks when pytest stops at this package root."""
 import importlib.util
 import sys
 from pathlib import Path

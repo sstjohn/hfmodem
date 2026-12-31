@@ -25,8 +25,9 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from consolelib import directory, modes, outcomes, planner, roster, sounding
+from consolelib import directory, modes, operator, outcomes, planner, roster, sounding
 from hfmodem.ax25 import aprs_log
+from hfmodem.caracara import weights
 from hfmodem.core import claim, config
 from hfmodem.station import ending
 
@@ -81,9 +82,11 @@ def number(body, name, low, high, default=None):
     return value
 
 
-def names(body, name, known):
+def names(body, name, known, *, convert=None):
     """A list of `known` things, each once."""
     listed = body.get(name, [])
+    if convert and isinstance(listed, list):
+        listed = [convert(one) if isinstance(one, str) else one for one in listed]
     if not isinstance(listed, list) or any(type(one) not in (int, str) or one not in known for one in listed):
         raise ValueError(f'{name}: not one of those offered')
     return list(dict.fromkeys(listed))
@@ -116,11 +119,16 @@ class Plans:
     def setup(self):
         cfg = self.config()
         station, home = cfg.station, self.home(cfg)
+        ready = set(sounding.SOUNDERS)
+        try:
+            weights.pace_path()
+        except FileNotFoundError:
+            ready.difference_update(('pacev1', 'hear-pacev1'))
         return dict(
             station=dict(call=station.mycall.upper(), grid=station.grid, **place(station.grid, None)),
             transmit=station.transmit, power_w=cfg.declared_power_w, clamp_w=cfg.rig.power_clamp_w,
             bands=BANDS, signals=[dict(name=name, what=what, sends=not name.startswith('hear-'),
-                                       ready=name in sounding.SOUNDERS) for name, what in sounding.SIGNALS.items()],
+                                       ready=name in ready) for name, what in sounding.SIGNALS.items()],
             modes=[dict(name=name, bands=list(modes.resolve(name).bands)) for name in modes.KNOWN],
             goals={name: what for name, what in planner.GOALS.items() if name not in ('sound', 'chat')},
             report=dict(on=sounding.reporting(cfg) and home is not None, can=bool(station.mycall and home)))
@@ -176,7 +184,7 @@ class Plans:
         if goal not in planner.GOALS or goal == 'chat':
             raise ValueError('goal: not one of those offered')
         bands = names(body, 'bands', BANDS)
-        signals = names(body, 'signals', sounding.SOUNDERS)
+        signals = names(body, 'signals', sounding.SOUNDERS, convert=operator.waveform_name)
         if not bands:
             raise ValueError('Choose at least one band.')
         if goal == 'sound' and not signals:
@@ -204,6 +212,7 @@ class Plans:
                 reports=planner.recent_reports(now))
         except SystemExit:
             raise ValueError('a mode did not take these choices') from None
+        planner.voice_dials(plan, cfg)
         with self._lock:
             ident = f'{now:%Y%m%dT%H%M%SZ}-{goal}'
             stem, n = ident, 1

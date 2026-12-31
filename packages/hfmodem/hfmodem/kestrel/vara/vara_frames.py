@@ -211,22 +211,21 @@ def is_link_setup(frame_bytes: bytes, *, passive: bool = False) -> bool:
     over of eight payload bytes carries the rest of the layout in its own
     trailer, so only the identity separates it.
 
-    ``passive`` validates the CRC and canonical identity and accepts all four
-    compact setup grades without changing connected-link admission.
+    ``passive`` checks the CRC here as well, for a reader that has not.
     """
     b = frame_bytes
     if len(b) < 12 or b[7] & 0xcf not in (0x80, 0x81, 0x83, 0x85):
         return False
-    if passive:
-        caller = caller_from_link_setup(b)
-        if (crc16_genibus(b[:-2]) != int.from_bytes(b[-2:], 'big')
-                or not caller[:1].isalnum() or b[:7] != _identity(caller)):
-            return False
-    if len(b) == 12:
-        return (b[-3] & 0x3f == 0x0b and 1 <= b[-4] <= 13) if passive else b[-3] == 0x8b
     caller = caller_from_link_setup(b)
+    if not caller[:1].isalnum() or b[:7] != _identity(caller):
+        return False
+    if passive and crc16_genibus(b[:-2]) != int.from_bytes(b[-2:], 'big'):
+        return False
+    if len(b) == 12:
+        # A caller grades the close by how it heard our answer, at this level
+        # as at the others: KQ4RGB's of 2026-12-08 closed 04 4b.
+        return b[-3] & 0x3f == 0x0b and 1 <= b[-4] <= 13
     return (len(b) >= 25 and b[8] == 0x14 and not any(b[10:-4])
-            and caller[:1].isalnum() and b[:7] == _identity(caller)
             and any(b[9] in trailer_markers(spelling) for spelling in _dialled(caller)))
 
 
@@ -1064,6 +1063,12 @@ SESSION_OVER_NAK_SHORT = BurstKind(
 # over that noise had taken.
 SESSION_DATA_NAK_CALLER_SHORT = BurstKind(
     "session-data-nak-caller-short", (62,), 15, 61, 31)
+# Its 32-symbol form, 60/63 as 288/63 is to 289/31: what a caller answers our
+# query of an over it could not decode with. NC3Z keyed it four times behind
+# seven queries on 2026-12-17 21:25Z at BW500, 30 and 31 of 31 payload tones,
+# 10 to 13 dB, having keyed the 16-symbol form straight behind the over.
+SESSION_DATA_NAK_CALLER_QUERY = BurstKind(
+    "session-data-nak-caller-query", (74,), 31, 60, 63, 1)
 # The responder's over-idle in its 16-symbol form: 289/361 is position 13 on
 # the short lattice, where 288/745 (SESSION_RESPONDER_OVER_IDLE) sits on the
 # long one — the same pairing as 289/391 with 288/807 and 289/541 with 288/1117.
@@ -1421,7 +1426,9 @@ SESSION_TURN_IDLE_SHORT = BurstKind(
 # with this frame, not the 11-symbol control burst: the frame behind its short
 # turn-request on its 1079 stream, keyed to the caller. 2026-10-23, asks at
 # 3 and 2 under noise: 15 of 15 summed over six repeats each,
-# keyed every 3.25 s while the caller's confirm did not come.
+# keyed every 3.25 s while the caller's confirm did not come. A level-1
+# link-setup asking 4 draws it as well (KQ4QWH, 2026-12-30, every 3.3 s
+# for 50 s).
 SESSION_CONNECTED_ACK_SHORT = BurstKind(
     "session-connected-ack-short", (62, 67), 15, 1079, 31, keyed_by="caller")
 SESSION_TURN_IDLE_RESPONDER_SHORT = BurstKind(

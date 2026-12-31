@@ -15,9 +15,11 @@ own in `tools/consolelib/view.py`, which takes its words from here.
 """
 import json
 import re
+import textwrap
 import time
 
 from ..core.identification import parse_id_label
+from ..core.progress import ACK, Receipts
 from ..core.spelling import count
 from . import air
 
@@ -54,8 +56,9 @@ VARA_ANSWERS = (
 VARA_OURS = re.compile(r'^\s*rx (?:wideband over: .*|[\d.]+ s burst at BW500 carries) a body we keyed')
 VARA_RX = re.compile(r'^\s*rx (.+)$')
 RPR = re.compile(r'^\s*rpr (tx|rx) (\S+)(?: (.*))?$')
-STATION = re.compile(r'^\s*(?:mercury|data2g|aether|ion) (tx|rx|link|warn) (.+)$')
+STATION = re.compile(r'^\s*(?:mercury|data2g|aether|ion|ohf2800|modem73|sabir) (tx|rx|link|warn) (.+)$')
 STREAM = re.compile(r'^\s*mail stream: (in|out) (\d+)\+(\d+) (hex|message)=(.*)$')
+ARRIVING = re.compile(r'^\s*mail received: (\d+) (\d+) of (\d+)(?: bytes)?$')
 PROGRESS = re.compile(r'^\s*progress: (.*)$')
 RECEIVING = re.compile(r'mail: receiving \[(.*)\]$')
 TITLE = re.compile(rb'\x01(?:\x1c.|[^\x1c])([ -~]{1,80})\x00\d+\x00', re.S)
@@ -130,10 +133,23 @@ def word(last, name):
     return air.P4_WORDS[sender_reaction(last, name)]
 
 
+def wrapped(line):
+    lines = []
+    while len(line) > 80:
+        at = line.rfind(', ', 11, 81)
+        if at < 0:
+            break
+        lines.append(line[:at+1] + '\n')
+        line = ' ' * 11 + line[at+2:]
+    return lines + [part + '\n' for part in textwrap.wrap(line, width=80, subsequent_indent=' ' * 11)]
+
+
 class Mail:
     """Which part of the mail a stretch of the link's bytes is."""
 
     def __init__(self):
+        self.receipts = Receipts()
+        self.incoming = None
         self.out = []           # (first, last, text or None, title)
         self.titles = {'in': '', 'out': '', 'out_first': ''}
         self.tail = {'in': b'', 'out': b''}
@@ -158,6 +174,24 @@ class Mail:
             return f'"{readable(data)}"' if way == 'in' else quoted(data)
         title = self.titles[way] or (self.titles['out_first'] if way == 'out' else '')
         return f'part of "{title}"' if title else 'part of a message'
+
+    def receipt(self, way, line):
+        if match := ACK.search(line):
+            return self.count(way, int(match[1]), int(match[2] or 0), int(match[3]) if match[3] else None)
+        return ''
+
+    def count(self, way, position, held=0, wire=None):
+        message = None
+        if way == 'rx':
+            for first, last, data, title in self.out:
+                if data is None and (first < position <= last or held and first == position):
+                    message = position - first, last - first
+                    break
+        elif self.incoming:
+            at, done, size = self.incoming
+            if at == position:
+                message = done, size
+        return self.receipts.note(way, position, held, message=message, wire=wire)
 
     def acknowledged(self):
         self.settled = True
@@ -198,9 +232,10 @@ class Overs:
         """Drop what waits for the rest of its facts, and keep the link and its mail."""
         self.frame_at = None
         self.tx = self.rx = None            # a line that waits for the rest of its facts
-        self.level = self.bytes = None
+        self.level = self.bytes = self.recut = None
         self.got = None                     # data heard, until its text is delivered
         self.heading = None                 # a Burst answer, until the data joined to it is read
+        self.pending_word = None
         self.takes = None                   # a changeover heard as a word, until its packet is read
         self.early = b''                    # text delivered before its data was named
         self.behind = []
@@ -220,7 +255,10 @@ class Overs:
                 text += f' ×{n}' if n > 1 else ''
         stamp = (at if isinstance(at, str) else f'{at:8.2f}' if at is not None else
                  ' ' * 8 if arrow in '=!' or self.pactor else self._now())
-        return [f'{stamp} {arrow * 2 if arrow in "=!" else arrow} {text}\n']
+        line = f'{stamp} {arrow * 2 if arrow in "=!" else arrow} {text}'
+        if len(line) > 80 and re.search(r'\d+ (?:link )?bytes, \d+ (?:so far|of |in order)', text):
+            return wrapped(line)
+        return [line + '\n']
 
     pactor = False
 
@@ -257,11 +295,15 @@ class Overs:
             out += self._got(b'')
         return out
 
+    def _wrapped(self, arrow, text, at=None):
+        return [part for line in self._line(arrow, text, at) for part in wrapped(line.rstrip())]
+
     def _got(self, data):
         (at, text, grade, separator), behind, self.got, self.behind = self.got, self.behind, None, []
         text += (f'{separator}{len(data)} bytes' if data and separator is not None else '') + (f', {grade}' if grade else '')
         held, lines = self.mail.carried(data, 'in') if data else '', whole(data, split=separator is None)
-        return self._line('←', text if lines else f'{text} {held}'.rstrip(), at) + lines + behind
+        return self._line('←', text if lines else f'{text} {held}'.rstrip(), at) + lines + [
+            line for reply in behind for line in reply()]
 
     def _heard_data(self, text, grade='', *, separator=' '):
         """Data that was read; its line waits for the bytes the modem delivers."""
@@ -276,6 +318,9 @@ class Overs:
 
     def feed(self, line):
         line = line.rstrip('\r\n')
+        if m := ARRIVING.match(line):
+            self.mail.incoming = tuple(map(int, m.groups()))
+            return []
         if m := STREAM.match(line):
             data = self.mail.stream(m[1], int(m[2]), int(m[3]), m[4], m[5])
             if data and not self.pactor:
@@ -298,9 +343,15 @@ class Overs:
                 return self.flush() + said if said else []
         if m := STATION.match(line):
             shown = self.flush()
-            if m[1] == 'rx' and re.search(r'\b\d+ bytes?(?: delivered)?(?=[,:]|$)', m[2]):
-                return shown + self._heard_data(m[2], separator=None)
-            return shown + self._line(dict(tx='→', rx='←', link='=', warn='!')[m[1]], m[2])
+            note = self.mail.receipt(m[1], m[2])
+            body = words = ACK.sub('', m[2])
+            if note:
+                head, _, rest = words.partition(', ')
+                words = head + note + (', ' + rest if rest else '')
+            if m[1] == 'rx' and re.search(r'\b\d+ bytes?(?: delivered)?(?=[,:]|$)', body):
+                return shown + self._heard_data(words, separator=None)
+            arrow = dict(tx='→', rx='←', link='=', warn='!')[m[1]]
+            return shown + (self._wrapped(arrow, words) if note else self._line(arrow, words))
         for read in (self._pactor, self._ardop, self._vara, self._rpr):
             if (shown := read(line)) is not None:
                 return shown
@@ -313,6 +364,9 @@ class Overs:
             self.pactor = True
             shown = self.flush()
             self.tx = self._pactor_sent(m[1])
+            if ACK.search(line) and self.last.get('data_in') and 'CS' in m[1]:
+                self.tx['text'] += self.mail.receipt('tx', line)
+                self.tx['routine'] = False
             if self.quiet and not re.search('acknowledged|faster|cycle length', self.tx['text']):
                 shown += self._line('←', 'nothing heard', routine=True)
             self.quiet = False
@@ -330,7 +384,14 @@ class Overs:
         if m := re.search(r'\[p3\] frame @ (\d+)', line):
             self.frame_at = int(m[1]) / 48000
             return []
+        if '[ack] peer ack=' in line and self.pending_word:
+            text, at = self.pending_word
+            self.pending_word = None
+            return self._line('←', text + self.mail.receipt('rx', line), at)
         if m := PACTOR_CS.search(line):
+            if self.pending_word:
+                self.pending_word = f'{m[1]} {self._word(m[2])}', self.pending_word[1]
+                return []
             if self.rx is None:
                 return []
             text = f'{m[1]} {self._word(m[2])}'
@@ -410,12 +471,19 @@ class Overs:
         said, at = m['said'], float(m['at']) if m['at'] else None
         if m['kind'] == 'cs':
             name = re.match(r'(CS\d)/(\S+)|(\S+)', said)
+            counting = said.endswith(' counting')
             if name[1]:
                 same = self.last.get('heard') == name[1]
                 self.last['heard'] = name[1]
                 number = int(name[1][2]) - 1
                 what = (air.PACTOR_WORDS[int(same)] if number < 2 else air.PACTOR_WORDS[number])
+                if counting:
+                    self.pending_word = f'{name[1]} {what}', at
+                    return []
                 return self._control(f'{name[1]} {what}', at)
+            if counting:
+                self.pending_word = self._word(name[3]), at
+                return []
             self.rx = dict(text=self._word(name[3]), at=at)
             return []
         if m['kind'] == 'unassigned':
@@ -445,6 +513,7 @@ class Overs:
         if not again:
             self.last.pop('cs', None)
         self.last['packet'] = form, status & 3, data
+        self.last['data_in'] = bool(data)
         takes = 'CHANGEOVER ' in head.split('status')[0] or 'BREAK-IN' in head
         gives = re.search(r'(CHANGEOVER| BK)\)', head)
         what = [w for w in (air.PACTOR_WORDS[2] if takes else '', 'disconnect' if status & 0x80 else '',
@@ -459,6 +528,7 @@ class Overs:
 
     def _ardop(self, line):
         if m := ARDOP_BYTES.search(line):
+            self.recut = re.search(r' recut=(smaller|larger) missed=(\d+)', line)
             self.bytes = tuple(map(int, (*m.groups("0")[:6], m[7] or m[3] or 0)))
             return []
         m = ARDOP.search(line)
@@ -476,11 +546,16 @@ class Overs:
             what = 'station ID'
         else:
             what = air.name(air.ARDOP, code) or 'control'
+        if way == 'TX' and self.got is not None and code.startswith('DATAACK') and ACK.search(rest):
+            at = self._now()
+            self.behind.append(lambda: self._line('→', what + self.mail.receipt('tx', rest), at))
+            return []
+        note = self.mail.receipt(way.lower(), rest) if not BURST_HEADING.search(line) else ''
         if way == 'TX':
             size, self.bytes = self.bytes, None
             answer = ''
             if code.startswith('Burst.') and ' answer' in code:
-                answer, self.burst_read = self.burst_read or 'acknowledged', None
+                answer, self.burst_read = (self.burst_read or 'acknowledged') + note, None
             if parts:
                 self.burst_parts, self.burst_unanswered = int(parts[2]), True
                 if answer:
@@ -501,10 +576,13 @@ class Overs:
                 form = burst_form(control[1], self.burst_width)
             elif call := ARDOP_CALL.match(code):
                 form = f'{"up to " if call[2] == "M" else ""}{call[1]} Hz'
-            if self.got is not None and (answer or what == 'acknowledged'):
-                self.behind += self._line('→', what, routine=True, form=form)
+            if note and not answer:
+                what += note
+            if self.got is not None and (answer or what.startswith('acknowledged')):
+                at = self._now()
+                self.behind.append(lambda: self._line('→', what, at, routine=not note, form=form))
                 return []
-            return self.flush() + self._line('→', what, routine=what not in ('disconnect', 'station ID'), form=form)
+            return self.flush() + self._line('→', what, routine=not note and what not in ('disconnect', 'station ID'), form=form)
         ok = re.search(r'ok=(\w+)', rest)
         good = ok is None or ok[1] not in ('False', '0')
         if good and (heading := BURST_HEADING.search(line)):
@@ -531,12 +609,23 @@ class Overs:
             return shown + self._heard_data(what, grade, separator=', ')
         if what == 'call' and (who := re.search(r'(\S+)>(\S+)$', rest)):
             what = f'{who[1]} calls {who[2]}'
-        return shown + self._line('←', what, routine=what != 'disconnect')
+        return shown + self._line('←', what + note, routine=not note and what != 'disconnect')
 
     def _ardop_sent(self, what, size):
         carried, position, repeated, first, end, attempt, again = size or (0, None, 0, 0, 0, 0, 0)
         copy = attempt or (self.last.get('copy', 1) + 1 if size and self.last.get('ardop') == position else 1)
         self.last.update(ardop=position, copy=copy)
+        if self.recut and repeated:
+            change, missed = self.recut.groups()
+            fresh = end - first
+            parts = count(repeated, f'{change} part')
+            if fresh:
+                parts += f', {self.burst_parts - repeated} new'
+            what = what.replace(count(self.burst_parts, 'part'), parts, 1)
+            what += f', {carried - fresh} of the {missed} bytes missed'
+            if fresh:
+                what += f', {fresh} new bytes ' + self.mail.sending(fresh, first)
+            return self.flush() + self._wrapped('→', what.rstrip())
         if carried:
             what += f', {carried} bytes'
         if copy > 1 and end == first:
@@ -564,12 +653,18 @@ class Overs:
                 said = 'asks for a repeat'
             elif int(m[1]) < self.burst_parts:
                 said = f'{m[1]} of {self.burst_parts} received'
-        self.heading = said, self._now()
+        self.heading = said + self.mail.receipt('rx', rest), self._now()
         return shown
 
     # -- VARA ----------------------------------------------------------------------------
 
     def _vara(self, line):
+        if m := re.match(r'^\s*delivered (\d+) payload bytes to the host', line):
+            self.last['delivered'] = self.last.get('delivered', 0) + int(m[1])
+            self.last['response'] = ' over=' in line
+            return []
+        if re.match(r'^\s*answering again for over #\d+: (?:continue|final|frame10) over=', line):
+            return self.flush() + self._line('→', 'acknowledged' + self.mail.count('tx', self.last.get('delivered', 0)))
         if m := VARA_GRADE.match(line):
             self.level = (f'level {m["level"]}' if m['level'] else m['narrow'] or f'columns {m["columns"]}'
                           + (f' at record {m["record"]}' if m['record'] else ''))
@@ -582,8 +677,12 @@ class Overs:
         if m := re.match(r'^\s*(tx|retry) DATA over #(\d+)(?: at (record \d+))?(?:.*?\b(\d+) (?:payload|pending) bytes)?', line):
             retry, count = m[1] == 'retry', int(m[4] or 0)
             self.last['copy'] = self.last.get('copy', 1) + 1 if retry else 1
+            if ' confirmed=' in line:
+                self.last['ledger'] = True
             self.mail.settled = not retry
-            what = f'over #{m[2]}' + (f' {m[3]}' if m[3] else '') + ' data'
+            keyed = re.search(r' level=(\d+) (.+)$', line)
+            at = f' level {keyed[1]} {keyed[2]}' if keyed else f' {m[3]}' if m[3] else ''
+            what = f'over #{m[2]}{at} data'
             if count:
                 held = self.mail.sending(count)
                 what += f' {count} bytes' + (f' {held}' if held and not retry else '')
@@ -593,9 +692,15 @@ class Overs:
             what = air.name(air.VARA, said) or 'control'
             if what == 'call' and (peer := re.search(r'keyed-by=(\S+)', said)):
                 what = f'call {peer[1]}'
-            shown = self._line('→', what, routine=not what.startswith('disconnect'))
+            note = ''
+            if what == 'acknowledged' and self.last.get('response') and ' over=' not in said:
+                return []
+            if what == 'acknowledged' and ' over=' in said:
+                self.last['response'] = False
+                note = self.mail.count('tx', self.last.get('delivered', 0))
+            shown = self._line('→', what + note, routine=not note and not what.startswith('disconnect'))
             if self.got is not None and what in ('acknowledged', 'asks for a repeat'):
-                self.behind += shown
+                self.behind.append(lambda: shown)
                 return []
             return self.flush() + shown
         m = VARA_RX.match(line)
@@ -610,12 +715,15 @@ class Overs:
         if air.UNREAD.search(said):
             return shown + self._line('←', 'heard something, not read', routine=True)
         what = air.vara_says(said)
+        note = self.mail.receipt('rx', said)
         if what == 'acknowledged':
-            if self.last.get('answered') == self.mail.at and self.mail.settled:
+            if not note and self.last.get('ledger'):
+                return shown
+            if not note and self.last.get('answered') == self.mail.at and self.mail.settled:
                 return shown            # a second line about the same answer
             self.mail.acknowledged()
             self.last['answered'] = self.mail.at
-        shown += self._line('←', what, routine=what != 'disconnect')
+        shown += self._line('←', what + note, routine=not note and what != 'disconnect')
         return shown + (self.link('connected') if said.endswith(('CONNECTED', '— the link is up')) else [])
 
     # -- robust packet ----------------------------------------------------------------------
@@ -628,12 +736,16 @@ class Overs:
         shown = self.flush()
         if who == 'damaged':
             return shown + self._line('←', 'heard something, not read', routine=True)
+        note = self.mail.receipt(way, what)
+        what = ACK.sub('', what)
         data = re.match(r'data #(\d), (\d+) bytes', what)
         if not data:
             if what == 'acknowledged' and way == 'rx':
                 self.mail.acknowledged()
-            return shown + self._line('→' if way == 'tx' else '←', what, routine=what != 'disconnect')
+            return shown + self._line('→' if way == 'tx' else '←', what + note, routine=not note and what != 'disconnect')
         text = f'packet #{data[1]} data'
+        if note:
+            text = 'acknowledged' + note + ', with ' + text
         if way == 'rx':
             return shown + self._heard_data(text)
         number, size, end = int(data[1]), int(data[2]), self.last.get('end', 0)

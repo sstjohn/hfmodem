@@ -3,11 +3,12 @@
 
 """Leaving a call from the keyboard: Ctrl-G, or the first Ctrl-C, closes the link.
 
-The request only sets a mark, which the call reads where it can stop. A second
-request, or the end of the time allowed, takes the handler SIGTERM has, which
+The request only sets a mark, which the call reads where it can stop. Ctrl-C during
+the close, or the end of the time allowed, takes the handler SIGTERM has, which
 unkeys and leaves.
 """
 import contextlib
+import math
 import os
 import select
 import signal
@@ -39,6 +40,9 @@ NOT_LINKED = 'stopped calling; no link was up'
 AT_ONCE = 'stopped at once; the link was not closed'
 #: For a call that waits for its channel to clear.
 WAITING = 'Ctrl-C: stop at once; nothing is keyed until the call begins'
+CLOSING = 'Closing the link.'
+STOPPING = 'Stopping the call.'
+STILL = 'Still closing the link,'
 INTERRUPT_STOPS = 'Ctrl-C: unkey and stop now'
 
 
@@ -47,7 +51,7 @@ def announcement(seconds, *, interrupt_closes=True, ctrl_g=True):
     close = f'close the link cleanly ({seconds:g} s max)'
     ctrl_g = ctrl_g and os.name != 'nt'
     if interrupt_closes:
-        return f'{"Ctrl-G or " if ctrl_g else ""}Ctrl-C: {close}. Press again: unkey and stop now'
+        return f'{"Ctrl-G or " if ctrl_g else ""}Ctrl-C: {close}. Ctrl-C again: unkey and stop now'
     return f'Ctrl-G: {close}. {INTERRUPT_STOPS}' if ctrl_g else INTERRUPT_STOPS
 
 
@@ -65,7 +69,11 @@ class Goodbye:
     def __init__(self, seconds=SECONDS, reserve=CLEANUP_S, *, waiting=False, clock=time.monotonic):
         self.seconds, self.reserve, self.waiting, self.clock = seconds, reserve, waiting, clock
         self.at = self.stopped_at = self.answered_at = None
-        self.outcome = None
+        self.outcome = self.copied_at = None
+        self.calling = False
+        self._said = False
+        self._remind_at = 0.
+        self._output = threading.Lock()
 
     @property
     def requested(self):
@@ -78,6 +86,43 @@ class Goodbye:
     def request(self):
         if self.at is None:
             self.at = self.clock()
+
+    def copy(self):
+        if not self.requested:
+            self.request()
+            self.copied_at = self.at
+
+    def is_copy(self, at=None):
+        if self.copied_at is not None and (self.clock() if at is None else at) < self.copied_at + COPY_S:
+            self.copied_at = None
+            return True
+        return False
+
+    def press(self, on_first=None):
+        """Only the first Ctrl-G can request a close. Called on the input thread."""
+        first = not self.requested
+        self.request()
+        if first and self.waiting:
+            self.stopped_at = self.at
+            os.kill(os.getpid(), signal.SIGINT)
+        elif first and on_first:
+            on_first()
+        self.notice(repeat=not first)
+        return first
+
+    def notice(self, *, repeat=False):
+        """Acknowledge outside signal handlers, on a line above the live status."""
+        if self.waiting or not self.requested or (self._said and not repeat):
+            return
+        with self._output:
+            if not self._said:
+                self._said = True
+                action = STOPPING if self.calling else CLOSING
+                print(f'{action} This can take up to {self.seconds:g} s. Ctrl-C stops at once.\n', end='', flush=True)
+            if repeat and (now := self.clock()) >= self._remind_at:
+                self._remind_at = now + 1
+                left = max(0, math.ceil(self.at + self.seconds - now))
+                print(f'{STILL} up to {left} s left. Ctrl-C stops at once.\n', end='', flush=True)
 
     def begin(self):
         """The wait for the channel is over: from here a request closes the call."""
@@ -206,7 +251,8 @@ def flight(seconds=SECONDS, reserve=CLEANUP_S, *, waiting=False, stdin=None, stu
         return
     over = threading.Event()
     restore = lambda: None
-    waiting, taken, copied_at = [], False, None
+    waiting, taken = [], False
+    checking = threading.Lock()
     polled = answered = leaving.clock()
 
     def stop(frame):
@@ -219,12 +265,12 @@ def flight(seconds=SECONDS, reserve=CLEANUP_S, *, waiting=False, stdin=None, stu
             raise KeyboardInterrupt
 
     def interrupt(_signum, frame):
-        nonlocal answered, taken, copied_at
+        nonlocal answered, taken
         answered = leaving.clock()
         if taken:
             taken = False               # the watcher has asked for this one already
-        elif copied_at is not None and not leaving.waiting and answered < copied_at + COPY_S:
-            copied_at = None
+        elif not leaving.waiting and leaving.is_copy():
+            return
         elif leaving.waiting:
             leaving.request()
             leaving.outcome = NOT_LINKED
@@ -235,50 +281,53 @@ def flight(seconds=SECONDS, reserve=CLEANUP_S, *, waiting=False, stdin=None, stu
             leaving.request()
 
     def ask(_signum, _frame):
-        nonlocal answered, copied_at
+        nonlocal answered
         answered = leaving.clock()
-        if not leaving.requested:
-            copied_at = answered
-        leaving.request()
+        leaving.copy()
 
     def press():
-        nonlocal copied_at
-        # Marked here and not in the handler, which a stuck main thread never runs.
-        if leaving.requested or leaving.waiting:
-            leaving.stopped_at = leaving.stopped_at or leaving.clock()
-            leaving.request()
-        elif not over.is_set():
-            leaving.request()
-            return
-        copied_at = None
-        os.kill(os.getpid(), signal.SIGINT)
+        if not leaving.requested:
+            # A Ctrl-C can be pending between watchdog polls.
+            with checking:
+                unanswered()
+        if not over.is_set():
+            leaving.press()
 
     def unanswered():
-        """Take up a signal the main thread has left alone for ANSWER_S."""
+        """Acknowledge a first signal promptly. Allow ANSWER_S to answer a stop."""
         nonlocal polled, taken
         since, polled = polled, leaving.clock()
         with contextlib.suppress(BlockingIOError):
-            waiting.extend((since, number) for number in sorted(os.read(arrived, 64)) if number in handlers)
-        while waiting and polled >= waiting[0][0] + ANSWER_S:
-            at, number = waiting.pop(0)
-            if answered >= at:
-                continue
-            if number == signal.SIGINT and (leaving.requested or leaving.waiting):
+            for number in sorted(os.read(arrived, 64)):
+                if number not in handlers:
+                    continue
+                # Count the first request as soon as it arrives. Otherwise a Ctrl-G
+                # during a blocked Ctrl-C could make that Ctrl-C look like a second.
+                if not leaving.requested and not leaving.waiting:
+                    if number == signal.SIGINT:
+                        taken = True
+                        leaving.request()
+                    else:
+                        leaving.copy()
+                elif number == signal.SIGINT and since > answered:
+                    if not leaving.waiting and leaving.is_copy(polled):
+                        taken = True
+                    else:
+                        waiting.append(since)
+        while waiting and polled >= waiting[0] + ANSWER_S:
+            at = waiting.pop(0)
+            if answered < at:
                 leaving.stopped_at = leaving.stopped_at or at
-            elif number == signal.SIGINT:
-                taken = True
-            leaving.at = leaving.at or at
+                leaving.at = leaving.at or at
 
     def watch():
-        nonlocal copied_at
-        said = late = False
+        late = False
         while not over.wait(.1):
-            unanswered()
+            with checking:
+                unanswered()
+            leaving.notice()
             if not leaving.requested:
                 continue
-            if not said and not leaving.waiting:
-                said = True
-                print('operator QRT: closing the link', flush=True)
             now, end = leaving.clock(), leaving.at + leaving.seconds
             if now >= (leaving.answered_at + STOP_S if leaving.answered_at else
                        (leaving.stopped_at or end) + ANSWER_S):
@@ -289,7 +338,7 @@ def flight(seconds=SECONDS, reserve=CLEANUP_S, *, waiting=False, stdin=None, stu
                     os.write(1, unconfirmed(leaving.seconds).encode() + b'\n')
                 os._exit(stuck)
             if now >= end and not late:
-                late, copied_at = True, None
+                late, leaving.copied_at = True, None
                 os.kill(os.getpid(), signal.SIGINT)
 
     handlers = {signal.SIGINT: interrupt}
@@ -318,4 +367,5 @@ def flight(seconds=SECONDS, reserve=CLEANUP_S, *, waiting=False, stdin=None, stu
             watcher.join()
         os.close(arrived)
         os.close(tripped)
+        leaving.notice()
         leaving.report()

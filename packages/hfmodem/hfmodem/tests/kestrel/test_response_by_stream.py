@@ -1032,3 +1032,75 @@ def test_the_2026_08_14_controls_answer_nobody_at_any_offset():
     assert max(worst.values()) <= _MEASURED_WORST, (
         f"a wrong callsign confirms {max(worst.values())}/{RESP.n_payload} response "
         f"tones on a channel with nothing on it: {worst}")
+
+
+_REQUEST = {"500": VF.CR500, "2300": VF.CR, "2750": VF.CR2750}
+
+
+def _calling(bw: str) -> VaraStationHandshake:
+    hs = VaraStationHandshake([MYCALL], _IO(), bw=bw, mfsk_only=True)
+    hs.originate(GATEWAY, MYCALL)
+    return hs
+
+
+def _answered(bw: str, *, answer_for: str = GATEWAY, mute=(_MUTE_START, _MUTE_END),
+              over=(), seed: int = 41) -> np.ndarray:
+    """Our request, the receiver's mute behind it and the answer across both.
+    ``over`` are ``(payload symbol, carrier)``: a stronger tone keyed over that
+    symbol of the answer."""
+    rng = np.random.default_rng(seed)
+    x = rng.standard_normal(8 * FS) * 0.02
+    request = MK.synth_burst(GATEWAY, _REQUEST[bw])
+    tx_end = 2 * FS + len(request)
+    x[2 * FS:tx_end] += request
+    kind = VF.connect_response(bw)
+    answer = MK.synth_burst(answer_for, kind) * 0.05
+    a0 = tx_end - int(_ANSWER_LEAD * FS)
+    x[a0:a0 + len(answer)] += answer
+    for symbol, carrier in over:
+        at = a0 + (len(kind.preamble) + symbol) * MK.HOP
+        x[at:at + MK.HOP] += MK.synth_tones([carrier])[:MK.HOP] * 0.5
+    x[tx_end + int(mute[0] * FS):tx_end + int(mute[1] * FS)] = 0.0
+    return x
+
+
+@pytest.mark.parametrize("bw", ["500", "2300", "2750"])
+def test_an_answer_with_its_front_cut_is_taken_at_every_width(bw):
+    hs = _calling(bw)
+    assert _feed(hs, _answered(bw))
+    assert hs.step == _I_LINKSETUP_SENT
+
+
+def _beside(bw: str, symbols) -> list[tuple[int, int]]:
+    """One carrier the answer keys in none of ``symbols``, over each of them."""
+    tones = VF.payload_bins(GATEWAY, VF.connect_response(bw))
+    lo, hi = MK.band_for(bw)
+    carrier = next(c for c in range(lo + 4, hi - 4) if all(abs(c - tones[s]) > 3 for s in symbols))
+    return [(s, carrier) for s in symbols]
+
+
+@pytest.mark.parametrize("bw", ["500", "2300", "2750"])
+def test_an_answer_with_three_symbols_under_one_carrier_is_taken(bw):
+    """Twelve tones right and three under another signal: neither thirteen
+    confirmed nor a clean sweep until the three are read as that signal's."""
+    hs = _calling(bw)
+    assert _feed(hs, _answered(bw, mute=(0, 0), over=_beside(bw, (12, 13, 14))))
+    assert hs.step == _I_LINKSETUP_SENT
+
+
+@pytest.mark.parametrize("bw", ["500", "2300", "2750"])
+def test_three_wrong_tones_on_three_carriers_are_not_another_signal(bw):
+    over = [(s, c + 5 * i) for i, (s, c) in enumerate(_beside(bw, (12, 13, 14)))]
+    tones = VF.payload_bins(GATEWAY, VF.connect_response(bw))
+    assert all(abs(c - tones[s]) > 1 for s, c in over)
+    hs = _calling(bw)
+    assert _feed(hs, _answered(bw, mute=(0, 0), over=over)) == []
+
+
+@pytest.mark.parametrize("bw", ["500", "2300", "2750"])
+def test_a_carrier_over_another_stations_answer_lets_nothing_through(bw):
+    for wrong in ("K7ABC", "NS0A", MYCALL):
+        hs = _calling(bw)
+        handed = _handed(hs)
+        assert _feed(hs, _answered(bw, answer_for=wrong, over=_beside(bw, range(4, 11)))) == []
+        assert handed == []

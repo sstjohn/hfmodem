@@ -303,3 +303,49 @@ def test_listener_inventory_names_only_the_listening_process(family, host):
         with socket.create_connection((host, port)):
             assert down_posix.listeners(port) == {os.getpid()}
     assert down_posix.listeners(port) == set()
+
+
+@pytest.mark.parametrize('platform', ['posix', 'windows'])
+@pytest.mark.parametrize('reply', ['slow', 'silent', 'lost owner'])
+def test_k4_open_waits_for_hamlib_and_rechecks_ownership(monkeypatch, platform, reply):
+    device = '/fake/usb2'
+    command = native.owned_rigctld_argv('rigctld', 2047, device, 38400, 4532)
+    timeout = native.rigctld_open_s(command)
+    assert timeout == 30
+    assert native.rigctld_open_s(native.x6100_rigctld_argv('rigctld', device, 19200, 4532)) == 10
+    now, checks = [0.], []
+    monkeypatch.setattr(native, 'time', NS(monotonic=lambda: now[0],
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+
+    def owned(child, endpoint, *, probes, **kwargs):
+        checks.append(now[0])
+        probes.count += 1
+        probes.owners = {999} if reply == 'lost owner' and len(checks) > 1 else {child.pid}
+        return probes.owners == {child.pid}
+
+    def answer(endpoint, *, deadline, cancelled):
+        assert deadline == timeout
+        now[0] = deadline if reply == 'silent' else 15.
+        return reply != 'silent'
+
+    monkeypatch.setattr(native, '_listener_owned', owned)
+    monkeypatch.setattr(native, '_listener_ready', answer)
+    child = NS(pid=123, alive=lambda: True, _process=None)
+    config = dict(argv=command, cat_device=device, open_timeout=timeout, audio=False,
+                  nodes=(), listener=('127.0.0.1', 4532))
+    observe = native._observe_windows if platform == 'windows' else native._observe_posix
+    if reply == 'slow':
+        observe(child, config, lambda: False)
+        assert checks == [0., 15.]
+        return
+    with pytest.raises(native.NativeSpawnError) as error:
+        observe(child, config, lambda: False)
+    reason = str(error.value)
+    assert now[0] == timeout and error.value.child is child
+    if reply == 'silent':
+        assert 'radio did not answer in time on /fake/usb2 at 38400 baud' in reason
+        assert "K4's first USB serial port" in reason and "radio's CAT setting" in reason
+        assert 'other program' in reason and 'Hamlib 4.6' in reason
+        assert 'Hamlib answer never seen, child 123 alive' in reason
+    else:
+        assert 'radio did not answer' not in reason and 'Hamlib answer seen' in reason

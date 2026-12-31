@@ -35,6 +35,13 @@ def test_callsign_cannot_come_from_language_model_alone():
     assert reconcile(dict(de='W9SSJ'), ['W9SSJ'], 'W9SSJ').de == ''
 
 
+@pytest.mark.parametrize('text,calls,to', [
+    ('Okay, Lloyd, I got a good recording on all that. K9ABC, K4MCK.', ['K9ABC', 'K4MCK'], ''),
+    ('W9SSJ, K4MCK. You are five nine.', ['W9SSJ', 'K4MCK'], 'W9SSJ')])
+def test_an_over_is_ours_only_when_our_call_was_heard(text, calls, to):
+    assert reconcile(dict(to='W9SSJ', de='K4MCK'), calls, 'W9SSJ', .9, text).to == to
+
+
 def test_explicit_fields_disagreeing_with_model_are_flagged():
     over = reconcile(dict(de='K4MCK', report='59', name='Bob', qth='Kilo', free=''),
         ['K4MCK'], 'W9SSJ', .95, 'You are 5-7. My name is Alex. My location is Boston. Over.')
@@ -294,3 +301,166 @@ def test_direct_operator_voice_uses_voice_limit_and_reports_truncation(tmp_path,
     session.finish_playback(cancelled=True)
     assert len(keys) == 2 and operations.count("unkey") == 2
     session.close()
+
+
+def test_running_words_split_on_a_pause_then_a_continuous_phrase():
+    from hfmodem.contact.runtime import Running
+    answers = iter([
+        [('first', .1), ('second', 2.), ('next', 3.)],
+        [('second', .3), ('next', 1.25), ('word', 8.), ('later', 9.7)],
+    ])
+    def recognize(*args, **kwargs):
+        words = [dict(word=w, start=t, end=t + .1) for w, t in next(answers)]
+        return dict(text=' '.join(w['word'] for w in words), words=words, probability=.8)
+    live = Running('voice')
+    speech = SimpleNamespace(request=recognize)
+    live.read(lambda: (0., np.r_[np.ones(40000), np.zeros(8000), np.ones(16000)]), speech, '', '')
+    assert live.turn.text == 'first second' and 2.5 < live.through < 3
+    live.read(lambda: (live.through - 1., np.ones(160000)), speech, '', '')
+    assert live.turn.text == 'first second next word'
+
+
+def test_slow_recognition_does_not_queue_sections_or_survive_a_lost_queue(tmp_path):
+    import threading
+    session = Session(cfg(), tmp_path, test=True)
+    started, release = threading.Event(), threading.Event()
+    calls = []
+    def request(action, **values):
+        if action == 'transcribe':
+            calls.append(len(values['audio']))
+            started.set()
+            assert release.wait(5)
+            return dict(text='Late text', probability=.9)
+        return dict(probability=.9)
+    session.speech = SimpleNamespace(request=request, close=release.set)
+    try:
+        ear = session._ear()
+        for i in range(700):
+            samples = np.sin(np.arange(BLOCK) * 2 * np.pi / 48)
+            ear.feed(samples, False, i * .032)
+            session._progress(ear)
+        assert started.wait(2) and len(calls) == 1
+        session.lost_blocks = 1
+        def get(timeout):
+            session.stop.set()
+            return samples, False, 23., None
+        session.blocks = SimpleNamespace(get=get)
+        session._receive()
+        release.set()
+        session._reading.result(timeout=2)
+        assert len(calls) == 1 and session.running is None and not session.conversation
+        assert session.events.get_nowait()['kind'] == 'notice' and session.events.empty()
+        assert not session.receive_failure
+    finally:
+        release.set()
+        session.close()
+
+
+def test_short_capture_loss_keeps_the_over_and_its_words(tmp_path):
+    session = Session(cfg(), tmp_path, test=True)
+    fed, record = [], session._record_rx
+    session._capture_stamps = False
+    class Lane:
+        position = 0
+        lost = iter([0, 0, 1728, 0, 0, 0])
+        def push_adc(self, audio, times, *, overflow):
+            self.position += next(self.lost) + len(audio)
+    session._record_rx = Lane()
+    ears = []
+    class Ear:
+        receiving, signal, duration = True, None, 0.
+        def __init__(self): ears.append(self)
+        def finish(self): return []
+        def feed(self, audio, own, at):
+            fed.append(audio)
+            if len(fed) == 7:
+                session.stop.set()
+            return []
+    session._ear = Ear
+    session.speech = SimpleNamespace(request=lambda *a, **k: {}, close=lambda: None)
+    try:
+        for _ in range(6):
+            session._capture(np.ones((BLOCK, 1), np.float32), BLOCK, None, 'overflow')
+        session._receive()
+        assert len(ears) == 1 and {len(a) for a in fed} == {BLOCK}
+        heard = np.concatenate(fed)
+        assert np.flatnonzero(heard == 0).tolist() == list(range(2 * BLOCK, 2 * BLOCK + 1728))
+        assert session.events.empty()
+    finally:
+        session._record_rx = record
+        session.close()
+
+
+def test_recognition_has_its_own_host(monkeypatch, tmp_path):
+    from hfmodem.macagua import speech
+    closed = []
+    def host(settings, directory, role):
+        return SimpleNamespace(ready=dict(rss_gb=.5), request=lambda *a: role, close=lambda: closed.append(role))
+    monkeypatch.setattr(speech, '_Host', host)
+    models = speech.Speech(cfg().voice, tmp_path)
+    assert models.request('transcribe') == 'recognition'
+    assert models.request('vad') == models.request('synthesize') == 'voice'
+    assert models.ready['rss_gb'] == 1
+    models.close()
+    assert closed == ['voice', 'recognition']
+
+
+def test_session_scrollback_and_live_turn(tmp_path):
+    import curses
+    from hfmodem.contact.runtime import Running, Turn
+    session = Session(cfg(), tmp_path, test=True)
+    ui = Terminal(session)
+    lines = {}
+    size = [24, 80]
+    def put(y, x, text, count, attr):
+        assert 0 <= y < size[0]
+        lines[y] = text[:count]
+    screen = SimpleNamespace(erase=lines.clear, refresh=lambda: None, getmaxyx=lambda: size, addnstr=put)
+    def draw():
+        ui.draw(screen)
+        return '\n'.join(lines.values())
+    when = '2026-12-30T12:34:56+00:00'
+    try:
+        session.conversation = [Turn(when, 'voice', text=f'Over {i} ' + 'loud and clear ' * 10) for i in range(15)]
+        session.conversation.append(Turn(when, 'voice', 'W9SSJ', text='Your report is five nine.', sent=True))
+        session.running = Running('radev2')
+        turn = session.running.turn
+        turn.text, turn.signal, turn.call = 'First words', dict(snr_db=13.), 'K8KA'
+        session.draft = dict(text='Ready to reply. ' * 30, duration_s=15.)
+        view = draw()
+        assert '12:34:56Z  TX  W9SSJ  SSB' in view and 'Your report' in view
+        assert 'K8KA  RADE V2: SNR +13.0 dB' in view and 'First words' in view
+        assert all(word in view for word in ('DRAFT', 'Ready to reply', 'End latest', 'q quit', 'Enter sends'))
+        height = ui.conversation.height
+        ui.key(curses.KEY_PPAGE)
+        old = draw()
+        assert 'More below' in old
+        top = ui.conversation.top
+        ui.key(curses.KEY_UP)
+        draw()
+        assert ui.conversation.top == top - 1
+        ui.key(curses.KEY_DOWN)
+        turn.text += ' new words' * 100
+        assert draw() == old
+        anchor = ui.conversation.anchor
+        size[:] = [42, 65]
+        assert 'More below' in draw()
+        assert ui.conversation.height > height and ui.conversation.anchor == anchor
+        while ui.conversation.top:
+            ui.key(curses.KEY_PPAGE)
+            draw()
+        assert 'Over 0 ' in draw()
+        ui.key(curses.KEY_NPAGE)
+        assert 'Over 0 ' not in draw()
+        ui.key(curses.KEY_END)
+        newest = draw()
+        assert 'new words' in newest and 'More below' not in newest
+        session.running = None
+        session.make_draft = lambda *args: None
+        ui.key('c')
+        ui.key('\x1b')
+        session.tune_radio = lambda hz: None
+        session.retune(7177000)
+        assert 'Your report' in draw() and len(session.conversation) == 16
+    finally:
+        session.close()

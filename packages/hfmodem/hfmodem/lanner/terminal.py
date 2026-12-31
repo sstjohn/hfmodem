@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""The RTTY terminal: curses over a `qso.Session`. Stdout stays the session's event
+"""The keyboard terminal: curses over a `qso.Session`. Stdout stays the session's event
 log, which the launcher records, so the screen binds the operator console."""
 from __future__ import annotations
 
@@ -22,6 +22,9 @@ CTRL = {chr(ord(letter) - 64): letter for letter in 'CEFKNQRU'}
 KEYS = ('^C unkey+quit', 'Tab key+send/turn', 'Esc/^[ key,send,unkey', 'F1 key+CQ', f'F2-F{len(MACROS)} macros',
         '^K call', '^E log', '^R rev', '^U USOS', '^F find', '^N net', '<> nudge', 'M S rx  m s tx', 'up/dn sq',
         '+- drive', '^Q quit')
+CW_KEYS = ('^C stop+quit', 'Tab send/turn', 'Esc turn', 'F1 CQ', 'F2-F7 macros',
+           '^K call', '^E log', '[] WPM', '{} tone', '^F find', '^N net', '<> nudge',
+           'R rx t tx', 'up/dn sq', '+- drive', '^Q quit')
 #: Polls that found the terminal readable and yet no key: a hung-up tty reads EOF.
 EOF_POLLS = 3
 
@@ -29,7 +32,7 @@ _console = None
 
 
 def handle(session, key):
-    """One key. Returns 'leave' for ^C/^Q, 'flash' for a character ITA2 cannot send."""
+    """One key. Returns 'leave' for ^C/^Q, 'flash' for a character the mode cannot send."""
     if key == '\t':
         session.toggle()
     elif key == '\x1b':
@@ -39,6 +42,8 @@ def handle(session, key):
         if letter in ('C', 'Q'):
             session.abort()
             return 'leave'
+        if session.mode == 'cw' and letter in ('R', 'U'):
+            return 'flash'
         {'K': session.set_call, 'E': session.commit,
          'R': session.toggle_reverse, 'U': session.toggle_usos,
          'F': session.reacquire, 'N': session.cycle_net}[letter]()
@@ -48,6 +53,14 @@ def handle(session, key):
         session.nudge(1 if key == curses.KEY_RIGHT else -1)
     elif key in (curses.KEY_UP, curses.KEY_DOWN):
         session.adjust_squelch(0.05 if key == curses.KEY_UP else -0.05)
+    elif session.mode == 'cw' and key in ('[', ']', '{', '}'):
+        try:
+            if key in ('[', ']'):
+                session.set_speed(session.wpm + (1 if key == ']' else -1))
+            else:
+                session.set_tone(session.tx_centre + (10 if key == '}' else -10))
+        except ValueError as exc:
+            session.note(str(exc))
     elif key in ('+', '-'):
         session.adjust_drive(1 if key == '+' else -1)
     elif key in (curses.KEY_BACKSPACE, '\x7f', '\b'):
@@ -84,17 +97,30 @@ def status(session):
              else f'{(session.audio.samples - session.id_at) / FS:.0f}s ago')
     current = session.log.current
     above = session.drive > session.drive_ceiling
+    state = session.state.upper()
+    if session.mode == 'cw':
+        if session.paused:
+            state = 'LISTENING (open)'
+        elif state == 'TX':
+            state = 'SENDING'
+        details = (f'signal {rf / 1e3:.3f} dial {session.dial_hz / 1e3:.3f} kHz' if rf else 'dial unknown',
+                   f'{session.wpm} WPM {session.tx_centre:g} Hz',
+                   f'rx {session.stream.wpm} WPM {session.rx_centre:g} Hz')
+    else:
+        details = (
+            str(session.rate),
+            f'mark {rf / 1e3:.3f} kHz dial {session.dial_hz / 1e3:.3f}' if rf else 'dial unknown',
+            f'rx {session.rx_centre - session.tx_centre:+.0f} Hz '
+            + ('REV' if session.stream.reverse else 'NOR') + ('/auto' if session.stream.automatic else '')
+            + ('' if session.stream.unshift_on_space else ' noUSOS'),
+        )
     return '  '.join(part for part in (
-        'PTT UNCONFIRMED' if session.ptt_unconfirmed else session.state.upper(),
+        'PTT UNCONFIRMED' if session.ptt_unconfirmed else state,
         'REC TROUBLE' if session.recording_trouble else '',
         session.alarm_text and f'!! {session.alarm_text}',
         *(f'!! {warning}' for warning in session.warnings),
         above and f'DRIVE {session.drive:.3f} ABOVE tx_drive {session.drive_ceiling:.3f}',
-        str(session.rate),
-        f'mark {rf / 1e3:.3f} kHz dial {session.dial_hz / 1e3:.3f}' if rf else 'dial unknown',
-        f'rx {session.rx_centre - session.tx_centre:+.0f} Hz '
-        + ('REV' if session.stream.reverse else 'NOR') + ('/auto' if session.stream.automatic else '')
-        + ('' if session.stream.unshift_on_space else ' noUSOS'),
+        *details,
         {'on': 'NET', 'off': 'FIX'}.get(session.net, 'NET/auto' if session.net_follows else 'FIX/auto'),
         f'sq {session.squelch:.0%}',
         '' if above else f'drive {session.drive:.3f}',
@@ -118,9 +144,9 @@ def wrap(line, width):
     return rows + [row] if row or not rows else rows
 
 
-def help_rows(width, count):
+def help_rows(width, count, keys=KEYS):
     rows = ['']
-    for item in KEYS:
+    for item in keys:
         if rows[-1] and len(rows[-1]) + 2 + len(item) > width:
             rows.append('')
         rows[-1] += ('  ' if rows[-1] else '') + item
@@ -139,16 +165,27 @@ def draw(screen, session, pane, attrs):
     strip = height >= 5
     status_row = height >= 2
     y = height - 1
-    screen.addstr(y, 0, ('> ' + session.unsent.replace('\n', '|'))[-width:])
+    waiting = session.unsent
+    if session.mode == 'cw':
+        waiting = ''.join(session.display(ch) for ch in waiting)
+    screen.addstr(y, 0, ('> ' + waiting.replace('\n', '|'))[-width:])
     if status_row:
         y -= 1 + strip
-        screen.addstr(y, 0, status(session)[:width], attrs['status'])
+        info = status(session)
+        if session.mode == 'cw' and height >= 10:
+            rows = help_rows(width, 2, info.split('  '))
+        else:
+            rows = [info[:width]]
+        for i, row in enumerate(reversed(rows)):
+            screen.addstr(y - i, 0, row, attrs['status'])
     if strip:
         line, marks = session.spectrum(width)
         screen.addstr(y + 1, 0, line)
         for col, letter in marks:
             screen.addstr(y + 1, col, letter, attrs['status'])
-    help_lines = help_rows(width, keys)
+    if status_row:
+        y -= len(rows) - 1
+    help_lines = help_rows(width, keys, CW_KEYS if session.mode == 'cw' else KEYS)
     if (trouble := session.recording_trouble) and help_lines:
         help_lines[-1] = f'REC {trouble}'[:width]
     y -= len(help_lines)
@@ -238,7 +275,7 @@ def run(session):
     def main(screen):
         curses.raw()
         screen.keypad(True)
-        screen.timeout(100)
+        screen.timeout(30 if session.mode == 'cw' else 100)
         attrs = dict(rx=curses.A_NORMAL, tx=curses.A_BOLD, note=curses.A_DIM,
                      dim=curses.A_DIM, status=curses.A_REVERSE,
                      alarm=curses.A_REVERSE | curses.A_BOLD)

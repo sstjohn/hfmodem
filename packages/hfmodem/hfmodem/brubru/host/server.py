@@ -33,7 +33,7 @@ class KissServer:
         self._send_started = None
         self._opening = bytearray()
         self._sniffing = True
-        self._parser = Parser()
+        self._parser = Parser(checksums=True)
         self.events = deque(maxlen=64)
 
     def start(self):
@@ -66,7 +66,7 @@ class KissServer:
             self._client = client
             self._opening.clear()
             self._sniffing = True
-            self._parser = Parser()
+            self._parser = Parser(checksums=True)
             self._offset = 0
             self._send_started = None
             return True

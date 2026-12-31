@@ -40,14 +40,15 @@ def forms(entry, skip=()):
 
 
 def test_help_lists_every_command_and_no_other():
-    code = taken(Session._local, Session.command, Roam.command, Roam._send_command, VchatEntrance.command,
-                 MailParking.local_command)
+    code = taken(Session._local, Session.command, Session._command, Roam.command, Roam._command,
+                 Roam._send_command, VchatEntrance.command, MailParking.local_command)
     assert set(chat_help.ENTRIES) == code
 
 
 def test_the_shared_session_alone_lists_its_own_commands():
     assert {e.word for e in chat_help.ENTRIES.values() if e.multimode} == (
-        taken(Roam.command, Roam._send_command) - taken(Session._local, Session.command))
+        taken(Roam.command, Roam._command, Roam._send_command)
+        - taken(Session._local, Session.command, Session._command))
 
 
 def test_full_screen_help_lists_what_the_full_screen_chat_takes():
@@ -94,7 +95,8 @@ def test_a_wrong_form_of_the_shared_session_is_refused(trip, form):
 
 
 def refused(roam, form):
-    roam.runtimes = SimpleNamespace(restart=lambda mode: None, stop=lambda mode: None)
+    roam.runtimes = SimpleNamespace(restart=lambda mode: None, stop=lambda mode: None,
+                                    retire=lambda mode, **how: None)
     passed_on = []
     if form.startswith('/js8'):
         js8 = SimpleNamespace(native=SimpleNamespace(
@@ -114,6 +116,7 @@ def test_help_for_one_command():
     desk = Desk()
     desk.do('/help auto')
     assert '/auto [on|off]: answer incoming calls, or not' in desk.said
+    assert any('--answer-bw HZ' in line for line in desk.said)
     assert any('/auto off' in line for line in desk.said) and any('--mail' in line for line in desk.said)
     desk.do('/help mode')
     assert 'Only in console chat' in desk.said[-1]

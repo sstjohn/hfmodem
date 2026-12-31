@@ -86,6 +86,7 @@ DOCUMENTS = [('STATUS.md', 'status', 'Status'),
              ('console-hflink.md', 'hflink', 'ALE and selcall console'),
              ('YOUR-RADIO.md', 'your-radio', 'Use your own radio'),
              ('WMHI.md', 'wmhi', 'Winlink Modem Host Interface'),
+             ('MAIL.md', 'station-mail', 'Read and send mail'),
              ('console-mail.md', 'mail', 'Winlink mail'),
              ('console-radiopost.md', 'radiopost', 'RadioPost mail'),
              ('CHAT-CHESS.md', 'chess', 'Chess in hfmodem chat'),
@@ -224,7 +225,7 @@ METADATA = {
     'console/index.html': (
         'hfmodem console: monitoring, mail, chat, ALE and logbook',
         'The hfmodem operator console: per-mode monitoring, Winlink and RadioPost mail, '
-        'VARA chat, voice and CW, ALE, selcall and a replay logbook.'),
+        'CHAT over VARA, voice and CW, ALE, selcall and a replay logbook.'),
     'monitor/index.html': (
         'Passive HF monitoring with the hfmodem console',
         'Decode one HF protocol at a time with hfmodem console monitor. It listens on the '
@@ -239,6 +240,9 @@ METADATA = {
     'wmhi/index.html': (
         'Winlink Modem Host Interface · hfmodem',
         'Enable the experimental WMHI interface between a Winlink mail program and hfmodem.'),
+    'station-mail/index.html': (
+        'Read and send mail · hfmodem',
+        'Read board, CHAT, e-mail, RadioPost and Winlink messages, plan a call and check delivery for each recipient.'),
     'mail/index.html': (
         'Winlink mail · hfmodem',
         'Listen for peer mail, check the inbox and resume interrupted Winlink transfers from the console.'),
@@ -247,16 +251,16 @@ METADATA = {
         'Set up a RadioPost account, exchange mail with a gateway and answer stations that call you.'),
     'chess/index.html': (
         'Chess in hfmodem chat · hfmodem',
-        'Invite a station running hfmodem or VarAC and play chess on the board or in a terminal.'),
+        'Invite another CHAT station and play chess on the board or in a terminal.'),
     'battleship/index.html': (
         'Battleship in hfmodem chat · hfmodem',
-        'Place ships and play Battleship with a station running hfmodem or VarAC.'),
+        'Place ships and play Battleship with another CHAT station.'),
     'bbs/index.html': (
         'Classic bulletin board · hfmodem',
         'Connect to a station bulletin board, read messages and play text games over the radio.'),
     'bbs-files/index.html': (
         'Chat BBS files · hfmodem',
-        'Download files or serve a directory over VARA, PACTOR or ARDOP chat.'),
+        'Download files or serve a directory over CHAT using VARA, PACTOR or ARDOP.'),
     'report/index.html': (
         'Contact reports · hfmodem',
         'Save a contact recording, log and settings in one file with hfmodem report.'),

@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 
-# Receive-only PACTOR chat RUP beacons
+# Receive-only CHAT over PACTOR RUP beacons
 
-The PACTOR chat console view and the existing `--unproto` / `--unproto-only`
+The CHAT over PACTOR console view and the existing `--unproto` / `--unproto-only`
 monitor subscriptions include Robust Unproto receptions. Use `hfmodem console
 pchat monitor` on the current dial, or append `--wav capture.wav` for a
 recording. See the [unproto operator guide](pactor-unproto.md) for runner flags,
@@ -12,7 +12,7 @@ reception. A station retains its latest P1 and RUP beacons together. RUP records
 show the raw 12 bytes, raw tag, rank digit, services, locator and uninterpreted
 three-bit X. P1 retains its raw metadata and unverified application check while
 also displaying its advertised services. The service letter is `@` plus the
-service bits on PACTOR chat as on VARA chat (NC3Z's `<S:VEBC>` beacons `1K`),
+service bits on CHAT over both PACTOR and VARA (NC3Z's `<S:VEBC>` beacons `1K`),
 read by one shared helper; the RUP tag's high nibble carries the letter's offset
 from `A`.
 

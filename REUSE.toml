@@ -26,7 +26,7 @@ SPDX-License-Identifier = "CC-BY-4.0"
 # Text licensed apart from its location: the works-cited list, which sits at the
 # root beside README.md, and some of the operator guides.
 [[annotations]]
-path = ["RELATED-WORK.md", "docs/CHAT-BATTLESHIP.md", "docs/CHAT-CHESS.md",
+path = ["RELATED-WORK.md", "docs/CHAT-BATTLESHIP.md", "docs/CHAT-CHESS.md", "docs/COMPATIBILITY.md",
         "docs/implementation/mercury/MODEM.md", "docs/implementation/data2g/MODEM.md",
         "docs/REPORT.md", "docs/WMHI.md", "docs/YOUR-RADIO.md"]
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
@@ -63,9 +63,16 @@ SPDX-License-Identifier = "AGPL-3.0-only"
 
 # Published test vectors of the RadioPost specifications.
 [[annotations]]
-path = "packages/hfmodem/hfmodem/tests/radiopost/fixtures/*.json"
+path = ["packages/hfmodem/hfmodem/tests/radiopost/fixtures/*.json",
+        "packages/hfmodem/hfmodem/rpoffice/templates.json"]
 SPDX-FileCopyrightText = "2026 The RadioPost project"
 SPDX-License-Identifier = "CC-BY-4.0"
+
+[[annotations]]
+path = ["packages/hfmodem/hfmodem/aplomado/ldpc-shifts.json",
+        "packages/hfmodem/hfmodem/tests/aplomado/vectors.json"]
+SPDX-FileCopyrightText = "2026 Jason Milldrum (NT7S) and open-hf-2800 contributors"
+SPDX-License-Identifier = "MIT"
 
 # Published cross-validation data of the Aether HF draft.
 [[annotations]]
@@ -122,7 +129,8 @@ SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
 [[annotations]]
-path = "packages/hfcaracara/hfcaracara/caracara.npz"
+path = ["packages/hfcaracara/hfcaracara/caracara.npz", "packages/hfcaracara/hfcaracara/nora.npz",
+        "packages/hfcaracara/hfcaracara/pace.npz"]
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 

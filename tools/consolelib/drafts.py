@@ -25,31 +25,41 @@ class Changed(ValueError):
     """The draft was saved from somewhere else since it was read, or is gone."""
 
 
-def directory():
+def directory(shared=False):
     from . import operator
-    return operator.data_root() / 'winlink' / 'drafts'
+    root = operator.data_root()
+    return (root if shared else root / 'winlink') / 'drafts'
 
 
-def path(name):
+def path(name, *, shared=False):
     if not re.fullmatch(r'[A-Z0-9]{12}', name):
         raise ValueError(f'No draft {name!r}.')
-    return directory() / f'{name}.json'
+    legacy = directory() / f'{name}.json'
+    file = directory(True) / legacy.name
+    return file if file.exists() or shared and not legacy.exists() else legacy
 
 
-def find(name):
+def find(name, *, both=False):
     try:
-        return json.loads(path(name).read_text(encoding='utf-8'))
+        draft = json.loads(path(name).read_text(encoding='utf-8'))
+        if not both and draft.get('system', 'wl') != 'wl':
+            raise ValueError('Choose a Winlink draft.')
+        return draft
     except FileNotFoundError:
         raise ValueError(f'No draft {name!r}.') from None
 
 
-def listing():
+def listing(*, both=False):
     """The drafts, last saved first."""
     rows = []
-    for file in directory().glob('*.json'):
+    for file in (*directory().glob('*.json'), *directory(True).glob('*.json')):
         try:
-            rows.append(json.loads(file.read_text(encoding='utf-8')))
-        except (OSError, ValueError):
+            draft = json.loads(file.read_text(encoding='utf-8'))
+            if not isinstance(draft.get('saved'), str) or not isinstance(draft.get('attachments'), list):
+                continue
+            if both or draft.get('system', 'wl') == 'wl':
+                rows.append(draft)
+        except (OSError, ValueError, AttributeError):
             continue
     return sorted(rows, key=lambda row: row['saved'], reverse=True)
 
@@ -67,14 +77,15 @@ def attached(name, data):
     return dict(key=new_mid(), name=mail.attachment_name(Attachment(name=name, data=b'')), data=data)
 
 
-def save(fields, files, name=None, rev=0, by=''):
+def save(fields, files, name=None, rev=0, by='', *, system=None, reply=None, explicit=True,
+         recipients=None, held_files=()):
     """Save a draft and return it. `files` has `attached` rows, or the key of one the draft has already.
 
     `by` names one page's writing of it. A page that did not hear that its save was taken
     says an old revision again, which is still in order while the last save is its own.
     """
     name = name or new_mid()
-    file = path(name)
+    file = path(name, shared=system is not None)
     with _locked(file):
         held = _at(file, rev, by)
         have = {row['key']: row for row in held['attachments']}
@@ -84,6 +95,12 @@ def save(fields, files, name=None, rev=0, by=''):
             raise Changed('An attachment of this draft is not on the station any more.') from None
         draft = dict(id=name, rev=held['rev'] + 1, by=by, saved=datetime.now(timezone.utc).isoformat(timespec='seconds'),
                      **{key: fields[key] for key in TEXT}, attachments=rows)
+        if system is not None:
+            if held.get('reply') and system != held['system']:
+                raise Changed('A reply stays with the system it came by.')
+            draft.update(system=system, explicit=bool(system and explicit), reply=held.get('reply', reply))
+        if system == 'room':
+            draft.update(recipients=recipients, held=held.get('held', list(held_files)))
         atomic_json(file, draft)
     return draft
 

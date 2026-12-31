@@ -430,13 +430,13 @@ def test_the_rehearsal_walks_every_target_without_keying(rigctld, session):
     PTT (``-P NONE``), so ``t`` has nothing to answer with. A dry run holds no
     line and says so rather than calling the transmitter down.
     """
-    server = rigctld()
+    server = rigctld(freq=7070000)
     s = session(server, dry_run=True)
     assert s.rc == 1, s
 
-    assert s.cat == ["\\dump_caps", "M PKTUSB 2400", "m",
-                     "F 7099500", "f", "M PKTUSB 2400", "m", "f",
-                     "F 7102000", "f", "M PKTUSB 2400", "m", "f"], s
+    assert s.cat == ["\\dump_caps", "m",
+                     "f", "F 7099500", "f", "f", "m", "f",
+                     "f", "F 7102000", "f", "f", "m", "f"], s
     assert s.out.count("PTT UNKNOWN (no line held)") == 2, s
 
     # The dial, not the published channel. Getting this wrong is silent and kills
@@ -494,7 +494,7 @@ def test_a_deaf_receiver_stops_the_session_instead_of_reading_as_a_busy_band(rig
     So the session makes the call itself, says which of the two it is, and stops —
     every remaining target would fail identically and take the window with them.
     """
-    server = rigctld()
+    server = rigctld(freq=7070000)
     s = session(server, audio={"bed": "quiet",
                                "station": {"call": "W1AAA", "bw": "2300"}},
                 arm=True, expect_model="FT-891", per_target=20)
@@ -535,7 +535,7 @@ def test_a_gateway_that_answers_produces_a_connect(rigctld, session):
     and answers with real synthesised bursts; the tool recovers them through its own
     gate, preamble locator and state machine.
     """
-    server = rigctld()
+    server = rigctld(freq=7070000)
     s = session(server, audio={"station": {"call": "W1BBB", "bw": "2300"}},
                 arm=True, expect_model="FT-891", per_target=30, wait=400)
     assert s.rc == 0, s
@@ -929,7 +929,7 @@ def test_a_retired_transmitter_stops_the_whole_run_not_just_the_target(rigctld,
     transmitter it had already lost, and would have logged it silent too; every
     target after the first would have compounded the same false verdict.
     """
-    server = rigctld()
+    server = rigctld(freq=7070000)
     s = session(server, gateways=TARGETS, arm=True, expect_model="FT-891",
                 per_target=40, wait=300, line={"stick_after": 0})
     assert s.rc == 6, s
@@ -1068,7 +1068,7 @@ def test_named_targets_are_called_in_the_order_they_are_named(rigctld, session):
 @PTY
 def test_a_named_target_that_is_not_on_the_band_is_said_out_loud(rigctld, session):
     """A typo in a callsign must not quietly become a different session."""
-    server = rigctld()
+    server = rigctld(freq=7070000)
     s = session(server, calls="W1AAA,W9ZZZ", dry_run=True)
     assert s.rc == 1, s
     assert "W9ZZZ is not a 40 m gateway" in s.out, s
@@ -1121,7 +1121,7 @@ def test_arm_is_refused_when_the_mode_is_not_confirmed(rigctld, session, kw):
     an unconfirmed mode means every burst would key an unmodulated carrier. The
     narrow-filter case is the other half: a rig that took the mode and gave back a
     1.8 kHz filter cannot pass a 2300 Hz emission."""
-    server = rigctld(**kw)
+    server = rigctld(mode="USB", **kw)
     s = session(server, arm=True, expect_model="FT-891", wait=60)
     assert s.rc == 2, s
     assert "REFUSING TO ARM" in s.out and "mode not confirmed" in s.out
@@ -1174,7 +1174,7 @@ def test_an_attempt_that_never_reaches_the_air_stops_with_the_slot_intact(rigctl
     conclusions and only the first is worth carrying to the next target: the second
     repeats identically on every one of them and takes the slot with it.
     """
-    server = rigctld()
+    server = rigctld(freq=7070000)
     s = session(server, audio={"input_fails": True},
                 arm=True, expect_model="FT-891", per_target=20, wait=180)
     assert s.rc == 4, s
@@ -1238,16 +1238,16 @@ def test_a_rigctld_that_stops_answering_is_shouted_about_not_assumed_away(rigctl
                                                                           session):
     """The daemon goes quiet partway through — which is how the last rehearsal ended.
 
-    Six commands are answered, which carries the session into the first target's
+    Three commands are answered, which carries the session into the first target's
     mode check, and then nothing is. The session must finish rather than hang, must
     not talk itself into a verdict it has no evidence for, and must say it can no
     longer read the rig. The daemon keys nothing, so what it can no longer see is
     dropped on the line that does key, and the line is what reads low.
     """
-    server = rigctld(deaf_after=6)
+    server = rigctld(deaf_after=3)
     s = session(server, arm=True, expect_model="FT-891", per_target=20, wait=180)
     assert s.rc == 1, s
-    assert "mode reads ''" in s.out and "refused: ''" in s.out, s
+    assert s.out.count("timed out") >= 2 and s.out.count("skipping") == 2, s
     assert "PTT down: True" in s.out, "the line reads low, and the session must say so"
     assert not s.line.high
     assert "*** CONNECTED" not in s.out

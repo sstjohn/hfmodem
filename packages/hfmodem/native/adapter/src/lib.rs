@@ -160,6 +160,8 @@ fn _dsp(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(frontend::eye_argmax, m)?)?;
     m.add_function(wrap_pyfunction!(frontend::slice_eyes, m)?)?;
     m.add_function(wrap_pyfunction!(fec::viterbi, m)?)?;
+    m.add_function(wrap_pyfunction!(fec::polar_list, m)?)?;
+    m.add_function(wrap_pyfunction!(fec::log_map, m)?)?;
     m.add_function(wrap_pyfunction!(p3::p3_sampled, m)?)?;
     m.add_function(wrap_pyfunction!(p3::p3_mix_correction, m)?)?;
     m.add_function(wrap_pyfunction!(p3::p3_header_scores, m)?)?;

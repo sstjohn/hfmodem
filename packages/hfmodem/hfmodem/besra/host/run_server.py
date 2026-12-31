@@ -34,6 +34,7 @@ from ...core.rigs import RIGS
 from .modem_core import LoopbackModem
 from .server import HostServer
 from ...core import band, config, console, cwid, goodbye, identification, levels, posix, rates
+from ...core.contact_end import CallAnswer, mail_end
 from ...core.ptt import arming_refusal
 from ...core.paths import installed_data
 from ...winlink import CLIENT_SID, MAIL_LIMIT_HELP, MAIL_LIMIT_S, mail_seconds
@@ -355,6 +356,7 @@ def _mail_observer(*, burst_only=False, known=False):
     class _MailSession(ArdopMail):
         def __init__(self, client):
             super().__init__(client)
+            self.answer = None
             self.no_link = threading.Event()
             self.no_burst = threading.Event()
 
@@ -372,7 +374,15 @@ def _mail_observer(*, burst_only=False, known=False):
         def modem_disconnected(self) -> None:
             print("  link down", flush=True)
 
+        def modem_rejected(self, remote: str, busy: bool) -> None:
+            self.answer = CallAnswer(f"{remote} is in another contact" if busy else
+                                     f"{remote} does not accept the requested ARDOP bandwidth")
+            self.answer.report()
+            self.no_link.set()
+
         def modem_status(self, text: str) -> None:
+            if text.startswith("ARQ CONNECTION REJECTED BY "):
+                return
             # The session's own connect verdict, relayed verbatim on the host
             # protocol; "FAILED!" is how it says the retry budget is spent.
             print(f"  {text}", flush=True)
@@ -425,6 +435,8 @@ def _run_mail(args, modem) -> int:
     limit = MailLimit(MailMeter(client, lambda: getattr(modem, "confirmed", 0)),
                       args.mail_timeout, heard=lambda: getattr(modem, "heard", 0))
     leaving = getattr(args, 'leaving', goodbye.STAY)
+    if leaving is not goodbye.STAY:
+        leaving.calling = True
     # What became of the LINK, in the vocabulary shrike's session summary
     # already uses; `summarize` below says what became of the exchange.
     ended = "the run was cut short before the link was decided"
@@ -446,6 +458,7 @@ def _run_mail(args, modem) -> int:
             if leaving.requested:
                 leaving.outcome = goodbye.NOT_LINKED
             ended = ("no link — the operator stopped the call" if leaving.requested else
+                     obs.answer if obs.answer else
                      "no link — nothing answered the connect request"
                      if obs.no_link.is_set() else
                      "no link — nothing answered before the mail limit")
@@ -456,11 +469,13 @@ def _run_mail(args, modem) -> int:
             # state the teardown caught it in.
             modem.abort()
             return 1
+        leaving.calling = False
         limit.restart()
         while (limit.left() > 0 and not client.done and modem.connected
                and not obs.no_burst.is_set() and not leaving.requested):
             time.sleep(0.2)
         complete = session.done and not session.failure
+        unsent = session.unsent if complete and isinstance(session, B2FSession) else ""
         closed = " and the link was closed"
         if obs.no_burst.is_set():
             ended = "Burst unavailable, no mail exchanged"
@@ -468,12 +483,15 @@ def _run_mail(args, modem) -> int:
         elif session.failure:
             ended = "the exchange failed"
             print(limit.report("exchange failed — closing the link"), flush=True)
+        elif unsent:
+            ended = unsent
+            closed = ""
         elif complete:
             ended = "the exchange finished"
             print("mail: exchange complete — closing", flush=True)
         elif leaving.requested and modem.connected:
             ended = "the operator closed the link before the exchange finished"
-            print("mail: operator QRT — closing the link", flush=True)
+            leaving.notice()
             # Only the frame on the air is waited for. What the gateway has not
             # taken whole stays in the outbox.
             client.leave()
@@ -494,7 +512,7 @@ def _run_mail(args, modem) -> int:
                 modem.disconnect(discard=True)
         # The protocol owns the repeat budget. An answer to a peer's close
         # also leaves an ID due after the peer has had time to identify.
-        while ((modem.connected or getattr(modem, "identification_holds_channel", False))
+        while ((modem.connected or getattr(modem, "finishing", False))
                and not leaving.overdue):
             time.sleep(0.2)
         if leaving.requested and not modem.connected and getattr(modem, 'ended', 'disconnect') == 'disconnect':
@@ -503,14 +521,13 @@ def _run_mail(args, modem) -> int:
             ended += closed
         elif closing:
             ended += f" and {args.call.upper()} did not answer the disconnect"
-        clean = client.linked and complete and (not isinstance(session, B2FSession)
-                                                or len(session.sent_mids) == len(args.mail_send or ()))
+        clean = client.linked and complete and not unsent
         return 0 if clean else 1
     finally:
         unwinding = sys.exc_info()[1]
         try:
             modem.stop()
-            print(f"session ended: {ended}", flush=True)
+            mail_end(ended)
             client.finish(args.mail_out)
         except BaseException:
             if unwinding is not None and not isinstance(unwinding, Exception):
@@ -536,8 +553,10 @@ def _radio_modem(args, *, descriptor=None):
     dial/channel is given and starts the receive stream."""
     from ..arq.modem import BesraModem
     from ..burst.known import Known
-    from ...core.occupied import FILTER_HZ
-    from ...core.rigs import RIGS, mode_passband
+    from ...core import audio_copy
+    from ...core.dialcheck import packet
+    from ...core.rig import RigError
+    from ...core.rigs import RIGS
     from ..radio import Rig, RadioLink, center_to_dial
 
     import signal
@@ -607,29 +626,17 @@ def _radio_modem(args, *, descriptor=None):
             raise SystemExit(
                 f"NOT KEYING: --radio {args.radio} with no --channel or --dial "
                 f"-- the dial would be whatever the rig was last left on")
-        # The QSY gate, in shrike's shape: set the dial, read it back, and
-        # refuse to key when the rig does not report the frequency that was
-        # asked for. On 2026-08-13 four attempts went out on whatever dial
-        # the previous run left — across the PACTOR channels — while the log
-        # printed the dial besra *wanted*; it was caught at the rig,
-        # twice, and nothing in any log would have. An unreadable
-        # answer refuses too, where shrike proceeds unverified: an
-        # unreadable rig is not a verified dial, and unlike the model read
-        # above — which netrigctl legitimately hides — the frequency read
-        # passes through the daemon, so "nothing" here means nobody is
-        # talking to the radio. Transmitting on an unintended frequency is
-        # outside the operator's requested placement, so this refusal is
-        # unconditional: there is no flag past it.
-        got = rig.qsy(dial)
+        try:
+            got = packet(rig, dial, RIGS[args.radio])
+        except RigError as exc:
+            raise SystemExit(f"NOT KEYING: {exc}") from exc
         if got is None or abs(got - dial) > band.QSY_TOLERANCE_HZ:
             raise SystemExit(
                 f"QSY FAILED: asked {dial} Hz, rig reports "
                 f"{got if got is not None else 'nothing readable'} "
                 f"-- not keying")
         rig.asked_hz = dial
-        # Mode AFTER frequency: the FT-891 keeps a mode per band, so a band
-        # jump can restore whatever the new band was last left in.
-        rig.set_mode(RIGS[args.radio]["mode"], mode_passband(RIGS[args.radio], FILTER_HZ))
+        audio_copy.dial_hz = got
     from hfmodem.core.recording import resolve_recording
     selected = getattr(args, 'recording_selection', None) or resolve_recording(
         args.recording, no_record=args.no_record, record=args.record)

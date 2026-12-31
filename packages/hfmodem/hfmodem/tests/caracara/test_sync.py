@@ -47,6 +47,16 @@ def test_an_over_in_noise_is_timed_and_tuned(tune):
     assert abs(found.starts[-1] - 7777 - (2 * FRAMES - 1) * SYMBOL) < 8 * SYMBOL
 
 
+def test_noise_louder_beside_an_over_leaves_it_within_reach():
+    _, x = over(seed=5, lead=16000)
+    noise = np.fft.fft(np.random.default_rng(6).normal(size=(len(x), 2)) @ np.array([1, 1j]))
+    hz = np.fft.fftfreq(len(x), 1 / RATE)
+    noise = np.fft.ifft(np.where((hz > 1900) & (hz < 2300), noise, 0))
+    [found] = overs(x + noise * np.std(x[16000:40000]) / np.std(noise))
+    assert found.ended
+    assert abs(np.median(found.offset)) < 2.1 * RATE / 128
+
+
 def test_two_overs_are_told_apart():
     a, b = over(seed=1, tune=20.)[1], over(seed=2, tune=-15.)[1]
     first, second = overs(np.concatenate([a, b]))

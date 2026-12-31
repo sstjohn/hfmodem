@@ -8,7 +8,7 @@ import pytest
 
 from hfmodem.sabir.fec import CODES, QCLDPC
 from hfmodem.sabir.frame import FrameCodec
-from hfmodem.sabir.dsp import Constellation
+from hfmodem.sabir.dsp import Constellation, fading
 from hfmodem.sabir.phy import GEARS, Phy
 from hfmodem.sabir.phy.modem import FS
 from hfmodem.sabir.sim.m2 import Rung, add_noise_snr3k, notch, rung_fer
@@ -212,3 +212,113 @@ def test_tx_mask_capacity_and_roundtrip():
                             tx_mask=tx_mask)
     got, _ = fc.decode(llr)
     assert got == payload
+
+
+@pytest.mark.parametrize("delay", [72, 96, 109])
+def test_wide_pilots_resolve_two_moving_paths(delay):
+    phy = Phy(GEARS["fast"])
+    mask = phy.lattice_mask(137)
+    k = np.arange(mask.shape[1])
+    t = np.arange(len(mask))[:, None] * (phy.n_fft + phy.cp) / FS
+    direct = np.exp(2j * np.pi * (0.4 * t - 48 * k / phy.n_fft))
+    echo = np.exp(-2j * np.pi * (0.6 * t + (48 + delay) * k / phy.n_fft))
+    h = direct + echo
+    rng = np.random.default_rng(delay)
+    received = np.where(mask, h, h * rng.choice([1j, -1j], size=h.shape))
+    est = fading.track_paths(received, mask, phy.pilot_value, False)
+    restored = est.H * np.exp(1j * est.common_phase[:, None])
+    assert np.mean(abs(restored[~mask] - h[~mask]) ** 2) < 0.015
+
+
+def test_fast_words_survive_a_two_ms_echo():
+    rung = Rung("fast", n_codewords=8)
+    rng = np.random.default_rng(812)
+    payload, tx, ns = rung.frame(rng)
+    t = np.arange(tx.size) / FS
+    y = tx + np.exp(2j * np.pi * t) * np.roll(tx, 96)
+    rx = Phy.from_audio(Phy.to_audio(y))
+    _, llr, result = rung.phy.receive(rx, n_symbols=ns, dd=1)
+    assert result.n_symbols == ns
+    assert rung.fc.decode(llr)[0] == payload
+
+
+@pytest.mark.parametrize("name,ppm,snr,minimum", [
+    ("max", -100, 19, 54),
+    ("max", 100, 19, 54),
+    ("fast", 0, 22, 36),
+])
+def test_wide_frame_with_clock_skew_or_diffuse_echoes(name, ppm, snr, minimum):
+    from hfmodem.sabir.arq import ArqConfig, LinkModem, profiles
+
+    modem = LinkModem(ArqConfig())
+    profile = profiles.PROFILES[name]
+    codec = modem.fsm.profile_codec(name)
+    rng = np.random.default_rng(233)
+    chunks = [rng.bytes(codec.data_bytes) for _ in range(profile.frame_cws)]
+    tx, ns = modem.encode_body(profile, np.stack([codec.encode_cw(c) for c in chunks]))
+    if ppm:
+        samples = np.arange(tx.size)
+        y = np.interp(samples / (1 + ppm * 1e-6), samples, tx)
+    else:
+        delays = np.arange(0, 193, 4)
+        power = np.exp(-delays / (0.00055 * FS))
+        y = np.zeros_like(tx)
+        for d, gain in zip(delays, np.sqrt(power / power.sum())):
+            y += gain * tap_process(tx.size, FS, 1, rng=rng) * np.roll(tx, d)
+
+    noise = rng.normal(size=y.size) * np.sqrt(FS / 6000 * 10 ** (-snr / 10))
+    rx = Phy.from_audio(Phy.to_audio(y) + noise)
+    rows, _ = modem.decode_body(profile, rx, ns, profile.frame_cws)
+    got, _ = codec.decode_cws(rows)
+    assert all(c is None or c == sent for c, sent in zip(got, chunks))
+    assert sum(c is not None for c in got) >= minimum
+
+
+@pytest.mark.parametrize("name", ["16qam", "64qam", "256qam"])
+def test_axis_demap_matches_full_point_search(name):
+    c = Constellation.create(name)
+    generic = Constellation("custom", c.bits_per_symbol, c.points)
+    rng = np.random.default_rng(123)
+    z = rng.standard_normal(500) + 1j * rng.standard_normal(500)
+    w = rng.uniform(0, 50, z.size)
+    np.testing.assert_array_equal(c.demodulate(z), generic.demodulate(z))
+    np.testing.assert_allclose(c.llr(z, w), generic.llr(z, w), atol=1e-11)
+
+
+@pytest.mark.parametrize("rate", list(CODES))
+def test_batched_check_messages_with_tied_minima(rate):
+    code = QCLDPC(rate, z=4)
+    rng = np.random.default_rng(101)
+    llr = rng.integers(-2, 3, (7, code.n)).astype(float)
+    llr[0] = 1
+    llr[1, :3] = [-0.0, 0.0, -0.0]
+    # Direct extrinsic update, excluding each destination in turn.
+    post = llr.copy()
+    for row in code.adj:
+        edges = row[row >= 0]
+        for dst in edges:
+            incoming = llr[:, edges[edges != dst]]
+            sign = np.where(incoming < 0, -1, 1).prod(axis=1)
+            post[:, dst] += code.norm * sign * abs(incoming).min(axis=1)
+    first = code.syndrome_ok(llr < 0)
+    expected = np.where(first[:, None], llr, post) < 0
+    hard, ok, iters = code.decode(llr, max_iter=2)
+    np.testing.assert_array_equal(hard, expected)
+    np.testing.assert_array_equal(ok, code.syndrome_ok(expected))
+    np.testing.assert_array_equal(iters, np.where(first, 1, 2))
+
+
+def test_prefix_recovers_an_offset_outside_the_pilot_capture_range(monkeypatch):
+    from dataclasses import replace
+
+    rung = Rung("fast", n_codewords=8)
+    payload, tx, ns = rung.frame(np.random.default_rng(740))
+    offset = 27.0
+    rx = tx * np.exp(2j * np.pi * offset * np.arange(tx.size) / FS)
+    detector = rung.phy.detector
+    det = detector.detect(rx)
+    # A 2 ms path mismatch between chirps adds about 11 Hz to the result.
+    monkeypatch.setattr(detector, "detect", lambda _: replace(det, coarse_cfo_hz=offset + 11))
+    _, llr, result = rung.phy.receive(rx, n_symbols=ns, dd=1)
+    assert result.cfo_hz == pytest.approx(offset, abs=0.5)
+    assert rung.fc.decode(llr)[0] == payload

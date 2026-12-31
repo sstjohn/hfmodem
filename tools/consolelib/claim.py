@@ -15,6 +15,7 @@ from hfhost.lifecycle import on_windows_worker
 from hfmodem.core import claim as hardware
 from hfmodem.core import coexist, posix
 from hfmodem.core.native import NativeChild, REAP_GRACE_S
+from hfmodem.core.progress import elapsed
 from hfmodem.core.rigs import CAT_BACKENDS
 from hfmodem.shrike import p4c2generated
 from hfmodem.station import client as station_client, handover
@@ -807,12 +808,12 @@ def spacing_note(mode, call, now):
         ended = logbook.moment(record.get('ended_utc') or record['started_utc'])
         answered = bool((record.get('verdict') or {}).get('reached'))
         since = (now - ended).total_seconds()
-        said = (f'  {record["arm"]} ended {since:.0f}s ago and '
+        said = (f'  {record["arm"]} ended {elapsed(since)} ago and '
                 f'{"answered" if answered else "did not answer"}')
         if rule is None:
             return counted(said + '.')
         wait = rule['after_an_answered_arm_s'] if answered else rule['after_an_unanswered_arm_s']
         return counted(said + '; ' + (
-            f'{wait - since:.0f}s short of the {wait}s that has worked at {call}.'
-            if since < wait else f'past the {wait}s that has worked there.'))
+            f'{elapsed(wait - since)} short of the {elapsed(wait)} that has worked at {call}.'
+            if since < wait else f'past the {elapsed(wait)} that has worked there.'))
     return counted(None)

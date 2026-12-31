@@ -297,9 +297,9 @@ def lead(data: bytes) -> Lead | None:
     return None
 
 
-def keyed_seconds(data: bytes, baud: int = 100, copies: int = COPIES) -> float:
-    """How long the job keys: `signal`, behind its lead and gap when it has one."""
-    ahead = lead(data)
+def keyed_seconds(data: bytes, baud: int = 100, copies: int = COPIES, *, robust: bool = True) -> float:
+    """How long the job keys: `signal`, behind its lead and gap when it has one and `robust` allows it."""
+    ahead = lead(data) if robust else None
     return (ahead.seconds + rup.GAP_S if ahead else 0) + seconds(data, baud, copies)
 
 
@@ -319,10 +319,12 @@ def signal(data: bytes, baud: int = 100, copies: int = COPIES, *, amp: float = .
 @dataclass
 class Job:
     """Host bytes from `U` until the host ends the job; keyed whole once it does,
-    behind its lead when it is a PACTOR chat beacon, message or broadcast."""
+    behind its lead when it is a PACTOR chat beacon, message or broadcast. The lead
+    is 2.4 kHz wide: `robust` is False where the channel is narrower."""
     baud: int
     copies: int
     max_seconds: float | None = None
+    robust: bool = True
     data: bytearray = field(default_factory=bytearray)
     closed: bool = False
 
@@ -331,6 +333,6 @@ class Job:
             raise ValueError('CHANNEL NOT ACCEPTING DATA')
         data = bytes(self.data) + blob
         if len(data) > 65536 or (self.max_seconds is not None
-                                 and keyed_seconds(data, self.baud, self.copies) > self.max_seconds):
+                                 and keyed_seconds(data, self.baud, self.copies, robust=self.robust) > self.max_seconds):
             raise ValueError('TRANSMIT BUFFER FULL')
         self.data += blob

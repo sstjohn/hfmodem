@@ -104,6 +104,8 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.ndimage import median_filter
 
+from .occupied import FULL_BAND
+
 FS = 48000
 _FRAME_S = 4096 / 48000        # 85 ms frames, half-overlapped
 
@@ -113,19 +115,7 @@ _FRAME_S = 4096 / 48000        # 85 ms frames, half-overlapped
 # find. `tools/gwsurvey.py` read every occupancy figure it ever printed that way,
 # and correcting it moved the reading on three of the five channels in one
 # survey -- one of them from 2 of 7 windows busy to 7 of 7.
-#: The widest band judged, and it is the passband the rig is asked for --
-#: `core.occupied.FILTER_HZ` is this number, not one of its own. `_widen` clips
-#: every declared emission to it, so a top edge under the filter leaves air
-#: inside the receiver that nothing here scores: at 2700 it took 265 Hz off
-#: sabir's own 140-2860 Hz row, which is the top of what that gear is about to
-#: key, and a carrier at 2707 Hz on 7103.5 kHz read 12 Hz below the edge because
-#: the tone search could not reach its peak. The corpus puts the receiver's -6 dB
-#: point at 2906-3018 Hz across seven captures and flat to within 2 dB at 2800,
-#: and nothing is bought by stopping short of it: false-busy holds at 2 of 78
-#: verified-empty windows and false-clear at 1 of 2 for every top edge from 2700
-#: to 3200. `shape` is fenced separately by `_SKIRT_FREE` and `tone` is an excess
-#: over a LOCAL median, which subtracts a filter skirt rather than importing it.
-FULL_BAND = (400.0, 3000.0)
+
 # `shape` weighs sub-bands against each other, so it must stay off the SSB filter
 # skirts: that is where the receiver's own response is steepest, and there a small
 # AGC or tuning movement reads as a change of shape rather than of level.

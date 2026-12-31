@@ -12,9 +12,13 @@ V27 instead of the data body. The operator QRT'd at 131 s.
 Row 28: a counter, its body read or not, is answered with the bytes that
 wait (k0003 1460.011 -> 1460.937; 1534.261 -> 1535.188 `FQ\r`)."""
 from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
 
 from hfmodem.shrike import p4frame
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
+from hfmodem.shrike.p4receiver import Emission, Expect, P4Receiver, Role
 from hfmodem.shrike.p4turn import State
 from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, body, machine, word
 
@@ -142,3 +146,84 @@ def test_a_counter_after_the_granted_idle_turn_draws_the_proposal():
     assert sent.state in (State.ISS_DATA, State.ISS_DATA_ACK)
     assert sent.payload == PROPOSAL[31:31+len(sent.payload)]
     assert flight.queue.tx_acked_bytes == 31
+
+
+def empty_request():
+    flight = Flight()
+    flight.rx(ack_frame(n(173.422), b'', 0x41, header='B'), 174.25)
+    flight.key(174.347, B)
+    return flight
+
+
+def test_k4msu_empty_request_grants_the_counter_head_without_taking_source():
+    for checked in (False, True):
+        flight = empty_request()
+        turn = flight.turn
+        flight.counter(175.270, 0, read=checked)
+        p = flight.choose(176.195)
+        assert turn.can_key(p)
+        assert (p.kind, p.word, p.stream_sample) == (W, 'V27', n(176.195))
+        assert p.current_slot_accepted is checked
+        if not checked:
+            assert p.ack_identity is p.accepted_target is None
+            assert p.purpose == 'peer-grant'
+        turn.keyed()
+        assert turn.peer_watch is None and not turn._invited()
+        assert flight.queue.tx_acked_bytes == 0
+        flight.rx(ack_frame(n(176.520), b'', 0x41, header='B'), 177.35)
+        flight.key(177.445, B)
+
+
+@pytest.mark.parametrize('held', [True, False])
+def test_k4msu_empty_request_needs_a_confirmed_associated_counter(held):
+    # VE3KPG-40 12-18 99.063 was measured as a bare 260 ms word.
+    for partial, associated, extent in ((True, True, None), (False, False, None),
+                                        (False, True, .260)):
+        flight = empty_request()
+        turn = flight.turn
+        flight.rx(word('Y27', n(175.270), partial=partial, extent=extent,
+                       responds_to=turn.last.stream_sample if associated else None), 175.51)
+        p = turn.held_answer(n(176.195)) if held else flight.choose(176.195)
+        assert p is None or p.word != 'V27'
+        assert flight.queue.tx_acked_bytes == 0
+
+
+def test_k4msu_grant_keeps_the_peer_clock_and_word_through_unread_slots():
+    flight = empty_request()
+    turn = flight.turn
+    flight.counter(175.270, 0, read=False)
+    flight.key(176.195, W, 'V27')
+    grant = turn.last
+    rx = P4Receiver(FS, admitted=True, breakin=True)
+    rx.note_emission(Emission(W, Role.IRS, grant.stream_sample, .244,
+                              current_slot_accepted=False, word=grant.word),
+                     peer_request=grant.current_slot)
+    assert (rx.clock.expects, rx.clock.next_due) == (Expect.PACKET, n(176.520))
+    for i in range(1, 36):
+        due = grant.stream_sample+i*n(1.25)
+        turn.silence(due-turn.lead, answer_due=due)
+        p = turn.decide(due-turn.lead)
+        assert (p.stream_sample, p.word, p.ack_identity) == (due, 'V27', None)
+        turn.keyed()
+    assert flight.queue.tx_acked_bytes == 0
+
+
+def test_a_late_counter_field_after_the_grant_delivers_once():
+    flight = empty_request()
+    turn = flight.turn
+    delivered = []
+    turn.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *args: None)
+    head = n(175.270)
+    request = turn.last.stream_sample
+    flight.rx(word('Y27', head, responds_to=request), 175.52)
+    grant = turn.held_answer(n(176.195))
+    assert (grant.word, grant.current_slot, grant.current_slot_accepted) == ('V27', head, False)
+    assert grant.ack_identity is grant.accepted_target is None
+    turn.keyed()
+    assert delivered == []
+    field = body(head, data=b'FS Y\r', status=0).observation
+    late = RegisteredObservation(field, Registered.ENRICHED, responds_to=request)
+    flight.rx(late, 176.21)
+    flight.rx(replace(late, outcome=Registered.DUPLICATE), 176.22)
+    assert delivered == [b'FS Y\r']
+    assert flight.queue.tx_acked_bytes == 0

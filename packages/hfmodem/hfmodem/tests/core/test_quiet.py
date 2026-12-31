@@ -101,13 +101,13 @@ def test_rigctld_is_sent_nothing_that_keys(line):
 
 
 def test_what_a_retune_needs_still_goes():
-    from hfmodem.core.ftdx10 import filter_commands
+    filters = ('RF01;', 'NA00;', 'SH0021;', 'IS00+0500;')
     for command in ('AI0;', 'FA;', 'FA014105000;', 'MD0C;', 'MD0;', 'NA00;', 'SH0;', 'PC;', 'PC040;', 'TX;', 'TX0;',
-                    'TX0;TX;', 'ID;', 'VS;', 'IS0;', 'RF0;', *filter_commands()):
+                    'TX0;TX;', 'ID;', 'VS;', 'IS0;', 'RF0;', *filters):
         quiet.check_serial(command)
     for line in ('f', 'F 14105000', 'm', 'M PKTUSB 3000', 'M PKTUSB 0', 't', 'T 0', 'l RFPOWER', 'L RFPOWER 0.05',
                  'L RFPOWER 1e-05', '\\power2mW 1.0 14105000 PKTUSB', '\\dump_caps', '\\set_cache 0', '\\get_conf ptt_type', '\\send_raw ; RF0;',
-                 *('\\send_raw 0 ' + command for command in filter_commands())):
+                 *('\\send_raw 0 ' + command for command in filters)):
         quiet.check_rigctld(line)
 
 

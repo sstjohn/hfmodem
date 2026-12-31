@@ -106,11 +106,11 @@ def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, close_at=
     if unread_normal_at is not None:
         normal = rx._normal
         unread_at = unread_normal_at if isinstance(unread_normal_at, tuple) else (unread_normal_at,)
-        def unread(audio, origin, *, predicted=None):
+        def unread(audio, origin, *, predicted=None, quick=False):
             target = rx.clock.next_due if predicted is None else predicted
             if any(abs(target - at) < round(.02 * FS) for at in unread_at):
                 return None
-            return normal(audio, origin, predicted=predicted)
+            return normal(audio, origin, predicted=predicted, quick=quick)
         rx._normal = unread
 
     def feed(end):

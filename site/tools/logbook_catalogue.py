@@ -203,6 +203,8 @@ def public_outcome(entry):
         facts.append('link closed')
     elif outcome.get('link') == 'dropped':
         facts.append('link dropped')
+    elif outcome.get('link') == 'refused':
+        facts += ['call refused', 'no mail moved']
     return ' · '.join(facts)
 
 
@@ -216,6 +218,6 @@ def public_entry(entry, manifest):
                 activity=entry['activity'], startedUtc=entry['started_utc'], band=entry['band'],
                 dialHz=session.get('dial_hz'), centreHz=session.get('centre_hz'),
                 durationSeconds=manifest['duration_s'], outcome=public_outcome(entry),
-                outcomeFacts=dict(kind='mail' if entry['activity'] in ('Winlink mail', 'RadioPost mail') else 'text' if entry['activity']=='VARA chat' else 'qso', complete=True, close='acknowledged' if entry['outcome']['close'] else 'unconfirmed', **{k:entry['outcome'][k] for k in ('sent','received','delivered') if k in entry['outcome']}),
+                outcomeFacts=dict(kind='mail' if entry['activity'] in ('Winlink mail', 'RadioPost mail') else 'text' if entry['activity']=='VARA chat' else 'qso', complete=True, close='acknowledged' if entry['outcome']['close'] else 'unconfirmed', **{k:entry['outcome'][k] for k in ('sent','received','delivered','link') if k in entry['outcome']}),
                 inspectorHref=f"/examples/logbook/{entry['id']}/",
                 listenHref=f"/examples/logbook/{entry['id']}/#transport", priority=entry['priority'])

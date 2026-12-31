@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Supervised voice, FreeDV or CW contacts, with a computer-only automatic test loop."""
+"""Supervised contacts over SSB, FreeDV's RADE V2, NORA V2, PACE V1 or CW."""
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
+
+from hfmodem.contact.digital_voice import DIGITAL, MODES, net_paths
+from hfmodem.station import pskreporter
 
 from . import operator, monitor, claim
 
@@ -22,17 +27,35 @@ HOLDS = SimpleNamespace(name='voice', lock=operator.mode_root('voice') / 'arm.lo
 def parser():
     p = argparse.ArgumentParser(prog='console voice', description=__doc__)
     verbs = p.add_subparsers(dest='action', required=True)
+    from hfmodem.station.freedv_reporter import BANDS
+    digital = "FreeDV's " + ', '.join(DIGITAL.values())
+    peers = verbs.add_parser('peers', help='find stations on FreeDV Reporter or HamDV')
+    peers.add_argument('--waveform', type=operator.waveform_name, choices=tuple(DIGITAL), required=True,
+                       help=digital)
+    peers.add_argument('--station', help='station TOML for distance and bearing')
+    peers.add_argument('--band', type=int, metavar='M', choices=[m for _, _, m in BANDS],
+                       help='this band only, in metres')
+    peers.add_argument('--all', action='store_true', help='include other modes and stations with no mode')
+    peers.add_argument('--json', action='store_true', help='print the list as JSON')
     for name in ('fly', 'test', 'monitor', 'levels', 'channel'):
-        sub = verbs.add_parser(name, help={'fly': 'supervised RTS-keyed voice, FreeDV or CW',
+        sub = verbs.add_parser(name, help={'fly': 'supervised RTS-keyed SSB, digital voice or CW',
             'test': 'speakers and microphone, no CAT/PTT', 'monitor': 'receive only',
             'levels': 'render CQ through the TX filter to a WAV',
             'channel': 'offline loaded-word packet experiment, no devices or rig'}[name])
         sub.add_argument('--station', help='station TOML (default HFMODEM_STATION or station.toml)')
+        if name == 'fly':
+            sub.add_argument('--mic', nargs='?', const='', metavar='NAME',
+                             help='Space talks through the default microphone or the one named; list names them')
         if name in ('fly', 'monitor'):
             from hfmodem.core.rfgain import add_choice
             add_choice(sub)
+            sub.add_argument('--freedv-reporter', action=argparse.BooleanOptionalAction, default=None,
+                             help='publish on FreeDV Reporter for this run (default [freedv_reporter] report)')
+            sub.add_argument('--hamdv', action=argparse.BooleanOptionalAction, default=None,
+                             help='publish your callsign, grid, dial and digital voice receptions on the public HamDV map')
+            pskreporter.add_choice(sub)
             sub.add_argument('--hear', nargs='?', const='', metavar='NAME',
-                             help='play clean SSB voice on the default output or the one named')
+                             help='play clean SSB or decoded digital speech on the default output or the one named')
         if name in ('fly', 'test', 'monitor'):
             from hfmodem.core.recording import add_recording_argument
             add_recording_argument(sub)
@@ -50,8 +73,8 @@ def parser():
         sub.add_argument('--phonetics', choices=('nato', 'alternate', 'varied'),
                          help='callsign pronunciation: NATO, niner/sugar, or a random mix')
         sub.add_argument('--voice', help='stock Kokoro voice name (default am_michael)')
-        sub.add_argument('--waveform', choices=('voice', 'freedv', 'cw'), default='voice',
-                         help='speech on SSB, speech over FreeDV, or CW, with the same contact loop')
+        sub.add_argument('--waveform', type=operator.waveform_name, choices=('voice', *DIGITAL, 'cw'), default='voice',
+                         help=f"SSB, {digital} or CW. Digital voice listens for all available digital modes")
         sub.add_argument('--cw-wpm', type=float, default=20., help='CW speed in words a minute (default %(default)g)')
         sub.add_argument('--cw-tone', type=float, default=700., metavar='HZ', help='CW audio tone (default %(default)g)')
         sub.add_argument('--log', help='session directory (contains WAVs, scripts and provenance)')
@@ -123,10 +146,47 @@ def parser():
     return p
 
 
+def peers(args):
+    from hfmodem.core.config import load
+    from hfmodem.station.freedv_reporter import HamDV, Reporter, clipped
+    path = Path(args.station or operator.station_file()).expanduser()
+    grid = load(path).station.grid if args.station or path.is_file() else ''
+    mode = MODES[args.waveform]
+    client = (HamDV(mode=mode.spotted) if mode.hamdv else Reporter()).start()
+    try:
+        if not client.ready.wait(4):
+            raise RuntimeError(f'{client.title} did not answer.')
+        rows, others = client.roster.peers(args.band, show_all=args.all)
+    finally:
+        client.close()
+    now = datetime.now(timezone.utc)
+    if args.json:
+        print(json.dumps(dict(other_modes=others, peers=[
+            {k: v for k, v in asdict(p).items() if k != 'sid'} | p.details(grid, now) for p in rows])))
+        return 0
+    width = shutil.get_terminal_size().columns
+    print(f'{client.title}  {len(rows)} listed  |  {others} in other or unknown modes')
+    previous = None
+    for peer in rows:
+        if peer.freq != previous:
+            previous = peer.freq
+            print(f'{previous / 1e6:.6f} MHz' if previous else 'Dial unknown')
+            print(('Mode    ' if args.all else '') + '   Call       Miles / brg   Last TX   Version / message')
+        prefix = f'{peer.mode or "-":7} ' if args.all else ''
+        print(clipped(prefix + peer.line(grid, now, width), width))
+    return 0
+
+
 def settings(args):
     from hfmodem.core.config import load
     cfg = load(args.station or operator.station_file(), rig_name=args.rig)
     overrides = {}
+    if getattr(args, 'mic', None) is not None:
+        if args.waveform == 'cw':
+            raise ValueError('--mic needs SSB or digital voice')
+        overrides['mic'] = args.mic
+    elif args.action != 'fly' or args.waveform == 'cw':
+        overrides['mic'] = None
     args.automatic_drive = args.drive is None and cfg.voice.drive is None
     if args.compression is not None:
         if args.waveform != 'voice':
@@ -209,13 +269,11 @@ def session_power(cat, cfg, scale=None):
 
 
 def radio(session, dial):
-    from hfmodem.core.dialcheck import hold_station_dial
-    from hfmodem.core.rig import Cat, Rig, RigError
+    from hfmodem.core.rig import Cat, Rig
     from hfmodem.core import keying
-    from hfmodem.core.ftdx10 import filter_commands
     from hfmodem.core.regulatory import Control
-    from hfmodem.contact.radio import FTDX10_AGC, FTDX10_ROUTE, sideband, verify, voice_mode, write_raw
-    cfg, side = session.cfg, sideband(session, dial)
+    from hfmodem.contact.radio import FTDX10_AGC
+    cfg = session.cfg
     cat_keying = cfg.rig.ptt.backend == 'cat'
     if cfg.rig.ptt.backend not in ('cat', 'vox') and not cfg.rig.ptt.port:
         raise ValueError('[rig.ptt] port is unset; select the configured rig or set its RTS port.')
@@ -244,33 +302,90 @@ def radio(session, dial):
     # Arming reads the line back low, which only an open one can answer. No proof keying.
     line.open()
     report = session.rig.arm(prove_ptt=False)
+    readback = tune_flight(session, dial)
+    session.event('rig_ready', report=str(report), notes=notes, readback=readback)
+
+
+def tune_flight(session, dial):
+    from hfmodem.core import dialcheck
+    from hfmodem.core.rig import RigError
+    from hfmodem.core.cat import RigctldCat
+    from hfmodem.core.rigs import RIGS
+    from hfmodem.contact.radio import (FTDX10_AGC, FTDX10_ROUTE, Receiver, receive_filter, sideband,
+                                      verify, voice_agc, voice_mode)
+    cfg, side, cat = session.cfg, sideband(session, dial), session.rig.cat
+    profile = RIGS[cfg.selected_rig]
+    generic = cfg.selected_rig == 'generic'
+    if session.rig.keyed:
+        raise RigError('Cannot tune during transmission')
+
     def ask(line):
-        """A setting that Hamlib does not have for every radio."""
         try:
-            cat.command(line)
+            return cat.command(line)
         except RigError as refused:
-            if cfg.selected_rig != 'generic':
+            if not generic:
                 raise
             print(f'warning: {line.lstrip("L ")} is not set by CAT on this radio; check it by hand ({refused})', flush=True)
-    if not cat_keying:
+
+    def level(name, wanted):
+        def read():
+            try:
+                return float(RigctldCat._reading(cat.command(f'l {name}'), 'Level Value'))
+            except (RigError, ValueError):
+                return None
+        if read() != wanted:
+            ask(f'L {name} {wanted:g}')
+            actual = dialcheck.settle(read, lambda value: value == wanted)
+            if actual != wanted:
+                print(f'warning: check {name} on the radio.', flush=True)
+
+    def vfo():
+        try:
+            return RigctldCat._field(cat.command('v'), 'VFO')
+        except RigError:
+            return None
+
+    selected = vfo()
+    if cfg.rig.ptt.backend != 'cat' and selected not in ('VFOA', 'Main'):
         ask('\\set_vfo VFOA')
-    # Tune before setting mode/filter/routing: crossing a band can recall the
-    # radio's saved settings. Rig.tune takes a centre; this CLI takes the dial.
-    session.rig.tune(dial + 1500)
+        selected = vfo()
+    ready = dict(vfo=selected, dial=session.rig.tune(dial + 1500))
+    exchange = dialcheck.raw_exchange(cat)
+
+    def confirm():
+        ready['dial'] = dialcheck.hold_station_dial(session.rig, dial) or session.rig.dial()
+
     if cfg.selected_rig == 'ftdx10':
-        write_raw(cat, 'MD08;' if side == 'LSB' else 'MD0C;')
-        width, roof = filter_commands(dict(rx_width_hz=3000, roofing_hz=3000))
-        write_raw(cat, width)
-        write_raw(cat, roof)
-        write_raw(cat, 'NA00;')
-        for item, value in FTDX10_ROUTE.items():
-            write_raw(cat, f'EX{item}{value};')
-        write_raw(cat, 'RT0;')
-        write_raw(cat, 'XT0;')
+        code = '8' if side == 'LSB' else 'C'
+        ready['MD0'] = dialcheck.raw_mode(exchange, code, confirm)
+        route = {'EX' + k: v for k, v in FTDX10_ROUTE.items()}
+        route.update(RT='0', XT='0', GT0=FTDX10_AGC[voice_agc(session)])
+        ready.update(dialcheck.registers(exchange, [(k, v, v) for k, v in route.items()]))
     else:
-        cat.set_mode('PKTUSB' if cat_keying and cfg.selected_rig != 'generic' else voice_mode(cfg, dial, side), 3000)
-    hold_station_dial(session.rig, dial)     # The mode change can have moved it.
-    ask(f'L AGC {cfg.voice.voice_agc}')
+        def read():
+            try:
+                return cat.mode()
+            except RigError:
+                if not generic:
+                    raise
+
+        def write(name, width):
+            if cat.set_mode(name, width) is False and not generic:
+                raise RigError(f'Radio refused {name}')
+
+        name = voice_mode(cfg, dial, side)
+        width = 0 if profile.get('rx_filters') else 3000
+        def passes(hz):
+            from hfmodem.contact.radio import listening_edges
+            from hfmodem.core.rxwidth import Filter
+            wave = getattr(session, 'waveform', None)
+            return wave and wave.digital and hz and Filter(hz, 0, None).passes(*listening_edges(session))
+
+        actual = dialcheck.mode(name, width, read, write, after=confirm, accepts=passes)
+        ready['mode'] = actual.raw_response if actual else ''
+        level('AGC', voice_agc(session))
+    if profile.get('rx_filters'):
+        ready['filter'] = receive_filter(session, exchange, profile)
     if cfg.rig.power_w is not None or cfg.rig.power_clamp_w is not None:
         from hfmodem.core.cat import power_scale
         from .station import radio_facts
@@ -279,11 +394,99 @@ def radio(session, dial):
         if not scale:
             print('warning: full power is unknown. Check the power on the radio.', flush=True)
         elif (watts := session_power(cat, cfg, scale)) is not None:
-            ask(f'L RFPOWER {watts / scale:g}')
+            if cfg.selected_rig == 'ftdx10':
+                value = f'{round(watts):03d}'
+                ready.update(dialcheck.registers(exchange, [('PC', value, value)]))
+            else:
+                level('RFPOWER', watts / scale)
             session.tx_power_w = watts
     session.radio_check = lambda: verify(session)
-    readback = session.radio_check()
-    session.event('rig_ready', report=str(report), notes=notes, readback=readback)
+    result = verify(session, ready=ready)
+    if profile.get('rx_filters') and not getattr(session, 'filters', None):
+        session.filters = Receiver(session)
+        session.filters.next_read = time.monotonic() + 2
+    return result
+
+
+def automatic_drive(session):
+    cfg = session.cfg
+    drive = cfg.contact_drive(power_w=session.tx_power_w)
+    if drive is not None:
+        session.cfg = replace(cfg, voice=replace(cfg.voice, drive=drive))
+
+
+def tune_monitor(hz, descriptor, *, digital=True):
+    from . import rigsource
+    read = rigsource.tune(hz, descriptor=descriptor)
+    if digital and read.mode and read.mode not in ('USB', 'PKTUSB', 'DATA-U'):
+        raise RuntimeError(f'Digital voice needs USB. Read {read.mode}.')
+
+
+def join_reporter(session, args):
+    from hfmodem.station.freedv_reporter import HamDV, Reporter
+    cfg = session.cfg
+    station = cfg.station
+    modes = session.waveform.modes or MODES
+    chosen = session.waveform.name
+    for setting, kind in [('freedv_reporter', Reporter), ('hamdv', HamDV)]:
+        names = [key for key, mode in modes.items() if mode.hamdv == (kind is HamDV)]
+        if not names:
+            continue
+        config = getattr(cfg, setting)
+        override = getattr(args, setting, None)
+        publish = config.report if override is None else override
+        if chosen not in names and not publish:
+            continue
+        options = {}
+        if kind is HamDV:
+            initial = chosen if chosen in names else names[0]
+            options = dict(mode=modes[initial].spotted, modes=tuple(modes[key].spotted for key in names))
+        client = kind(call=station.mycall if publish else '', grid=station.grid,
+                      rx_only=session.monitor or not station.transmit, dial=session.dial_hz,
+                      message=config.message, **options)
+        session.reporters.update(dict.fromkeys(names, client))
+        if client.publishing or kind is Reporter:
+            client.start()
+        if publish and not client.publishing:
+            print(f'{client.title} needs a call sign, grid and dial. Viewing only.', flush=True)
+
+
+def monitor_filters(session, selection, descriptor, gain):
+    from hfmodem.contact.radio import Receiver
+    from . import station
+
+    @contextmanager
+    def window():
+        with gain.dial.lock if gain else nullcontext():
+            with station.driver_session(selection, descriptor=descriptor) as cat:
+                yield cat
+
+    if selection.RIG_PROFILE.get('rx_filters') and not station.without_cat(selection):
+        session.filters = Receiver(session, window)
+        session.filters.update(tune=True)
+
+
+def let_tune(session, args, descriptor, gain):
+    digital = session.waveform.name in DIGITAL
+
+    def tune(hz):
+        if session.monitor:
+            if gain:
+                with gain.dial.lock:
+                    tune_monitor(hz, descriptor, digital=digital)
+                    gain.dial.hz = hz
+            else:
+                tune_monitor(hz, descriptor, digital=digital)
+            if session.filters:
+                session.filters.update(tune=True)
+        else:
+            tune_flight(session, hz)
+            if args.automatic_drive:
+                automatic_drive(session)
+            if gain:
+                gain.dial.hz = hz
+
+    session.tune_radio = tune
 
 
 def listening(tap, receiver):
@@ -300,15 +503,17 @@ def listening(tap, receiver):
 
 
 def run(argv):
+    args = parser().parse_args(argv)
+    if args.action == 'peers':
+        return peers(args)
     from hfmodem.contact.runtime import Session, model_hashes, write_wav
     from hfmodem.contact import terminal
     from hfmodem.contact.waveforms import select_waveform
     from hfmodem.contact.facts import facts_from
     from hfmodem.core.band import AMATEUR_HF_BANDS
     from hfmodem.core.rig import unkey_on_signal
-    args = parser().parse_args(argv)
-    if getattr(args, 'hear', None) is not None and (args.waveform != 'voice' or getattr(args, 'wav', None)):
-        raise ValueError('--hear needs live SSB voice')
+    if getattr(args, 'hear', None) is not None and (args.waveform == 'cw' or getattr(args, 'wav', None)):
+        raise ValueError('--hear needs live SSB or digital voice')
     cfg = settings(args)
     if args.action == 'channel':
         if args.waveform != 'voice' or args.dial is not None or args.input or args.output or args.preview_output:
@@ -388,11 +593,16 @@ def run(argv):
     if live and not cfg.station.transmit:
         raise ValueError('[station] transmit = false; voice fly cannot key')
     if live and not args.dry_run and not sys.stdin.isatty():
-        raise ValueError('voice fly needs an interactive terminal; Enter approves each over')
+        raise ValueError('voice fly needs an interactive terminal')
     nets = None
-    if args.waveform == 'freedv':
-        from hfmodem.caracara import weights
-        nets = weights.found(weights.place(cfg.voice.freedv_nets))
+    if args.waveform in DIGITAL:
+        nets = net_paths(cfg.voice, args.waveform)
+        if args.waveform == 'norav2' and args.action != 'monitor':
+            from hfmodem.caracara.nora.text import encode
+            encode(own_call, cfg.station.grid[:4] or None)
+        if args.waveform == 'pacev1' and args.action != 'monitor':
+            from hfmodem.caracara.pace.text import numbers
+            numbers(own_call)
     if live and dial is None:
         from . import rigsource
         with monitor.every_lock(env={'HFMODEM_STATION': args.station} if args.station else None) as descriptor:
@@ -422,11 +632,14 @@ def run(argv):
         output=args.output if test else args.output or cfg.audio.output,
         cq=script.cq(own_call))
     if nets:
-        plan['nets'] = str(nets)
+        plan['nets'] = str(nets[args.waveform])
+        plan['receive_nets'] = {key: str(path) for key, path in nets.items()}
+        plan['emission'] = dict(designator=waveform.designator, audio_hz=waveform.emission_edges(dial))
     if live and args.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
-    if not cfg.voice.language_model or (args.waveform != 'cw' and (not cfg.voice.recognition_model or not cfg.voice.synthesis_model)):
+    need_asr = cfg.voice.mic is None and not cfg.voice.recognition_model
+    if not cfg.voice.language_model or (args.waveform != 'cw' and (need_asr or not cfg.voice.synthesis_model)):
         raise ValueError('Contact models are unset. Configure [voice] language_model and, for voice, '
                          'local speech models via --models MANIFEST or [voice] paths.')
     if not replay and args.action != 'levels':
@@ -474,9 +687,13 @@ def run(argv):
                     session.prepare_audio()
                     radio(session, dial)
                     if args.automatic_drive:
-                        drive = cfg.contact_drive(power_w=session.tx_power_w)
-                        if drive is not None:
-                            session.cfg = replace(cfg, voice=replace(cfg.voice, drive=drive))
+                        automatic_drive(session)
+                elif args.action == 'monitor' and args.waveform in DIGITAL and not replay:
+                    from . import rigsource
+                    if dial:
+                        tune_monitor(dial, descriptor)
+                    else:
+                        dial = session.dial_hz = rigsource.read_dial(descriptor=descriptor).hz
                 elif args.action == 'monitor' and dial and not replay:
                     from . import rigsource
                     rigsource.tune(dial, descriptor=descriptor)
@@ -487,21 +704,47 @@ def run(argv):
                     choice = enabled(cfg, args.rf_gain)
                     selection = station.resolve_selection(cfg.selected_rig, environ=dict(
                         os.environ, HFMODEM_STATION=str(args.station or operator.station_file())))
+                    if (session.monitor and not dial and args.waveform == 'voice'
+                            and selection.RIG_PROFILE.get('rx_filters') and not station.without_cat(selection)):
+                        dial = session.dial_hz = rigsource.read_dial(descriptor=descriptor).hz
                     if choice or rfgain.path(selection).exists():
                         hz = dial or rigsource.read_dial(descriptor=descriptor).hz
                         gain = rfgain.Monitor(selection, descriptor, monitor.Cat(hz, descriptor),
                                               session=session, record=plan).start(held, choice)
                         if gain:
                             session.receiver = gain.voice
-                    if args.hear is not None:
-                        from . import hear
-                        inputs = {plan['input'], cfg.audio.input or plan['input']}
-                        outputs = {plan['output'], cfg.audio.output or plan['output']}
+                if (live and args.waveform != 'cw') or args.waveform in DIGITAL or getattr(args, 'hear', None) is not None:
+                    from . import hear
+                    inputs = {plan['input'], cfg.audio.input or plan['input']}
+                    outputs = {plan['output'], cfg.audio.output or plan['output']}
+                    if live:
+                        from functools import partial
+                        if cfg.voice.mic in (None, 'list'):
+                            session.list_inputs = partial(hear.microphone, None, inputs, outputs)
+                        else:
+                            session.microphone = partial(hear.microphone, cfg.voice.mic, inputs, outputs)
+                    if args.waveform in DIGITAL:
+                        if test or replay:
+                            inputs, outputs = {cfg.audio.input} - {None, ''}, {cfg.audio.output} - {None, ''}
+                        name = getattr(args, 'hear', None)
+                        session.speakers = hear.Speakers(session, args.preview_output if test or replay else name,
+                                                         inputs, outputs)
+                        if name is not None:
+                            session.speakers.toggle()
+                    elif args.hear is not None:
                         tap = held.enter_context(hear.listen(args.hear, inputs, outputs, clean=True))
                         session.receiver = listening(tap, session.receiver)
-                    if live and (gain or args.hear is not None):
-                        held.callback(session.finish_playback, cancelled=True)
+                if live and (gain or args.hear is not None):
+                    held.callback(session.finish_playback, cancelled=True)
                 session.start_audio()
+                if (live or session.monitor) and not replay:
+                    if session.monitor and session.dial_hz and args.waveform != 'cw':
+                        monitor_filters(session, selection, descriptor, gain)
+                    let_tune(session, args, descriptor, gain)
+                    if args.waveform in DIGITAL:
+                        from . import harrier
+                        join_reporter(session, args)
+                        session.spots = held.enter_context(harrier.offering(args.pskreporter, cfg))
                 if live and gain:
                     gain.ready.wait(2.5)
                 terminal.run(session)

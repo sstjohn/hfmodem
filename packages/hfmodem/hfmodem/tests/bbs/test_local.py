@@ -66,6 +66,7 @@ class _DeadlineCore:
         self.clock = _Clock()
         self.session = SimpleNamespace(id='local-generation', state='lobby', paused=False)
         self.message_ui = SimpleNamespace(busy=False)
+        self.mail = SimpleNamespace(busy=False)
         self.event = event
         self.delivered = []
         self.inputs = []

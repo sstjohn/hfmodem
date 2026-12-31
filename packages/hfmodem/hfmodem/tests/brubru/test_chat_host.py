@@ -33,6 +33,8 @@ def sent(link):
 
 def test_a_caller_on_an_ssid_is_reported_and_spoken_to_at_once(desk):
     link, runtime, events = desk
+    reports = []
+    runtime._attachment.host.told = lambda way, text: reports.append((way, text))
     runtime.do('MYCALL W9SSJ W9SSJ-1')
     runtime.do('LISTEN ON')
     runtime.send_frame(raw('K1ABC-7', 'W9SSJ-1', 0x3F, via=('N0DIG',)))
@@ -44,6 +46,10 @@ def test_a_caller_on_an_ssid_is_reported_and_spoken_to_at_once(desk):
     runtime.send_frame(raw('K1ABC-7', 'W9SSJ-1', 0x20, b'B\r', via=('N0DIG',)))
     wait(lambda: ('data', b'B\r') in events)
     assert events[3:] == [('line', 'BUFFER 3'), ('line', 'BUFFER 0'), ('data', b'B\r')]
+    runtime.write(b'back')
+    assert sent(link).info == b'back'
+    assert [(way, line.split(' ack=')[1].strip()) for way, line in reports if ' ack=' in line] == [
+        ('rx', '3'), ('tx', '2')]
 
 
 def test_a_call_goes_through_digipeaters_and_a_refused_frame_is_tried_again(desk):

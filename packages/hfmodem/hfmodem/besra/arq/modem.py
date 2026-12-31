@@ -79,6 +79,8 @@ class _ObserverAdapter:
                 self.modem._use_bandwidth(*self.modem._arqbw)
             else:
                 self.modem._settled = None
+                if self.modem._burst is not None:
+                    self.modem._burst.forget_close()
         self._obs.modem_newstate(state)
 
     def connected(self, remote: str, bw: int) -> None:
@@ -166,7 +168,7 @@ class BesraModem(ModemCore):
         self.attended = False
         self.automatic_id = True
         self._closing_id = None
-        #: When the ID owed since an abort may go out, and whose. Unlike `_closing_id` it
+        #: When a deferred ID may go out, and whose. Unlike `_closing_id` it
         #: holds nothing up: a call may go ahead of it, and the call's own ID then does.
         self._owed_id = None
         self._fskonly = False
@@ -511,9 +513,22 @@ class BesraModem(ModemCore):
         """Not during a pause, nor between tries of one the station refused."""
         if self.quiet:
             return False
+        if self._burst is not None and self._burst.answering_close:
+            if self._burst.keys_next:
+                return True
+            if self._owed_id is not None:
+                return self._last_sent == 'BurstEnd'
         if self._owed_id is not None:
             return self._burst is None or not self._burst.abort_waits
         return self._closing_id is not None and self._id_refusal is None
+
+    @property
+    def finishing(self) -> bool:
+        """Whether a program with no more calls to make should stay for the closing ID.
+        After a Burst goodbye a new call may go ahead of that ID, so it holds no channel."""
+        return self.identification_holds_channel or (
+            self._owed_id is not None and not self.quiet
+            and self._burst is not None and self._burst.answering_close)
 
     @property
     def quiet(self) -> bool:
@@ -660,16 +675,17 @@ class BesraModem(ModemCore):
         else:
             self._closing_id = self._id_refusal = None
 
-    def _identify_on_close(self, reason, after=5.):
+    def _identify_on_close(self, reason):
         if not self.automatic_id and self._cwid == 'FALSE':
             return
         identity = self._identity
         if reason in ('peer_disc', 'peer_abort'):
-            # END precedes the caller's immediate ID. The supplied Windows
-            # implementation schedules its own final ID five seconds later.
-            # Physical channel/timing qualification remains a separate gate;
-            # the station arbiter enforces ownership, not channel occupancy.
-            self._closing_id = (min(self._clock + after, self._id_limit), identity)
+            # Give the closer the first ID. A Burst reply can yield to a new call.
+            pending = min(self._clock + 5., self._id_limit), identity
+            if self._burst is not None and self._burst.answering_close:
+                self._owed_id = pending
+            else:
+                self._closing_id = pending
         else:
             try:
                 self._send_identification(*identity)
@@ -902,7 +918,7 @@ class BesraModem(ModemCore):
                   if 0x31 <= frame_type <= 0x38 or frame_type == PING else None)
         return identification_duration + self._emit_samples(
             samples, label=F.FRAMES[frame_type].name, payload_bytes=len(payload),
-            position=self.confirmed if data else None, identifies=caller)
+            position=self.confirmed if data else None, identifies=caller, payload=payload if data else None)
 
     def _report_speed(self, frame_type, way):
         name, dot, parity = F.FRAMES[frame_type].name.rpartition('.')
@@ -916,7 +932,7 @@ class BesraModem(ModemCore):
                 and self._clock - self._unidentified_since >= ID_INTERVAL_S)
 
     def _emit_samples(self, samples, *, label='', payload_bytes=None, attempt=None, position=None,
-                      identifies=None, form=''):
+                      identifies=None, form='', payload=None):
         if self.quiet:
             return 0.0
         if self.transmit_held:
@@ -925,21 +941,38 @@ class BesraModem(ModemCore):
             samples = np.rint(samples.astype(float) * self._drivelevel / 100).astype("<i2")
         else:
             samples = np.asarray(samples, dtype='<i2')
+        stream = self._burst.stream if label.startswith('Burst.') and self._burst else None
+        recut = None
         if payload_bytes and position is not None:
-            stream = self._burst.stream if label.startswith('Burst.') and self._burst else None
             if stream is not None:
-                log.info("payload %d bytes at %d repeated=%d new=%d:%d try=%d again=%d",
+                if stream.recut:
+                    recut = (*stream.recut, stream.repeated, stream.sent - stream.new_from)
+                log.info("payload %d bytes at %d repeated=%d new=%d:%d try=%d again=%d%s",
                          payload_bytes, position,
-                         stream.repeated, stream.new_from, stream.sent, attempt, stream.again)
+                         stream.repeated, stream.new_from, stream.sent, attempt, stream.again,
+                         ' recut=%s missed=%d' % stream.recut if recut else '')
             else:
                 log.info("payload %d bytes at %d", payload_bytes, position)
-        log.info("TX %s %.2fs%s", label, len(samples) / SAMPLE_RATE, form and f" {form}")
+        receipt = ''
+        if stream is not None and ' answer' in label:
+            receipt = stream.our_receipt(self._session.received_total)
+        elif label.startswith(('DATAACK', 'DATANAK')) and self._session and self._session.receipt:
+            receipt = self._session.receipt + ' bytes'
+        log.info("TX %s %.2fs%s%s", label, len(samples) / SAMPLE_RATE, form and f" {form}", receipt)
         self.emitting = dict(packet_kind=label, payload_bytes=payload_bytes, attempt=attempt)
+        if stream is not None and payload_bytes:
+            payload = b''.join(part.payload for part in stream._flight)
+        if payload is not None:
+            self.emitting['payload'] = bytes(payload)
+        if recut:
+            self.emitting['recut'] = recut
+        if receipt:
+            self.emitting['receipt'] = receipt
         obs = self._observer
         generation = self._generation
         since = self._unidentified_since
-        # Repeating END for a lost answer belongs to the contact already identified.
-        if label == 'END' and self.state == P.ArdopState.DISC and since is None:
+        # Repeating a lost answer belongs to the contact already identified.
+        if label in ('END', 'BurstEnd') and self.state == P.ArdopState.DISC and since is None:
             self.emitting['closing_repeat'] = True
         elif since is None:
             self._unidentified_since = self._clock
@@ -1017,6 +1050,12 @@ class BesraModem(ModemCore):
     def burst_keys_next(self) -> bool:
         return self._burst is not None and self._burst.keys_next
 
+    def peer_receipt(self, frame):
+        if self._session is None:
+            return ''
+        now = time.monotonic() - self._t0 if self._running else self._session._now
+        return self._session.peer_receipt(frame, now)
+
     def receive_frames(self, frames: list[DecodedFrame]) -> None:
         """Feed already-decoded frames to the session. The radio backend decodes a
         rolling window on its own thread and reports each frame once it has decoded,
@@ -1031,7 +1070,7 @@ class BesraModem(ModemCore):
             # answers — the whole of our transmit-rate feedback, and invisible while
             # all 32 codes logged under the one frame name.
             graded = peer_quality(frame.type)
-            log.info("RX %s sess=%#04x ok=%s%s%s%s%s%s", fd.name if fd else hex(frame.type),
+            log.info("RX %s sess=%#04x ok=%s%s%s%s%s%s%s", fd.name if fd else hex(frame.type),
                      frame.session_id,
                      "UNVERIFIED" if frame.unverified else frame.ok,
                      " HEADER-ONLY" if frame.header_only else "",
@@ -1041,7 +1080,8 @@ class BesraModem(ModemCore):
                      # off the end of the capture (`DecodedFrame.truncated`), and
                      # five of the second kind were carried for days as the first.
                      " TRUNCATED" if frame.truncated else "",
-                     f" {frame.caller}>{frame.target}" if frame.caller else "")
+                     f" {frame.caller}>{frame.target}" if frame.caller else "",
+                     self.peer_receipt(frame) if graded is not None else "")
         with self._lock:
             if self._session is None or not self._codec_online:
                 return
@@ -1066,6 +1106,8 @@ class BesraModem(ModemCore):
                         continue
                     if frame.type == 0x30 and frame.ok:
                         self._fec_last = None
+                        if self._burst is not None:
+                            self._burst.identified(frame.caller)
                         if self._monitor:
                             self._observer.modem_data_received('IDF',
                                 f' {frame.caller}:[{frame.grid or "NO-GS"}] '.encode('ascii'))

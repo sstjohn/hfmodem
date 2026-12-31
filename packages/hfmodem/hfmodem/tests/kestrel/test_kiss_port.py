@@ -237,6 +237,16 @@ def test_client_removed_during_recv_is_skipped():
         assert port.stop()
 
 
+def test_checked_command_zero(fanout):
+    port, slow, _, _, healthy, _, _, submitted = fanout
+    raw = bytes.fromhex('829898404040e09664b0b2b4406103f0') + b'hello from linux\r'
+    healthy.sendall(kiss.encode(raw + b'\x03\xa8', port=2) + kiss.encode(raw + b'\x03\xa9', port=2))
+    wait_for(lambda: submitted == [(0, raw)])
+    with port._lock:
+        client, = (c for sock, c in port._clients.items() if sock is not slow)
+        assert client.parser.dropped == 1
+
+
 def test_submitted_frames_are_not_echoed_to_any_local_client(fanout):
     port, _, _, _, healthy, _, _, submitted = fanout
     other = socket.create_connection((port.host, port.port), timeout=2)

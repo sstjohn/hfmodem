@@ -72,6 +72,7 @@ main[hidden], section[hidden] { display:none; }
 #views button:hover { color:var(--accent); }
 #views button:focus-visible { outline-offset:-2px; }
 #views [aria-current] { color:var(--ink); font-weight:bold; border-bottom-color:var(--accent); }
+#globe { flex:1; min-height:0 }
 #logbook { flex:1; min-height:0; display:flex; flex-direction:column; }
 #logbook[hidden] { display:none; }
 #chatViewPanel { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 330px; grid-template-rows:auto minmax(0,1fr) auto auto; }
@@ -206,12 +207,13 @@ td.audio { font-size:11px; color:var(--muted); }
 <body>
 <header>
   <h1>Station <span id="me"></span></h1>
-  <div class="counts" id="counts"></div>
+  <div class="counts" id="counts" role="status">Reading the logbook…</div>
   <div class="radio" id="radio" role="status" hidden></div>
   <div class="skipped" id="skipped"></div>
 </header>
 <nav id="views" aria-label="Station" hidden>
   <button data-view="logbook" aria-current="page">Logbook</button>
+  <button data-view="globe" hidden>Globe</button>
   <button data-view="chat" hidden>Chat</button>
   <button data-view="mail" hidden>Mail</button>
   <button data-view="sounding" hidden>Sounding</button>
@@ -219,9 +221,11 @@ td.audio { font-size:11px; color:var(--muted); }
 </nav>
 <section id="receive" aria-label="Receiver" hidden></section>
 <script type="module" src="listen.mjs"></script>
+<section id="globe" aria-label="Station globe" hidden></section>
 <section id="logbook" aria-label="Logbook">
 <div class="controls">
   <button class="view-button" id="bookView" aria-pressed="true">Map &amp; log</button>
+  <button class="view-button" id="globeBook" hidden>On the globe</button>
   <button class="view-button" id="summaryView" aria-pressed="false">Summary</button>
   <select id="protocol" aria-label="Protocol"><option value="">All protocols</option></select>
   <select id="band" aria-label="Band"><option value="">All bands</option></select>
@@ -275,15 +279,50 @@ td.audio { font-size:11px; color:var(--muted); }
 <section id="mailViewPanel" aria-label="Mail" hidden></section>
 <script type="module" src="sounding.mjs"></script>
 <script type="module">
-import {addView} from './views.mjs';
-import {mountChat} from './chat.mjs';
+import {addView, show} from './views.mjs';
+import {mountGlobe} from './globe.mjs';
+import {mountChat, MODES} from './chat.mjs';
 import {beside} from './live.mjs';
 import {mountMail} from './mail.mjs';
-addView('logbook', document.getElementById('logbook'), () => dispatchEvent(new Event('resize')));
+addView('logbook', $('logbook'), () => {
+  if (map && !map.hasLayer(tiles)) tiles.addTo(map);
+  dispatchEvent(new Event('resize'));
+});
+let chat;
+const globe = mountGlobe($('globe'), {
+  entries: () => log?.entries || [],
+  canCall: mode => !!chat && Object.hasOwn(MODES, mode),
+  prepare(call, mode) {
+    show('chat');
+    if ($('chatViewPanel').hidden) document.querySelector('#chatPage .sides button').click();
+    chat.prepare(call, mode);
+  },
+  back(id) {
+    show('logbook');
+    if (!log) return;
+    if (id) {
+      const entry = log.entries.find(e => e.id === id);
+      if (!entry) return;
+      if (!matches(entry)) {
+        for (const key of ['protocol','band','bw','q','since','until','hourFrom','hourThrough']) state[key] = $(key).value = '';
+        state.answered = $('answered').checked = false;
+        state.call = entry.call;
+      }
+      state.open = id;
+    }
+    $('bookView').click();
+    if (id) document.querySelector('tr.row.open')?.scrollIntoView({block:'start'});
+  }
+});
+addView('globe', $('globe'), globe.open);
+$('globeBook').hidden = false;
+$('globeBook').onclick = () => { show('globe'); globe.book(); };
+addEventListener('station-log', globe.refresh);
 fetch('messages/setup').then(r => r.ok ? r.json() : null).catch(() => null).then(setup => {
   if (!setup) return;
   const panel = document.getElementById('chatViewPanel');
-  const both = beside(panel, mountChat(panel, setup).open);
+  chat = mountChat(panel, setup);
+  const both = beside(panel, chat.open);
   addView('chat', both.root, both.open);
 });
 fetch('mail/setup').then(r => r.ok ? r.json() : null).catch(() => null).then(setup => {
@@ -298,7 +337,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};
 const OURS = new Set(['cleared', 'keyed']);
 const state = {protocol: '', band: '', bw: '', q: '', answered: false, since: '', until: '', hourFrom: '', hourThrough: '', scaleDots: false, view: 'book', timeZone: 'UTC', call: null, key: 'started_utc', dir: -1, open: null};
 const SHORT = {'rig tap': 'tap', 'sdr witness': 'sdr', 'rig rx': 'rx', 'sense': 'sense'};
-let log, map, homes, shown = [], layers = {markers: L.layerGroup(), paths: L.layerGroup()}, markers = new Map();
+let log, map, tiles, homes, shown = [], layers = {markers: L.layerGroup(), paths: L.layerGroup()}, markers = new Map();
 
 const fmtTime = t => t.slice(0, 16).replace('T', ' ');
 const fmtDur = s => s == null ? '' : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}`;
@@ -519,6 +558,7 @@ async function reloadLog() {
   if ([...document.querySelectorAll('audio')].some(a => !a.paused)) return setTimeout(reloadLog, 5000);
   log = await fetch('log.json').then(LogSummary.load);
   filters();
+  dispatchEvent(new Event('station-log'));
   render();
 }
 
@@ -532,6 +572,7 @@ function followStation() {
 }
 
 function setup() {
+  dispatchEvent(new Event('station-log'));
   homes = new Map(log.station.homes.map(h => [h.grid, h]));
   $('me').textContent = [log.station.call, ...homes.keys()].filter(Boolean).join(' ');
   $('export').hidden = !log.lotw;
@@ -579,8 +620,9 @@ function setup() {
   body.onmouseout = ev => { const tr = rowOf(ev); if (tr && !tr.contains(ev.relatedTarget)) highlight(shown[tr.dataset.i].call, false); };
 
   map = L.map('map', {worldCopyJump: true, zoomSnap: .5});
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 18,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(map);
+  tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 18,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'});
+  if (!$('logbook').hidden) tiles.addTo(map);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
   layers.paths.addTo(map); layers.markers.addTo(map);
   for (const h of homes.values())

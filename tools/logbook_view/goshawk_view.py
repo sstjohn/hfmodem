@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 import link_view
 from hfmodem.goshawk.codec import unpack as bits_of
+from hfmodem.goshawk.framing import FRONT_SAMPLES
 from hfmodem.goshawk.messages import CALL_MASK, Call, mask, read_control, unpack
 from hfmodem.goshawk.modes import MODES, WIDTHS
 from hfmodem.goshawk.station_runtime import Receiver
@@ -166,13 +167,14 @@ class LinkEar:
 
     def __init__(self, calls):
         self.calls, self.call, self.sides = calls, None, None
+        self.linked = False
         self.frames, self.links = [], []
 
     def feed(self, audio):
         receiver = Receiver()
         for at in range(0, len(audio), CHUNK):
             chunk = audio[at:at + CHUNK]
-            for rx in receiver.feed(chunk):
+            for rx in receiver.feed(chunk, connected=self.linked):
                 # The receiver still holds this burst, and drops what came before it.
                 self.hear(rx, at + len(chunk) - receiver.length + receiver.start.at)
 
@@ -190,6 +192,8 @@ class LinkEar:
             self._connect(rx, heard)
         else:
             self._turn(rx, heard) or self._public(rx, heard)
+        if heard.step in ('answer', 'closed'):
+            self.linked = heard.step == 'answer'
         heard.link = len(self.links) - 1
         self.frames.append(heard)
 
@@ -250,9 +254,10 @@ def anatomy(heard):
     """The parts of a burst, from the geometry of its mode."""
     header, mode, data = heard.header, heard.header.mode, data_parts(heard.header)
     if mode.frames:
-        blocks = [(2720, 'Opening tones', '16 tones of 20 ms in an order that gives the bandwidth.'),
-                  (4064, 'Preamble', f'One 20 ms pattern on {mode.carriers} carriers, sent eight times.'),
-                  (4064 + 192 * (12 if header.band == 500 else 5), 'Heading', 'Names the signal, the code rate and the number of parts.')]
+        preamble = 4064 if header.front else 4064 - FRONT_SAMPLES
+        blocks = [(2720, 'Opening tones', '16 tones of 20 ms in an order that gives the bandwidth.')] if header.front else []
+        blocks += [(preamble, 'Preamble', f'One 20 ms pattern on {mode.carriers} carriers, sent eight times.'),
+                   (preamble + 192 * (12 if header.band == 500 else 5), 'Heading', 'Names the signal, the code rate and the number of parts.')]
         name = 'Body · control part' + (f' and {data}' if data else '')
         why = f'{mode.carriers} carriers, {mode.q} bits per carrier. The parts are spread over the whole body.'
     else:

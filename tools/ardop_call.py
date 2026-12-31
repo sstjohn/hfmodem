@@ -87,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     admission = claim.received(launch=True) if a.launcher else None
     try:
         with goodbye.flight() as leaving:
+            leaving.calling = True
             return run(a, admission, leaving)
     finally:
         if admission is not None:

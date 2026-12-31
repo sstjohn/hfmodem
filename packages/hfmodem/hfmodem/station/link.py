@@ -43,6 +43,7 @@ from hfmodem.bateleur.dsc.fsk import FS as DSC_RATE
 from hfmodem.peregrine.phy import FS as HFDL_RATE
 from hfmodem.peregrine.selcal import FS as AIR_SELCAL_RATE
 from hfmodem.bateleur.selcall.fsk import FS as SELCALL_RATE
+from hfmodem.bateleur.spec import FS as FLSU_RATE
 
 import numpy as np
 
@@ -61,6 +62,7 @@ from hfmodem.core.regulatory import Emission
 from hfmodem.core.rig import RigError
 from hfmodem.core.tx_events import TxEvents
 from hfhost.waits import join, sleep_until, wait_until
+from hfmodem.station.bursts import carrying
 from hfmodem.station.arbiter import LIVE, ERRAND, MissedIndex, Refused, RequestState, TxRequest, longest_burst_s
 
 
@@ -317,6 +319,8 @@ class ProtocolLink:
                 return int(self.station.audio.sample_now())
             if isinstance(exc, MissedIndex) and at is None and self._in_contact:
                 return self._left_to_the_repeat(exc)
+            if isinstance(exc, MissedIndex) and self.waveform.name == "js8":
+                self.modem.station.observe("say", f"computer too late by {1000 * exc.shortfall / CARD_RATE_HZ:.0f} ms")
             if not isinstance(exc, (Refused, RigError)):
                 raise
             self.refusals.append(str(exc))
@@ -459,8 +463,11 @@ class BesraLink(ProtocolLink):
     def _report(self, pos, frame):
         bursts = getattr(self.station, 'bursts', None)
         if bursts is not None and not frame.header_only:
+            receipt = ''
+            if frame.name in ('DATAACK', 'DATANAK') and pos >= self._keyed_at:
+                receipt = self.modem.core.peer_receipt(frame)
             bursts.put('read', sample=pos * CARD_RATE_HZ // self.waveform.rate, protocol='ardop',
-                       said=frame.name or 'frame', ok=frame.ok, bytes=len(frame.payload),
+                       said=(frame.name or 'frame') + receipt, ok=frame.ok, bytes=len(frame.payload),
                        caller=frame.caller, target=frame.target)
 
     def _report_burst(self, name):
@@ -947,6 +954,26 @@ class IonLink(GrantedLink):
         return bool(receiver._active)
 
 
+class Modem73Link(GrantedLink):
+    from .modem73 import Runtime as runtime_class
+    protocol = 'modem73'
+    title = 'MODEM73'
+    waveform = Waveform(protocol, CARD_RATE_HZ, '2400')
+
+    def receiver_hearing(self, receiver):
+        return receiver.busy
+
+
+class Ohf2800Link(GrantedLink):
+    from .ohf2800 import Runtime as runtime_class
+    protocol = 'ohf2800'
+    title = 'OHF 2800'
+    waveform = Waveform(protocol, CARD_RATE_HZ, '2800')
+
+    def receiver_hearing(self, receiver):
+        return receiver.carrier
+
+
 class _ContactStreamLink(ProtocolLink):
     def __init__(self, station, **kw) -> None:
         from hfmodem.station.contact import ContactOwner
@@ -1039,7 +1066,7 @@ class OspreyLink(_ContactStreamLink):
     def opening(self):
         return self.runtime.opening
 
-    def emit(self, audio, bandwidth, latest, responding, on_ptt, authority=None, fence=None):
+    def emit(self, audio, bandwidth, latest, responding, on_ptt, authority=None, fence=None, about=None):
         settle = round(self.station.cfg.rig.ptt.settle_s * CARD_RATE_HZ)
         self.waveform = Waveform('mercury', 8000, str(bandwidth))
         wait = math.inf
@@ -1049,6 +1076,7 @@ class OspreyLink(_ContactStreamLink):
                 why = 'the time to answer had passed'
                 return (self._left_to_the_repeat(why), None) if self._in_contact else (None, why)
         end = self.transmit(audio, why='Mercury frame', responding=responding, on_ptt=on_ptt, wait_s=wait,
+                            about=about,
                             authority=authority, fence=fence)
         return end, None if end is not None else self.refusals[-1]
 
@@ -1352,7 +1380,9 @@ class AleLink(_ThreadedModemLink):
         except (ConfigError, RigError) as exc:
             self.refusals.append(str(exc))
             return None
-        return super().transmit(audio, **kw)
+        # Every ALE frame ends with our address, in the clear unless protected.
+        named = not level and _names_station(self.station.arbiter, self.modem.ctl.me[0])
+        return super().transmit(audio, identifies=named, **kw)
 
     def _send(self, audio: np.ndarray, rate: int):
         rig = self.station.rig
@@ -1468,6 +1498,20 @@ class DscLink(_ThreadedModemLink):
                               max_key_s=longest_burst_s(station.cfg.rig.max_key_s,
                                                         station.cfg.rig.ptt.settle_s),
                               log=lambda m: print(m, file=sys.stderr))
+        super().__init__(station, **kw)
+
+
+
+class FlsuLink(_ThreadedModemLink):
+    """3G ALE fast link setup, on whatever channel the radio is on. It never moves the radio."""
+
+    waveform = Waveform("flsu", FLSU_RATE)
+
+    def __init__(self, station, **kw) -> None:
+        from hfmodem.bateleur.flsu.modem import FlsuModem
+        p = station.cfg.protocols["flsu"]
+        self.modem = FlsuModem(list(p.addresses), send=self._send, card_rate=CARD_RATE_HZ,
+                               **p.options, log=lambda m: print(m, file=sys.stderr))
         super().__init__(station, **kw)
 
 
@@ -1590,7 +1634,9 @@ class SitorLink(ProtocolLink):
         audio = np.append(audio, np.zeros(self.station.audio.tx_latency_n))
         arbiter = self.station.arbiter
         late = arbiter.dropped_late if arbiter is not None else 0
-        end = self.transmit(audio, at=at, responding=answering, on_ptt=self.on_ptt,
+        link = self.modem.link
+        about = carrying(link.outgoing_text.encode())
+        end = self.transmit(audio, at=at, responding=answering, on_ptt=self.on_ptt, about=about,
                             authority=self.authority, fence=self.fence)
         if end is None and (arbiter is None or arbiter.dropped_late == late):
             return self.refusals[-1]
@@ -2025,7 +2071,9 @@ class RprLink(ProtocolLink):
             return
         try:
             audio = self._audio(request.frame, lead, budget, settle)
-            source = callsign(parse(request.frame).addresses[1])
+            frame = parse(request.frame)
+            source = callsign(frame.addresses[1])
+            about = carrying(frame.info if not frame.control & 1 else b'')
         except ValueError as exc:
             self._record(request, "refused", str(exc))
             return
@@ -2050,7 +2098,7 @@ class RprLink(ProtocolLink):
                             eligible=lambda: request.channel_epoch == arbiter.receive_boundary[0]
                                              and self._eligible(),
                             lead_s=lead, expires=request.queued + 60,
-                            gain=self.drive_scale, on_ptt=self.on_ptt,
+                            gain=self.drive_scale, on_ptt=self.on_ptt, about=about,
                             identifies=_names_station(arbiter, source),
                             authority=getattr(self.packet_engine, 'authority', None),
                             control_fence=getattr(self.packet_engine, 'fence', None))
@@ -2151,6 +2199,7 @@ class Js8Link(ProtocolLink):
         def modem():
             made = Js8Modem(self._send, position=lambda: station.audio.sample_now(), card_rate=CARD_RATE_HZ,
                             contact=ContactOwner(station.arbiter, "js8"), resting=lambda: self.resting)
+            made.timing = station.slot_times.append
             made.station.longest_s, made.station.needs_s = self._longest_s, self._needs_s
             return made
         self._modem = modem
@@ -2184,8 +2233,17 @@ class Js8Link(ProtocolLink):
                     if longest_burst_s(limit, settle) >= duration_s)
 
     def _send(self, audio, rate, at, extent_hz):
+        from hfmodem.harrier.js8_message import unpack
+        frame = unpack(*self.modem._frames[0])
+        about = carrying((frame.text or '').encode(), frame.command or 'control')
         self.waveform = _Js8Frame("js8", rate, extent_hz=extent_hz)
-        return self.transmit(audio, why="JS8 frame", at=at, on_ptt=self.on_ptt,
+
+        def ptt(on):
+            if on:
+                self.station.slot_key(at, self.modem.due)
+            self.on_ptt(on)
+
+        return self.transmit(audio, why="JS8 frame", at=at, on_ptt=ptt, about=about,
                              authority=self.modem.authority, fence=self.modem.fence)
 
     def restart(self):
@@ -2212,11 +2270,14 @@ LINKS = {
     "data2g": GoshawkLink,
     "aether": AetherLink,
     "ion": IonLink,
+    "ohf2800": Ohf2800Link,
+    "modem73": Modem73Link,
     "sabir": SabirLink,
     "bateleur": BateleurLink,
     "ale": AleLink,
     "selcall": SelcallLink,
     "dsc": DscLink,
+    "flsu": FlsuLink,
     "hfdl": HfdlLink,
     "air-selcal": AirSelcalLink,
     "sitor": SitorLink,

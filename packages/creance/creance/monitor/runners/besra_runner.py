@@ -193,6 +193,15 @@ def main(argv: list[str] | None = None) -> int:
                 # sighting suppress the whole one and the frame was never reported
                 # at all, `normalize` having refused the only copy that reached it.
                 emitted.append((t, f.name))
+                if f.session_id == 0xff and f.payload.startswith((b'<3|', b'<5|')):
+                    from hfmodem.contact.chat_heard import fec_heard
+                    from hfmodem.contact.mailgate import parse
+                    from hfmodem.kestrel.broadcast import Broadcast
+                    message = fec_heard(f.payload, t)
+                    if (isinstance(message, Broadcast) and message.destination == 'ALL'
+                            and parse(message.source, message.info)):
+                        det.update(station=message.source, detail=message.text,
+                                   monitor=dict(mailgate='ardop', body=message.info.hex(), quality=f.quality))
                 said.append(det)
         if bursts:
             said += [burst(told, told.at / BESRA_FS, shift)

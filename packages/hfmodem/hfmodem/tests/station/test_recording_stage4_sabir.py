@@ -34,14 +34,16 @@ def sabir(stage4, monkeypatch):
 
     class Rig:
         mode, settle, retired = 'PKTUSB', 0., False
-        def __init__(self, *a, **k): self.dial = None
+        def __init__(self, *a, **k): self.dial = self.readback = None
         def identify(self): return 'synthetic'
         def transmitting(self): return False
         def get_freq(self): return self.dial
         def qsy(self, hz):
             self.dial = hz
             return hz
-        def set_mode(self): pass
+        def get_mode(self): return self.readback
+        def set_mode(self, mode, passband):
+            self.readback = NS(mode=mode, passband_hz=passband)
         def arm(self): state.rig_events.append('arm')
         def key(self, *a):
             state.rig_events.append('key')

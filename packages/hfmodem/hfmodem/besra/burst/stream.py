@@ -70,6 +70,7 @@ KEYING_S = 23.
 _OPENING_GAP_S = 1.
 _TURN_S = 1.5
 _IDLE_POLLS_S = (.5, .7, 1., 1.4, 2.2, 3.2)
+VOX_S = .5
 # How late an answer may begin, and how much later one in a slow control format.
 _REPLY_S, _SLOW_REPLY_S = 4., 2.4
 # The longest keying to expect of a peer, on a path below -7 dB.
@@ -79,8 +80,9 @@ _KEYINGS_S = (0., KEYING_S), (-7., 28.)
 # A quiet longer than any gap inside a keying shows that the keying has ended. The holder
 # joins nothing to a poll, so a shorter one will do where the peer has the turn.
 ENDED_S, _POLLED_S = 2., 1.
-# After a loss that is more than one fade, a carrier transmission lasts no longer.
-_PROBE_S = 10.
+_PROBE_S = 6.
+_PROBE_MARGIN = {4: 5., 6: 7., 8: 7.}
+_RISE_DB = 4.
 # While the peer answers nothing its last report is stale. Fast fading may be the
 # cause, and only formats that read at this level get a few words through that.
 _UNANSWERED_NEEDS_DB = 0.
@@ -131,6 +133,13 @@ class Segment:
 
 
 @dataclass
+class Setback:
+    losses: int
+    wait: int
+    level: float | None
+
+
+@dataclass
 class Heard:
     control: Control | None = None
     frame: Frame | None = None
@@ -178,10 +187,10 @@ class Stream:
         # answerer's count may have begun an answer earlier, and it leaves the caller time
         # to poll, so that the two never break a silence together.
         control = max(f.seconds(1) for f in self.controls)
-        self._wakes_s = (_TURN_S + max(_PEER_KEYING_S, longest)
-                         + control + _REPLY_S + _SLOW_REPLY_S + control)
+        self._vox_s = 0.
         self._later_s = 0. if caller else 2 * (_TURN_S + control)
-        self._wakes_s += self._later_s
+        self._retry_s = _TURN_S + control + _REPLY_S + _SLOW_REPLY_S + control + self._later_s
+        self._wakes_s = self._retry_s + max(_PEER_KEYING_S, longest)
         self._full = [format_at(f, width) for f in _CARRIER_IDS[width]]
         self._permits = permits
         self._wide = wide and width in _WIDE_DB
@@ -195,8 +204,6 @@ class Stream:
         self._tones_proven: set[int] = set()
         self._crossed_42 = False
         self._tones_left, self._tones_next = 0, _FIRST_TONES
-        self._whole = False
-        self._carriers_lost = 0
         # Any frame of some length may show fast fading, which spoils the level read from it.
         # Only a long control word or call that shows it opens the tone formats.
         self._fading = self._spread = fading
@@ -215,10 +222,12 @@ class Stream:
         self._robust_sent: tuple[int, list[tuple[int, bytes]]] | None = None
         self.counter = 0
         self._failures = 0
-        # The share of the last transmission that arrived, and the most demanding format
-        # that has got any through.
         self._share = 0.
-        self._reached_db = -np.inf
+        self._proven: set[int] = set()
+        self._setbacks: dict[float, Setback] = {}
+        self._climb: float | None = None
+        self._recovering = False
+        self._lost = False
         self.margin = _MARGIN
         self.path = snr
         # Narrow carrier reports count less noise than tone reports.
@@ -236,6 +245,7 @@ class Stream:
         self._map = 0
         self._new = False
         self._now_hearing = Heard()
+        self._answering_data = False
         self._kept: tuple[int, list[np.ndarray]] = (-1, [])
         self.level = snr
         self._measured = False
@@ -265,12 +275,14 @@ class Stream:
         self._polls = 0
         self._next_poll = now
         self._quiet = now
+        self._fresh_level = False
         # When a control word that could not be read ended; -1 if that is not yet known.
         self._unread: float | None = None
         self._closing = 0
         self._peer_closing = False
         self.peer_finished = False
         self.peer_waiting = False
+        self._peer_idle = False
         self._peer_short = False
         self._step = 1 if width < 2000 else 0
         if snr is not None and snr < 8:
@@ -278,6 +290,7 @@ class Stream:
 
     def begins(self, frame: Frame) -> None:
         self._silent = False
+        self._fresh_level = False
         fmt, heard = frame.fmt, self._now_hearing
         # A frame that was given up leaves nothing to the next one. Only a control word
         # belongs to the data behind it, and one that begins with tones or has a faint heading
@@ -518,6 +531,8 @@ class Stream:
         self._misses = 0
         if control is not None:
             self._take(control, heard.data)
+        self._answering_data = heard.data or bool(self._parts)
+        self._fresh_level = np.isfinite(frame.path_snr) and not frame.fading
         if heard.data:
             self._last = heard.last
             if not self.cancelled:
@@ -543,11 +558,41 @@ class Stream:
         return sum(s.arrived or bool(answer.arrived >> i & 1) or s.end <= upto
                    for i, s in enumerate(self._flight))
 
+    def peer_receipt(self, answer, confirmed):
+        """The map arrives before over() settles it, sometimes with a data frame behind it."""
+        upto = self.base + _signed(answer.in_order - self.base, _POSITIONS)
+        mapped = {s.position for i, s in enumerate(self._flight) if answer.arrived >> i & 1}
+        done, held = self.base, 0
+        for s in sorted(self._segments, key=lambda s: s.position):
+            if s.arrived or s.position in mapped or s.end <= upto <= self.sent:
+                if s.position == done:
+                    done = s.end
+                else:
+                    held += len(s.payload)
+        if self.encrypted:
+            plain = confirmed + sum(size for end, size in self._sealed if end <= done)
+            return f' ack={plain}/{done + held}'
+        return f' ack={done}+{held}'
+
+    def our_receipt(self, delivered):
+        if not self._answering_data:
+            return ''
+        # Re-cut words can overlap parts already held beyond the same gap.
+        end, held = self.in_order, 0
+        for start, data in sorted(self._parts.items()):
+            last = start + len(data)
+            held += max(0, last - max(end, start))
+            end = max(end, last)
+        if self.encrypted:
+            return f' ack={delivered}/{self.in_order + held}'
+        return f' ack={self.in_order}+{held}'
+
     def _take(self, c: Control, with_data: bool) -> None:
         if not with_data:
             self._ask(c.step)
         self.peer_finished |= c.finished
         self.peer_waiting = c.waiting > 0
+        self._peer_idle = c.kind == POLL and not with_data and not self.peer_waiting
         self._peer_short |= c.short
         if self._wide and c.wide and not self._peer_wide:
             self._peer_wide = True
@@ -580,10 +625,7 @@ class Stream:
                 for i, segment in enumerate(self._flight):
                     segment.arrived |= bool(c.arrived >> i & 1)
                 got = sum(s.arrived or s.end <= self.base + ahead for s in self._flight)
-                if not got and c.snr is None and self.path is not None:
-                    # A lost frame with no level calls for a slow carrier probe.
-                    self.path = min(self.path, -_MARGIN)
-                self._learn(got / len(self._flight))
+                self._learn(got / len(self._flight), c.snr, c.measured)
             elif ahead <= 0 and self._deadline is not None:
                 # A poll may cross format 42 once even if the peer knows it.
                 if self._trying_42():
@@ -607,24 +649,57 @@ class Stream:
             elif not c.finished:
                 self.cancel()
 
-    def _learn(self, share: float) -> None:
+    def _learn_carrier(self, fmt: Format, share: float, level: float | None) -> None:
+        need = reads_at(fmt)
+        if not share:
+            self._proven.discard(fmt.id)
+            last = self._setbacks.get(need)
+            losses = last.losses + 1 if last else 1
+            self._setbacks[need] = Setback(losses, 2 * losses, level)
+            self._climb = None
+            return
+
+        self._proven.add(fmt.id)
+        # A success clears only the barriers it reached. Count whole turns below the rest.
+        for higher, setback in list(self._setbacks.items()):
+            if higher <= need:
+                del self._setbacks[higher]
+            elif share == 1:
+                if (level is not None and setback.level is not None
+                        and level >= setback.level + _RISE_DB):
+                    setback.wait = 0
+                elif setback.wait:
+                    setback.wait -= 1
+        self._climb = need if self._setbacks else None
+
+    def _learn(self, share: float, level: float | None = None, measured: bool = False) -> None:
+        recovering, self._recovering = self._recovering, False
         flight, self._flight = self._flight, []
         self._share = 0.
-        if flight and self._flight_fmt.tone:
-            self._learn_tones(share)
-            return
+        if flight:
+            self._lost = not share
+            if self._flight_fmt.tone:
+                self._learn_tones(share)
+                return
+            if share == 1 and measured and level is not None:
+                if recovering:
+                    self.path = level
+                elif self._flight_fmt.id == 24 and self._setbacks:
+                    # A measured return above the next format buys a faster trial.
+                    # A second whole delivery confirms the new path.
+                    faster = min(reads_at(f) for f in self._full if f.id != 24) + _MARGIN
+                    if level >= faster:
+                        self._setbacks.clear()
+                        self.path = min(level, max(self.path, faster))
+                        self._recovering = True
+            self._learn_carrier(self._flight_fmt, share, level)
         self._share = share
         if share:
-            self._carriers_lost, self._tones_next = 0, _FIRST_TONES
-            if flight:
-                self._reached_db = max(self._reached_db, reads_at(self._flight_fmt))
-                if self._spread and share < .5 and self._tone_for(self._longest):
-                    self._tones_left = self._tones_next
+            self._tones_next = _FIRST_TONES
+            if flight and self._spread and share < .5 and self._tone_for(self._longest):
+                self._tones_left = self._tones_next
         elif flight:
-            if not self._whole:
-                self._carriers_lost += 1
             self._carrier_loss()
-        self._whole = share == 1
         if share == 1:
             self._failures = 0
             self._compare()
@@ -641,7 +716,7 @@ class Stream:
                        else max(_MARGIN, self.margin - 1.))
 
     def _carrier_loss(self) -> None:
-        silence = self._carriers_lost > 1 and self._last_silent and self._unanswered
+        silence = self._last_silent and self._unanswered
         self._last_silent = self._unanswered
         if (silence or self._spread) and self._tone_for(self._longest):
             self._tones_left = self._tones_next if self._spread else 1
@@ -699,7 +774,7 @@ class Stream:
                 # The reply ends the silence that led here. One in a long control word
                 # tells whether the path is fading.
                 self._tones_left, self._ask_long = 0, True
-            self._carriers_lost, self._last_silent = 1, False
+            self._last_silent = False
         else:
             self._tone_run = 0, 0
             self._tone_losses += 1
@@ -722,7 +797,7 @@ class Stream:
         elif self.level is not None:
             low = short > 1 or self.path < min(3., self.level - 2)
             self._lower = self._lower + 1 if low else 0
-            self._trial = self._lower > 2
+            self._trial = self._lower >= 2
 
     def _settle(self) -> None:
         self._segments.sort(key=lambda s: s.position)
@@ -797,6 +872,15 @@ class Stream:
     def _mode_unknown(self) -> bool:
         return self._terms is None and answers(self._cipher.link, self._cipher.answer)
 
+    def allow_vox(self) -> None:
+        """Leave room for the peer's tones, including on an answer already due."""
+        if not self._vox_s:
+            self._vox_s = VOX_S
+            self._retry_s += VOX_S
+            self._wakes_s += VOX_S
+            if self._deadline is not None:
+                self._deadline += VOX_S
+
     def awaiting(self, now: float) -> bool:
         return self._deadline is not None and now < self._deadline
 
@@ -813,16 +897,27 @@ class Stream:
     def patience_s(self) -> float:
         """How long a peer that has the turn may stay unheard. A poll after its longest keying
         falls into the wait that follows it."""
-        if self._new and not self._map:
-            # With no words decoded, allow time for an unheard retry and the peer's poll.
+        if self.finished and self._peer_idle:
+            # It can only poll again, and it may be leaving the goodbye to us.
+            return self._retry_s
+        level = self.level
+        empty = self._new and not self._map
+        if level is None:
             return self._wakes_s
+        if empty:
+            if not self._fresh_level:
+                return self._wakes_s
+            level -= _MARGIN
         for least, seconds in _KEYINGS_S:
-            if self.level is not None and self.level >= least:
+            if level >= least:
+                if empty:
+                    return min(self._wakes_s, self._retry_s + seconds)
                 return min(self._wakes_s,
                            _TURN_S + max(seconds, self._longest) + 1 + self._later_s)
         return self._wakes_s
 
-    def next(self, now: float, quiet: float | None = None) -> list[Part] | None:
+    def next(self, now: float, quiet: float | None = None, *,
+             in_use: bool = False) -> list[Part] | None:
         """What to key now. ``quiet`` is how long the channel has been quiet since a control
         word that could not be read, where that can be measured."""
         if self.outcome is not None or self.refusal is not None:
@@ -891,6 +986,11 @@ class Stream:
                 self._robust = [f for f in self._robust if f.id != 42]
             self._learn(0.)
         if not self.holder:
+            if in_use:
+                if self._new and not self._map:
+                    self._quiet = now
+                    self._fresh_level = False
+                return None
             if now - self._quiet < self.patience_s:
                 return None
             self.holder, self._quiet = True, now
@@ -911,7 +1011,7 @@ class Stream:
             return
         if self._expecting:
             reply = self.controls[self._wanted()].seconds(1)
-            self._deadline = now + reply + _REPLY_S + min(self._misses, 5)
+            self._deadline = now + reply + _REPLY_S + self._vox_s + min(self._misses, 5)
             if self._wanted() >= 3:
                 self._deadline += _SLOW_REPLY_S
         self._quiet, self._silent = now, True
@@ -920,6 +1020,8 @@ class Stream:
 
     def _answer(self, now: float) -> list[Part]:
         self._owe = False
+        if now - self._quiet > _LATE_S:
+            self._fresh_level = False
         if not self._settled and self._theirs is None and self._mode:
             # Data came without the control word before it: ask for another.
             return self._poll()
@@ -1014,20 +1116,30 @@ class Stream:
                          key=lambda s: s.position)
         fmt = self._flight_fmt
         again = bool(missing)
+        self.recut = None
         too_long = fmt is not None and fmt.seconds(1) > room - self._beyond
         unsent = fmt is None or not any(s.sent for s in missing)
-        unproven = fmt is not None and self._failures and reads_at(fmt) > self._reached_db
         dropped = fmt is not None and not fmt.tone and fmt not in self._full + self._short
-        if missing and (unsent or too_long or fmt.tone or dropped or self._failures > 1
-                        or self._carriers_lost or unproven):
-            chosen = self._choose(sum(len(s.payload) for s in missing), room)
+        size = self.waiting - self.ahead
+        if missing and (unsent or too_long or fmt.tone or dropped or self._failures > 1 or self._lost):
+            chosen = self._choose(size, room)
             if (unsent or too_long or fmt.tone or dropped or chosen.tone
                     or reads_at(chosen) < reads_at(fmt)):
                 fmt, again = chosen, False
-                missing = self._recut(missing, fmt)
+                cut = self._recut(missing, fmt)
+                if [s.end for s in cut] != [s.end for s in missing]:
+                    change = 'smaller' if fmt.payload < max(len(s.payload) for s in missing) else 'larger'
+                    self.recut = change, sum(len(s.payload) for s in missing)
+                missing = cut
         elif not missing:
             fmt = self._choose(self.base + self.waiting - self.sent, room)
-        most = self._most(fmt, room - self._beyond)
+        room -= self._beyond
+        if self._lost or fmt.id not in self._proven:
+            # Finish a message if its tail would take less time than another turn.
+            needed = min(64, -(-size // fmt.payload))
+            finish = _PROBE_S + _TURN_S
+            room = min(room, finish if fmt.seconds(needed) <= finish else _PROBE_S)
+        most = self._most(fmt, room)
         words = missing[:most]
         self.repeated, self.new_from = len(words), self.sent
         while len(words) < most:
@@ -1086,9 +1198,8 @@ class Stream:
     def _most(self, fmt: Format, room: float) -> int:
         if fmt.long_word or fmt.tone:
             return 1
-        limit = min(room, _PROBE_S) if self._carriers_lost else room
         most = 1
-        while most < 64 and fmt.seconds(most + 1) <= limit:
+        while most < 64 and fmt.seconds(most + 1) <= room:
             most += 1
         return most
 
@@ -1101,11 +1212,19 @@ class Stream:
         path = self.path if self.path is not None else 3.
         if self._understates or self._trial:
             path += float(np.clip((7 - path) * .4, 0, 3.6))
-        best, rate = min(self._full, key=lambda f: (max(room, f.seconds(1)), reads_at(f))), 0.
-        best = next((f for f in self._robust if f.seconds(1) <= room), best)
         formats = self._full + (self._short if self._peer_short else [])
+        if self._setbacks:
+            ceiling = min((need for need, loss in self._setbacks.items() if loss.wait > 0),
+                          default=np.inf)
+            formats = [f for f in formats if reads_at(f) < ceiling]
+            if self._climb is not None:
+                step = min((reads_at(f) for f in self._full if reads_at(f) > self._climb),
+                           default=np.inf)
+                formats = [f for f in formats if reads_at(f) <= step]
         if size < _FORMAT_3_BYTES and not self._failures:
             formats = [f for f in formats if f.id != 3]
+        best, rate = min(self._full, key=lambda f: (max(room, f.seconds(1)), reads_at(f))), 0.
+        best = next((f for f in self._robust if f in formats and f.seconds(1) <= room), best)
 
         def speed(fmt: Format) -> float:
             words = min(-(-size // fmt.payload), self._most(fmt, room))
@@ -1119,10 +1238,13 @@ class Stream:
             best = min(formats, key=reads_at, default=best)
         for fmt in formats:
             need = reads_at(fmt) + self.margin - _EAGER_DB.get((self.width, fmt.id), 0.)
+            if fmt.bits in _PROBE_MARGIN and fmt.id not in self._proven:
+                words = min(64, -(-size // fmt.payload))
+                if self._share or fmt.seconds(words) > _PROBE_S:
+                    need = max(need, reads_at(fmt) + _PROBE_MARGIN[fmt.bits])
             if need > path or fmt.seconds(1) > room:
                 continue
-            if (self._carriers_lost and self._unanswered
-                    and reads_at(fmt) > _UNANSWERED_NEEDS_DB):
+            if self._lost and self._unanswered and reads_at(fmt) > _UNANSWERED_NEEDS_DB:
                 continue
             if (fast := speed(fmt)) > rate:
                 best, rate = fmt, fast

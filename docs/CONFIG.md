@@ -2,10 +2,9 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # The station file
 
-To set up a radio, run `hfmodem wl mail`; it starts the guided setup when no
-station is saved, and finds your radio by maker and model. Use `hfmodem console setup --replace` to change
-the saved settings. The [operator quickstart](CONSOLE.md#install-and-exchange-mail)
-covers installation and the first call. This page describes manual configuration.
+Use the [operator quickstart](CONSOLE.md#install-and-exchange-mail) to
+set up a radio. This page describes the settings in the station file.
+Run `hfmodem mail` to open [station mail](MAIL.md) offline.
 
 Select the radio with `HFMODEM_RIG=ftdx10` or `--rig ftdx10` where offered;
 use `ft891` for the FT-891. `HFMODEM_STATION` selects the station TOML.
@@ -95,13 +94,13 @@ See `examples/station.toml` for a station template requiring your PTT
 configuration and `examples/replay.toml` for one that cannot transmit.
 
 Every caller can use the station's plain call. The station listens for a moment
-and connects them to what their first bytes ask for: a chat program to chat, a
+and connects them to what their first bytes ask for: a CHAT station to chat, a
 Winlink program to mail, a RadioPost program to its own mail, and a typed line to the BBS, which takes it as its first
 command. Where the BBS is not answering, typed lines go to chat. A caller who
 stays silent is greeted for all of these at once, and their reply decides. Until
 a mail exchange begins a caller can still change: a mail program's opening
 lines open mail from the BBS or chat, and typing `BBS` or `CHAT` moves between
-those two. On a chat calling frequency the chat tag goes first instead.
+those two. On a CHAT calling frequency the chat tag goes first instead.
 
 `[listener.services]` gives an SSID to one service, which then answers at once:
 
@@ -112,8 +111,27 @@ those two. On a chat calling frequency the chat tag goes first instead.
 1  = "bbs"       # also "chat", and "sense" to work it out as the plain call does
 ```
 
+A [RadioPost gateway](radiopost-gateway.md) serves the office and its
+operator on the registered call, normally the plain call. Add `--radiopost`
+to the gateway listener to answer personal mail on the other call too.
+
+Set `transmit = true` for [mail announcements](mailgate.md#announce-a-station)
+under any control setting. In `partners.toml` beside `radiopost/gateway.db`,
+`carry` accepts other stations' mail and `use_carriers` offers your
+office's mail to [carriers](radiopost-forwarding.md#carry-mail-without-a-partner-list).
+Either enables announcements. `automatic` lets the gateway start calls.
+All three default to false. Put these settings before the first table.
+A partner's own `carry` list still names specific offices.
+
+By default the gateway chooses [carrier beacon dials](mailgate.md#carrier-beacons)
+by band and checks each signal against the station profile. To replace
+the entire plan for sending and listening, list 1 to 32 distinct USB dials
+in Hz before the first table, for example `beacon_dials = [7101000, 14105000]`.
+With a list, `--advertise` can still select modes and timing. `gateway status`
+shows the list or `auto` for the default plan.
+
 An SSID that is not listed is not answered. VARA and Robust Packet listen for five calls, the
-plain one and the first four listed; PACTOR calls hold eight characters. The
+plain one and the first four listed; PACTOR calls hold eight characters and Sabir calls hold twelve. The
 station warns about a call it cannot listen for, and those callers use the plain one.
 
 `[listener] answer_wait_s` sets how long a silent caller has before the greeting.
@@ -127,6 +145,10 @@ answer takes minutes; `0` leaves a quiet link up.
 
 `[listener] modes = ["vara", "ardop", "pactor"]` lists the modes `console chat` listens and
 answers in when `--modes` names none. Without it they are all on.
+
+`[listener] answer_bw` sets the widest nominal answer in Hz, including link
+upgrades. Choose 500, 1200, 1500, 2000, 2300, 2400, 2450, 2750 or 2800. Leave it out to
+keep each mode's usual behavior. `--answer-bw` overrides it for one run.
 
 `[listener] answer_before_id` settles the order when a call arrives after a
 contact ends and before its closing CW ID is sent. `false`, the default, sends
@@ -143,7 +165,141 @@ PACTOR keep their last three seconds of audio and read it as the contact ends, s
 call that began before the end is answered; PACTOR answers the caller's next
 repeat.
 
-`[held_mail]` lets the mail service take messages for other stations and hand them over when those stations call. `calls` lists the callsigns, or `"anyone"`; without it the feature is off. The limits are `max_message_kb` (120, compressed), `max_age_days` (60, by the message's own date), `keep_days` (30), `space_mb` (20) and `max_messages` (200). `any_ssid` (`true`) also hands mail for a plain call to any of its SSIDs.
+## Route e-mail
+
+Set `email_via` under `[mail]` to an ordered list of services.
+A reply to an e-mail goes back through the service that brought it.
+Choose from `internet`, `rp`, `wl` and `chat`. The mail plan uses the first
+service with the required account or station callsign. Include `internet`
+only with an [Internet account](#internet-account). An empty or
+missing list refuses outgoing e-mail. Every `name@domain` uses this
+setting, including addresses at a RadioPost office or winlink.org.
+See [mailbox forms](MAIL.md#address-a-message).
+
+```toml
+[mail]
+email_via = ["rp", "wl"]
+```
+
+## Internet account
+
+Use one account for SMTP submission and the IMAP inbox. Get the two
+server names from the provider. If the provider offers app passwords,
+create one for this station and put it alone on the first line of a
+private file. Leave the password out of the station file.
+
+```toml
+[mail]
+email_via = ["internet"]
+
+[mail.internet]
+address = "ana@example.net"
+smtp_host = "smtp.example.net"
+imap_host = "imap.example.net"
+password_file = "mail-password"
+display_name = "Ana"
+```
+
+| Setting | Initial value | Meaning |
+|---|---|---|
+| `address` | Required | Sending address and usual login |
+| `smtp_host` | Required | Submission server name |
+| `smtp_port` | 465 | TLS on connection. Use 587 for required STARTTLS. |
+| `imap_host` | Required | Inbox server name |
+| `imap_port` | 993 | TLS on connection |
+| `username` | `address` | Login for both servers if different |
+| `password_file` | Unset | Private file, relative to the station file or an absolute path |
+| `password_env` | Unset | Name of an environment variable available to the terminal or station service |
+| `display_name` | Unset | Name beside the sending address |
+| `authserv_id` | Unset | Trusted receiving server ID in `Authentication-Results` |
+
+Set `authserv_id` only if that server removes incoming results bearing
+its ID and writes its own. For radio forwarding, the station requires
+one result from that server with `dmarc=pass` and `header.from` equal to
+the sender's domain. Without it, Internet replies stay in the inbox.
+
+Set exactly one of `password_file` and `password_env`. Both servers must
+accept a password over verified TLS. Accounts that require OAuth alone
+cannot sign in here.
+
+Run `hfmodem mail internet --check` to test both logins. See
+[Internet mail](MAIL.md#internet-mail) for the first collection,
+offline delivery and older mail.
+
+## Reticulum mail
+
+Add `[mail.lx]` to enable Reticulum. Choose a name for announces.
+Set the USB dial before making a contact. See [Reticulum mail](MAIL.md#reticulum-mail)
+for identity backup, the address book and calls.
+
+```toml
+[mail.lx]
+name = "Camp"
+dial_hz = 7101500
+hfmodem = ["lx:0123456789abcdef0123456789abcdef"]
+open = ["lx:89abcdef0123456789abcdef01234567"]
+```
+
+| Setting | Initial value | Meaning |
+|---|---|---|
+| `name` | Required | Announce name, up to 96 UTF-8 bytes |
+| `dial_hz` | 0 | MODEM73 USB dial in Hz. Zero leaves calls off. |
+| `mode` | `"auto"` | `"private"`, `"open"` or `"plain"` for every contact, calls and answers. See [what each one means](MAIL.md#private-open-and-plain-contacts). In auto mode, answers are private or plain, as the caller chooses. |
+| `hfmodem` | `[]` | In auto mode, use plain delivery for direct calls to these exact Reticulum mailboxes. Calls to a mailbox on neither list are private. |
+| `open` | `[]` | In auto mode, make calls to these exact Reticulum mailboxes open. An address goes here or under `hfmodem`, not both. |
+| `via` | Unset | Reticulum node address for private or open delivery and for collection |
+| `node` | `false` | Hold sealed copies for Reticulum addresses in `[held_mail] mailboxes` |
+
+A node keeps at most 900 copies for up to 30 days. Lower values of
+`max_messages` and `keep_days` apply. The node also observes `space_mb`
+and `max_message_kb`. A callsign entry never selects a Reticulum mailbox.
+
+## Hold mail for collection
+
+`[held_mail]` lets Winlink, CHAT and Reticulum hold messages for other stations
+until they call. In CHAT, also turn on parking. The RadioPost limit
+applies to direct calls to your account even with an empty callsign list.
+
+| Setting | Initial value | Meaning |
+|---|---|---|
+| `calls` | `[]` | Winlink and CHAT callsigns to serve. Include `"anyone"` to accept for all calls. |
+| `mailboxes` | `[]` | Exact mailboxes to serve, such as `["wl:K1ABC", "chat:K2ABC"]` |
+| `max_message_kb` | 120 | Maximum compressed Winlink message or CHAT VMail envelope |
+| `rp_max_message_kb` | 64 | Largest RadioPost air form accepted on a direct call, in KiB (64–1024). Larger offers are declined before upload. |
+| `max_age_days` | 60 | Maximum age when offered, from the message date |
+| `keep_days` | 30 | Time to wait for collection |
+| `space_mb` | 20 | Total space for held mail |
+| `max_messages` | 200 | Maximum waiting messages |
+| `any_ssid` | `true` | A caller with an SSID can also collect for the plain call |
+
+## Carry mail between networks
+
+To let other people send through your station, list their mailboxes in
+`from` and the destination networks in `to`. Without both lists, nothing
+crosses. Each sender may use every network listed.
+
+```toml
+[mail]
+country = "US"
+email_via = ["rp", "wl"]
+
+[mail.carry]
+from = ["rp:club.example/K1ABC", "wl:W2XYZ", "board"]
+to = ["wl", "chat", "email"]
+```
+
+In `from`, list [exact mailboxes](MAIL.md#address-a-message).
+The special entry `board` allows every board caller. Anyone claiming
+a Winlink, CHAT or board callsign can use its permission.
+In `to`, list any of `wl`, `rp`, `chat`, `bbs`, `email` and `lx`. For
+`email`, also set [email_via](#route-e-mail) in the same `[mail]` table.
+
+Set `country` to the station's country. The room checks the receiving
+station's operating call on callsign-based radio handovers. It has tables for `US`
+and `GB`. A missing table or a failed check holds the copy for another
+route. These settings start no calls.
+
+See [how the station carries copies and matches replies](MAIL.md#carry-mail-between-networks).
 
 ## Rig and audio selection
 
@@ -221,7 +377,8 @@ connection before its body can reach the modem. See
 `tx_drive` must be between zero and one, inclusive; in `[audio.chains.*]` a
 value outside that range is ignored with a warning. With no fixed drive, the FTDX10
 starts at a provisional −49 dBFS at 40 W. [Measure your own level](YOUR-RADIO.md#set-the-transmit-drive)
-for any radio. Automatic drive uses the selected output's dB reading on macOS
+on macOS or Linux. On Windows, set a fixed `tx_drive`.
+Automatic drive uses the selected output's dB reading on macOS
 or the ALSA PCM control on Linux. An unreadable volume leaves the drive unchanged.
 
 The station's VARA and ARDOP hosts use their real modem owners and the same
@@ -275,9 +432,19 @@ Managed hosts are `vara-managed`, `ardop-managed`, `ptc-managed` and
 Legacy command/data pairs require an exclusively supervised endpoint; shared
 localhost ports cannot identify racing applications.
 
+In `[protocols.modem73]`, set `enabled = true`, `host = "vara"` and
+`bandwidth = "2400"`. Give `cmd_port` and `data_port` separate ports
+such as 8340 and 8341. The host uses VARA commands. The radio carries
+[AX.25 over MODEM73](CONSOLE.md#modem73).
+
+In `[protocols.ohf2800]`, set `enabled = true` and `host = "vara"` for
+OHF 2800. Give `cmd_port` and `data_port` separate ports. Use `BW500` or
+`BW2800` on the command port. Set `bandwidth = "500"` or `"2800"` for
+the listener's answer ceiling.
+
 The optional VARA `kiss_port` enables its KISS beacon and UI broadcast interface.
 `wmhi_port` opens the [Winlink Modem Host Interface](WMHI.md) for VARA, ARDOP, PACTOR,
-Mercury, Data2G, Aether HF or Ion HF on that port and the next. It is off by default. A `[wmhi]` table with
+Mercury, Data2G, Aether HF, Ion HF, OHF 2800 or MODEM73 on that port and the next. It is off by default. A `[wmhi]` table with
 `port`, and optionally `modes` and `calls_in`, opens
 [one such port for every mode](WMHI.md#one-port-for-every-mode).
 `high_speed` (default `true`) marks the link-setup high speed capable, so the
@@ -310,6 +477,10 @@ group identities. `acknowledge` answers test calls only. `emergency` permits
 distress alerts and urgency calls. Both default to false. `part97` refuses the
 marine channels. See [DSC](protocols/bateleur/DSC.md).
 
+**`[protocols.flsu]`** takes your own 3G ALE number, 0 to 1023, first in `addresses`, then
+any others you answer to. `lead_in` in `[protocols.flsu.options]` is `"each"` or
+`"once"`. See [FLSU](protocols/bateleur/FLSU.md).
+
 **`[protocols.hfdl]`** takes its settings from `[protocols.hfdl.options]`: a `role`
 of `"aircraft"`, with `icao` and `registration`, or `"ground"`, with `gs`. An
 aircraft may also have `channels` to search. [HFDL.md](protocols/hfdl/HFDL.md#on-a-station)
@@ -341,6 +512,23 @@ including entries equal to defaults. `base` and `pilot_channels` require `hflink
 are dial frequencies because ALE channel lists publish them that way; the lane converts to the
 centre that `[rig] centre_hz` is written in.
 
+**`[protocols.ale.options]`** configures [the mail gateway](ale-mail.md).
+Use `--ale` on the multimode listener or `console ale gateway` for a
+dedicated scanner. Keep the ordinary ALE lane disabled. Both use clear HFLINK, `[station] mycall` as its
+only address (one to nine uppercase letters or digits), `channels`,
+`scan_rate`, `base`, `pilot_channels` and `sound_invites`.
+
+| Setting | Values |
+| --- | --- |
+| `working` | Required ordered list of distinct USB dials in whole Hz, 1500000 to 30000000. |
+| `scan_minutes` | Required list of distinct UTC minutes 0 to 59 each hour. Empty disables scanning on the shared listener. |
+| `mail` | `"WL"` for Winlink peer mail, `"RP"` for RadioPost or a list such as `["WL", "RP"]`. If omitted, requires `[station] mail_system`. |
+| `peers` | Plain calls to reach for queued mail. Empty by default. |
+| `gateways` | Registered RadioPost office calls to dial, including any SSID. One per plain call. Empty by default. |
+
+Enable at least one [connected mail mode](ale-mail.md#exchange-order-wire-text).
+The station checks the measured emission of each width under automatic control.
+
 **`bandwidth` in `[protocols.bateleur]`** other than `"3000"` or `"3200"` is
 refused. It is the highest audio frequency the rig transmits: `"3000"`, the
 default, trims the signal's top edge to fit under it; `"3200"` sends the
@@ -353,15 +541,38 @@ refused. `"rigctld"` is refused by name because it is the plausible wrong answer
 is not implemented, and this station would key RTS anyway — a transmitter keyed by a
 route other than the configured one.
 
-**Missing `control` or `regulatory`** is refused. Neither has a default.
-`regulatory = "part97"` applies the limits the operator chose: a 2.8 kHz
-bandwidth ceiling, data segments and power ceilings selected by `licence`,
-and additional placement and response-width checks for automatic control.
+### Emission limits
+
+Set both `control` and `regulatory`. Neither has a default.
+`regulatory = "part97"` applies a 2.8 kHz bandwidth ceiling and the segments
+and power ceilings selected by `licence`.
 Without `licence` the station warns and applies no emission limits.
 `regulatory = "unregulated"` applies no emission limits and requires a stated
 `because` reason. Responsibility for the station is stated in the README.
 
-The bandwidth check uses the supplied passband width; placement adds the drift
+`part97` checks SSB voice, RADE V2, NORA V2 and PACE V1 against the phone segments. It selects
+phone when the third symbol of the emission class is E. Other emissions use
+the data segments, with additional placement and response-width checks for
+automatic control.
+
+| Phone band | General (MHz) | Advanced (MHz) | Extra (MHz) |
+|---|---|---|---|
+| 160 m | 1.800–2.000 | 1.800–2.000 | 1.800–2.000 |
+| 75 m | 3.800–4.000 | 3.700–4.000 | 3.600–4.000 |
+| 40 m | 7.175–7.300 | 7.125–7.300 | 7.125–7.300 |
+| 20 m | 14.225–14.350 | 14.175–14.350 | 14.150–14.350 |
+| 17 m | 18.110–18.168 | 18.110–18.168 | 18.110–18.168 |
+| 15 m | 21.275–21.450 | 21.225–21.450 | 21.200–21.450 |
+| 12 m | 24.930–24.990 | 24.930–24.990 | 24.930–24.990 |
+| 10 m | 28.300–29.700 | 28.300–29.700 | 28.300–29.700 |
+
+Technician HF phone covers 28.300–28.500 MHz for SSB (J3E or R3E) only,
+up to 200 W PEP. The profile has no phone segment on 30 m. On 60 m,
+General and higher use 5.3515–5.3665 MHz under local control only.
+All four licence classes include 50.1–54 MHz for local and automatic control.
+
+The bandwidth check uses the supplied passband width. The whole signal must
+fit in one segment. Placement adds the drift
 allowance on both edges. `core.occupied` supplies outward-rounded -26 dB edges,
 which include modulation skirts that carrier span or 99-percent power bandwidth
 can omit. The 60 m power comparison assumes a 0 dBd dipole; the software does not
@@ -373,11 +584,11 @@ measure antenna gain.
 |---|---|---|
 | `[station] recognize` | false | Know other hfmodem stations: mark connect bursts, look for the mark, send and answer channel probes (docs/protocols/sabir/UPGRADE.md); `--recognize` and `--no-recognize` win |
 | `[station] upgrade` | false | Change to a better modem with a station known to run hfmodem, by itself or when that station asks; `--upgrade` and `--no-upgrade` win |
-| `[station] mark` | `["ardop"]` | With `recognize` on, the built-in modems that send and look for the mark on connect bursts. Choose from `"ardop"`, `"vara"`, `"mercury"`, `"data2g"`, `"aether"` and `"ion"`. An empty list marks none. |
-| `[station] mail_dir` | `~/radio/outbox` | Outgoing Winlink mail |
+| `[station] mark` | `["ardop"]` | With `recognize` on, the built-in modems that send and look for the mark on connect bursts. Choose from `"ardop"`, `"vara"`, `"mercury"`, `"data2g"`, `"aether"`, `"ion"`, `"ohf2800"` and `"modem73"`. An empty list marks none. |
+| `[station] mail_dir` | `~/radio/outbox` | Directory for Winlink outbox files, relative to the station file. The [mailroom](MAIL.md#bring-existing-mail-across) also keeps queued copies. |
 | `[station] mail_system` | none | `"wl"` or `"rp"`: the mail system `fly` and `campaign` use for a station listed for both Winlink and RadioPost, or for neither. `--mail` wins. |
 | `[station] id_in_mail` | false | Send `; TARGET DE CALL` with the next PACTOR or VARA mail offer after `id_interval_s` |
-| `[station] name`, `qth` | empty | VARA chat profile |
+| `[station] name`, `qth` | empty | CHAT profile |
 | `[rig] cat` | the rig profile's | `yaesu`, `civ`, `rigctld`, `none`, `x6100_pc` or `x6100_base` |
 | `[rig] cat_rts`, `cat_dtr` | low on serial CAT, as the port opens on rigctld | `high` or `low` holds that line of the CAT port there, on serial CAT and on the rigctld the console starts |
 | `[rig] rx_width` | `"fixed"` | Keep the listening filter. Set `"follow"` to [match the receive filter to the contact](CONSOLE.md#receive-width) on an FTDX10 or FT-891. |
@@ -393,8 +604,13 @@ measure antenna gain.
 | `[audio.chains.<chain>] p1_drive` | 0.6 | PACTOR-1 drive as a share of the drive above |
 | `[audio] blocksize` | 128 | Frames the sound card hands over at a time. Above 512 the PTT lead in PACTOR can be shorter than `settle_s`, and SITOR-A can take two to three times as long |
 | `[audio] wasapi_mode`, `wasapi_auto_convert` | `"exclusive"`, `false` | [Windows setup](#windows-sound-modes) saves `"exclusive"` or `"shared"` for both directions. Only shared mode allows conversion. A chain can override both settings. |
+| `[audio] capture_dir` | `captures` in the data directory | Folder for recordings and session logs. A setting in the selected audio chain takes precedence. |
 | `[recording] policy` | `everything` | `off`, `contacts` or `everything` |
 | `[beacon] min_interval_min` | 15 | Least minutes between automatic beacons on a band |
+| `[freedv_reporter] report` | false | [Publish your RADE V2 station and whom you hear](#freedv-reporter) |
+| `[freedv_reporter] message` | empty | One line shown publicly beside your station |
+| `[hamdv] report` | false | [Publish your NORA V2 or PACE V1 station and whom you hear](#hamdv) |
+| `[hamdv] message` | empty | One public line of up to 100 characters |
 | `[pskreporter] report` | false | [Publish who is heard](#pskreporter) |
 | `[pskreporter] antenna` | empty | Your antenna in a few words, shown publicly |
 | `[pskreporter] software` | `hfmodem` and its version | The program name in the reports, shown publicly |
@@ -411,6 +627,38 @@ allow the 29-second format 42 with an answer in front.
 `[protocols.packet.options]` sets `form` (`ax25`, `fx25` or `il2p`), `txdelay` in milliseconds from
 the key to the frame (300), and `persistence` and `slot_ms` for sharing the channel.
 
+### FreeDV Reporter
+
+RADE V2 soundings need the nets from `hfmodem[caracara]` or
+`[voice] freedv_nets`. For the first transmission, set `[voice] synthesis_model`
+and, if needed, `worker_python` as for [voice](CONSOLE.md#find-a-station).
+Before opening the radio, the plan makes the speech and keeps it under
+`soundings` in the data folder, once per callsign. The words must fit in
+seven seconds. Adjust `[voice] speed` if they take longer. Later runs use the
+saved speech. Listening needs only the nets.
+
+With `[freedv_reporter] report = true`, a live [digital voice session](CONSOLE.md#find-a-station)
+or a `radev2` or `hear-radev2` sounding publishes
+your call sign, grid, USB dial, mode, transmit or listen status, message, hfmodem
+version and operating system. Each over with a call sign decoded from RADE V2 text
+reports that station and its SNR. Reporting needs a call sign, grid and dial.
+[Sounding previews](CONSOLE.md#plans) read the station list anonymously.
+With reporting off, the sounding itself also reads the list without appearing
+on it. Voice practice, voice dry runs and recordings stay offline.
+
+### HamDV
+
+Use `[hamdv] report = true` to publish NORA V2 and PACE V1 activity on the
+[public map](https://hamdv.rfcake.com). It shows your call sign, grid, USB dial,
+transmit status, message and what you hear. The sign-on includes the program
+version and operating system. While a signal is locked, the map receives its
+SNR and, once decoded, its call sign.
+
+Each map has its own switch. HamDV gets NORA V2 and PACE V1. FreeDV Reporter
+gets RADE V2 only. Both switches apply to live digital voice sessions in any
+starting mode. The HamDV switch also covers `pacev1` and `hear-pacev1`
+[soundings](CONSOLE.md#plans). Practice, dry runs and recordings stay offline.
+
 ### PSKReporter
 
 ```toml
@@ -425,9 +673,12 @@ these tell it which stations they hear on your radio:
 
 - `console chat`, `console vara chat` and `console pactor chat`;
 - `hfmodem station`, when VARA or PACTOR is enabled in it;
-- `console ft8 monitor`, `console wspr monitor`, `console ohfd monitor` and `console pchat monitor`;
+- `console ft8 monitor`, `console wspr monitor`, `console ohfd monitor`, `console ohf2800 monitor`
+  and `console pchat monitor`;
+- `console voice fly` and `console voice monitor` with `--waveform radev2`, `norav2` or `pacev1`;
 - `console ft8`, `console wspr` and `console ohfd` when they send, and `console ft8 qso`;
-- `console plan`, while it sounds with FT8, WSPR or a chat beacon and in the chat it opens.
+- `console plan`, while it sends or listens for FT8, WSPR, OHFD, RADE V2 or PACE V1, during chat beacons
+  and in the chat it opens.
 
 The reports carry `[station] mycall` and
 `grid`; without both, the program says which is missing and carries on without reporting.
@@ -436,9 +687,11 @@ The reports carry `[station] mycall` and
 beside your callsign. An antenna is reported only when `antenna` is
 set. `software` stands in place of hfmodem and its version.
 
-A report gives the other station's callsign, frequency, mode and time, and for FT8, WSPR, OHFD and JS8
-its signal-to-noise ratio and locator. It covers VARA and PACTOR chat CQs and beacons and FT8, WSPR,
-OHFD and JS8 messages received on your own radio. The same station in the same mode on the same band is
+A report gives the other station's callsign, frequency, mode and time. FT8, WSPR, OHFD, RADE V2, NORA V2, PACE V1, OHF 2800 and
+JS8 reports include the signal-to-noise ratio and the locator when known. Reports cover CHAT CQs and
+beacons over VARA and PACTOR, FT8, WSPR, OHFD and JS8 messages, callsigns decoded from
+digital voice signals and checked OHF 2800 bursts received
+on your own radio. The same station in the same mode on the same band is
 reported at most every five minutes.
 
 `hfmodem station` reads the dial soon after it hears a chat station, at most every 10 seconds and
@@ -490,17 +743,20 @@ url = "https://example.org/my-station"
 
 [ohfd.org](https://ohfd.org) is a public directory of the stations that listen for
 [OHFD](protocols/harrier/OHFD.md) and of the messages they hear. With `report = true`,
-`console ohfd monitor` and `console ohfd send` publish there, while they listen on your own radio:
+`console ohfd monitor`, `console ohfd send` and the `ohfd` and `hear-ohfd` soundings in
+`console plan` publish the following while listening on your radio.
 
 - `[station] mycall` and `grid`, the grid in up to six characters;
 - the band and the dial, on a usual OHFD frequency;
 - hfmodem and its version, or `[pskreporter] software` if you set it;
 - `[rig] model` and `[pskreporter] antenna`, if you set them;
 - a link to `url`, if you set it;
-- each OHFD message heard, with its frequency, time and signal-to-noise ratio.
+- each OHFD message heard, with its frequency, time and signal-to-noise ratio. This includes
+  page destinations, check-ins and emergency reports.
 
-It is separate from PSKReporter: either can be on without the other. `--no-ohfd-org` turns it off for one
-run and `--ohfd-org` turns it on without the setting.
+PSKReporter and ohfd.org can each be on without the other. For one run of
+`console ohfd`, use `--no-ohfd-org` to turn it off or `--ohfd-org` to turn it on.
+Soundings follow the station file.
 
 ### APRS
 
@@ -542,7 +798,8 @@ in to it under your callsign, or another suffix, stay as they are. If one of you
 `-9` there, set another number from 1 to 99.
 
 Identification keys are in [identification](IDENTIFICATION.md), `[voice]` and
-`[desk]` in the [operator guide](CONSOLE.md), `[bbs]` in [BBS](BBS.md), and
+`[desk]` in the [operator guide](CONSOLE.md), `[bbs] config` in [BBS](BBS.md)
+(including [shared boards and SSH](BBS.md#two-radios-one-station)), and
 `conventions` and `directory` for ALE in [ALE.md](implementation/bateleur/ALE.md).
 
 ## What the loader cannot check

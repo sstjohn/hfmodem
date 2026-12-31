@@ -15,10 +15,47 @@ import time
 from hfmodem.contact.language import stop_process
 
 
+def synthesis_files(model, backend, voice):
+    folder = Path(model).expanduser()
+    if backend == 'piper':
+        return (folder / 'en_AU-librivox-medium.onnx',)
+    return folder / 'config.json', folder / 'kokoro-v1_0.pth', folder / 'voices' / (voice + '.pt')
+
+
 class Speech:
-    def __init__(self, settings, directory):
+    """Keep Whisper off the serial request path for VAD and synthesis."""
+
+    def __init__(self, settings, directory, *, synthesis_only=False):
+        self.voice = _Host(settings, directory, 'synthesis' if synthesis_only else 'voice')
+        self.ready = self.voice.ready.copy()
+        self.recognition = None
+        if not synthesis_only and (settings.mic is None or settings.recognition_model):
+            try:
+                self.recognition = _Host(settings, directory, 'recognition')
+            except BaseException:
+                self.voice.close()
+                raise
+            self.ready['rss_gb'] += self.recognition.ready['rss_gb']
+
+    def request(self, operation, **values):
+        if operation == 'transcribe' and self.recognition is None:
+            return dict(text='', probability=0.)
+        host = self.recognition if operation == 'transcribe' else self.voice
+        return host.request(operation, **values)
+
+    def close(self):
+        try:
+            self.voice.close()
+        finally:
+            if self.recognition:
+                self.recognition.close()
+
+
+class _Host:
+    def __init__(self, settings, directory, role):
         self.lock, self.responses = threading.Lock(), queue.Queue()
-        self.log = (Path(directory) / 'speech-host.log').open('w')
+        log = 'recognition-host.log' if role == 'recognition' else 'speech-host.log'
+        self.log = (Path(directory) / log).open('w')
         env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', TOKENIZERS_PARALLELISM='false')
         package_roots = [str(Path(importlib.util.find_spec(name).origin).resolve().parents[1])
                          for name in ('hfmodem', 'hfhost')]
@@ -26,7 +63,7 @@ class Speech:
         self.process = None
         try:
             self.process = subprocess.Popen([settings.worker_python or sys.executable, '-u', '-m',
-                'hfmodem.macagua.speech', json.dumps(asdict(settings))], env=env,
+                'hfmodem.macagua.speech', json.dumps(dict(asdict(settings), role=role))], env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True)
             self.reader = threading.Thread(target=self._read, daemon=True)
             self.reader.start()
@@ -85,6 +122,17 @@ def accept_spectrograms(module):
     module.log_mel_spectrogram = lambda audio, **options: audio if audio.ndim == 2 else of_sound(audio, **options)
 
 
+def foreign_tokens(model):
+    """The recognizer's tokens that no word in the Latin alphabet needs."""
+    import unicodedata
+    from mlx_whisper.tokenizer import get_tokenizer
+    size = json.loads((model / 'config.json').read_text())['n_vocab']
+    tokens = get_tokenizer(size >= 51865, num_languages=size - 51765 - (size >= 51865), language='en', task='transcribe')
+    def latin(text):
+        return all(c != '\ufffd' and (not c.isalpha() or 'LATIN' in unicodedata.name(c, '')) for c in text)
+    return [t for t in range(tokens.eot) if not latin(tokens.encoding.decode([t]))]
+
+
 def host(settings):
     # Imports and every model allocation stay out of the audio/terminal process.
     os.environ['HF_HUB_OFFLINE'] = '1'
@@ -92,10 +140,7 @@ def host(settings):
     import contextlib
     import numpy as np
     import soundfile as sf
-    import torch
-    import mlx_whisper
     import psutil
-    from silero_vad import load_silero_vad
     from hfmodem.macagua.chain import resample
 
     output = sys.stdout
@@ -104,25 +149,33 @@ def host(settings):
         output.flush()
 
     with contextlib.redirect_stdout(sys.stderr):
-        torch.set_num_threads(2)
-        synth = Path(settings['synthesis_model']).expanduser()
-        recognition = Path(settings['recognition_model']).expanduser()
-        if not recognition.is_dir() or not synth.is_dir():
-            raise ValueError('recognition_model and synthesis_model must name local model directories')
-        if settings['synthesis_backend'] == 'piper':
-            from piper import PiperVoice, SynthesisConfig
-            voice = PiperVoice.load(str(synth / 'en_AU-librivox-medium.onnx'))
+        if settings['role'] != 'recognition':
+            import torch
+            torch.set_num_threads(2)
+            files = synthesis_files(settings['synthesis_model'], settings['synthesis_backend'], settings['synthesis_voice'])
+            if not settings['synthesis_model'] or not all(path.is_file() for path in files):
+                raise ValueError('synthesis_model must contain the selected voice and model')
+            if settings['synthesis_backend'] == 'piper':
+                from piper import PiperVoice, SynthesisConfig
+                voice = PiperVoice.load(str(files[0]))
+            else:
+                from kokoro import KModel, KPipeline
+                config, weights, sound = files
+                model = KModel(repo_id='hexgrad/Kokoro-82M', config=str(config), model=str(weights))
+                pipeline = KPipeline(lang_code='a', repo_id='hexgrad/Kokoro-82M', model=model, device='cpu')
+                voice = torch.load(sound, map_location='cpu', weights_only=True)
+            if settings['role'] == 'voice':
+                from silero_vad import load_silero_vad
+                vad = load_silero_vad()
         else:
-            from kokoro import KModel, KPipeline
-            model = KModel(repo_id='hexgrad/Kokoro-82M', config=str(synth / 'config.json'),
-                           model=str(synth / 'kokoro-v1_0.pth'))
-            pipeline = KPipeline(lang_code='a', repo_id='hexgrad/Kokoro-82M', model=model, device='cpu')
-            voice = torch.load(synth / 'voices' / (settings['synthesis_voice'] + '.pt'),
-                               map_location='cpu', weights_only=True)
-        vad = load_silero_vad()
-        # Load Whisper once, then share the cached model across every over.
-        mlx_whisper.transcribe(np.zeros(16000, np.float32), path_or_hf_repo=str(recognition),
-            language='en', condition_on_previous_text=False, verbose=None)
+            import mlx_whisper
+            recognition = Path(settings['recognition_model']).expanduser()
+            if not settings['recognition_model'] or not recognition.is_dir():
+                raise ValueError('recognition_model must name a local model directory')
+            # Load Whisper once, then share the cached model across every over.
+            mlx_whisper.transcribe(np.zeros(16000, np.float32), path_or_hf_repo=str(recognition),
+                language='en', condition_on_previous_text=False, verbose=None)
+            foreign = foreign_tokens(recognition)
     spectrograms = False
     send(dict(ready=True, rss_gb=psutil.Process().memory_info().rss / 1e9))
     for line in sys.stdin:
@@ -196,7 +249,8 @@ def host(settings):
                     raw = mlx_whisper.transcribe(audio, path_or_hf_repo=str(recognition), language='en',
                         initial_prompt=f'Amateur radio. {hint}', condition_on_previous_text=False,
                         word_timestamps=True, no_speech_threshold=.6, compression_ratio_threshold=2.4,
-                        verbose=None)
+                        # Hotter retries turn noise into word salad from every language it knows.
+                        temperature=(0., .2), suppress_tokens=[-1, *foreign], verbose=None)
                     segments = [s for s in raw.get('segments', [])
                                 if s.get('no_speech_prob', 0) < .6 and s.get('compression_ratio', 0) < 2.4]
                     words = [w for s in segments for w in s.get('words', [])]

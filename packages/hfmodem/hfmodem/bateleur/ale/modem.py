@@ -77,6 +77,7 @@ class AleModem(ModemWorker):
         self._epoch: float | None = None
         self.ctl = Controller(config, tune=self._tune, send=self._send, busy=self._busy,
                               expect=self._expect, utc=self._utc,
+                              settled=lambda: self._valid_from / self.card_rate,
                               captured_until=lambda: self._captured_index / self.card_rate,
                               recording_boundaries=recording_boundaries,
                               recording_positions=recording_positions)

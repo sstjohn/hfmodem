@@ -109,9 +109,9 @@ class Overs:
         return float(np.sqrt(np.mean(power) / 2))
 
 
-def distance(got, wanted):
+def distance(got, wanted, hops=4):
     """How far apart two rows of speech features sound: pitch counts where there is a voice."""
-    got, wanted = got.unflatten(-1, (4, -1)), wanted.unflatten(-1, (4, -1))
+    got, wanted = got.unflatten(-1, (hops, -1)), wanted.unflatten(-1, (hops, -1))
     shape, pitch, voicing = (got - wanted).split([speech.SHAPE, 1, 1], -1)
     voiced = torch.relu(wanted[..., -1] + .5) ** 2
     return ((shape.square().sum(-1) + 60 * pitch[..., 0].abs() * voiced

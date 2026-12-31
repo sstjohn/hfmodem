@@ -281,7 +281,7 @@ class Client:
                 if result.get('state') in ('refused', 'failed'):
                     holder = result.get('claim_holder')
                     reason = result.get('reason')
-                    if kind in ('own', 'fly', 'rtty', 'voice', 'hflink') and (holder or reason == wire.REFUSAL_CLAIMED):
+                    if kind in ('own', 'fly', 'rtty', 'cw', 'voice', 'hflink') and (holder or reason == wire.REFUSAL_CLAIMED):
                         raise Claimed(f'{result.get("detail", "rig claimed")}: {holder or reason}')
                     raise CommandFailed(result)
                 if time.monotonic() >= deadline:

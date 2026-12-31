@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-import json
+from hfmodem.mailroom.chat import ChatRows
+from hfmodem.tests.contact.storage_fakes import storage_fault
 
 import pytest
 
@@ -44,7 +45,7 @@ def test_offline_queue_is_durable_and_never_calls_tunes_or_transmits(tmp_path, c
     assert row['to'] == 'W9SSJ-1' and row['owner'] == row['from'] == row['via'] == 'W9SSJ'
     assert row['body'] == 'line one\r\nline two' and row['composed_utc'] == composed
     assert row['state'] == 'queued' and row['origin'] == 'local'
-    assert json.loads((tmp_path / 'parked-mail.json').read_text(encoding='utf-8'))['records'] == [row]
+    assert ChatRows(tmp_path).records == [row]
     assert not d.mailbox.entries()
 
 
@@ -126,7 +127,6 @@ def test_linked_legacy_subject_beginning_with_callsign_is_not_a_destination():
 
 
 def test_release_line_send_warns_on_incomplete_frame_and_saves_custody(tmp_path):
-    from hfmodem.contact.mail_parking import ParkedStore
     d = Desk(mailbox=tmp_path)
     off_channel_link(d, 'N0XYZ')
     d.session.command('/vmail send retained subject')
@@ -138,7 +138,7 @@ def test_release_line_send_warns_on_incomplete_frame_and_saves_custody(tmp_path)
     assert len(d.host.data.sent) == len(before) + 1
     assert any('a message is still coming in' in line for line in d.said)
     d.session.parking.store.close()
-    restarted = ParkedStore(tmp_path)
+    restarted = ChatRows(tmp_path)
     try:
         row, = restarted.records
         assert (row['subject'], row['body'], row['composed_utc'], row['state'], row['origin']) == (
@@ -209,7 +209,7 @@ def refused_short_count(d):
     assert not d.session.parking.store.records
     assert '5 <SMR>' not in d.texts
     assert (any(event.kind == 'peer_protocol_error'
-                and 'Invalid VARA chat message length' in event.raw for event in d.host.events)
+                and 'Invalid CHAT message length' in event.raw for event in d.host.events)
             or any('VMail not understood' in line for line in d.said))
 
 
@@ -441,42 +441,10 @@ def test_peek_is_explicit_negative_answer_once_per_complete_top_level_message():
     assert not d.mailbox.entries() and not d.session.parking.store.records
 
 
-def storage_fault(monkeypatch, operation, *, commit=1):
-    from hfmodem.contact import mail_parking as p
-    from hfmodem.tests.contact.storage_fakes import instrument_syncs
-    replace = p.os.replace
-    fsync_calls = replace_calls = 0
-
-    def sync(fsync, fd):
-        nonlocal fsync_calls
-        fsync_calls += 1
-        target = operation.startswith('file_fsync') and fsync_calls == commit
-        if target and operation.endswith('before'):
-            raise OSError('injected parking custody failure')
-        fsync(fd)
-        if target:
-            raise OSError('injected parking custody failure')
-
-    def move(source, destination):
-        nonlocal replace_calls
-        replace_calls += 1
-        target = operation.startswith('replace') and replace_calls == commit
-        if target and operation.endswith('before'):
-            raise OSError('injected parking custody failure')
-        replace(source, destination)
-        if target:
-            raise OSError('injected parking custody failure')
-
-    instrument_syncs(monkeypatch, file=sync)
-    monkeypatch.setattr(p.os, 'replace', move)
-
-
-@pytest.mark.parametrize('operation', ['file_fsync_before', 'file_fsync_after',
-                                       'replace_before', 'replace_after'])
+@pytest.mark.parametrize('operation', ['before', 'after'])
 @pytest.mark.parametrize('stage', ['admission', 'attempt'])
 def test_direct_custody_io_failure_is_contained_before_any_mail_bytes(
         tmp_path, monkeypatch, operation, stage):
-    from hfmodem.contact.mail_parking import ParkedStore
     d = answered(mailbox=tmp_path)
     d.session.command('/vmail send retained draft')
     d.session.command('must be durable before transmission')
@@ -489,23 +457,21 @@ def test_direct_custody_io_failure_is_contained_before_any_mail_bytes(
     assert not d.session.parking.store.available
     assert any('injected parking custody failure' in line for line in d.said)
     d.session.parking.store.close()
-    restarted = ParkedStore(tmp_path)
+    restarted = ChatRows(tmp_path)
     assert restarted.available
-    if stage == 'attempt' or operation == 'replace_after':
+    if stage == 'attempt' or operation == 'after':
         row, = restarted.records
         assert row['body'] == 'must be durable before transmission'
-        assert row['state'] == ('uncertain' if stage == 'attempt' and operation == 'replace_after'
+        assert row['state'] == ('uncertain' if stage == 'attempt' and operation == 'after'
                                 else 'queued')
     else:
         assert not restarted.records
     restarted.close()
 
 
-@pytest.mark.parametrize('operation', ['file_fsync_before', 'file_fsync_after',
-                                       'replace_before', 'replace_after'])
+@pytest.mark.parametrize('operation', ['before', 'after'])
 def test_qsy_mail_ready_store_failure_keeps_link_and_never_sends_uncommitted_attempt(
         monkeypatch, operation):
-    from hfmodem.contact.mail_parking import ParkedStore
     d = caller()
     row = queued(d, 'KE8PLM')
 
@@ -524,10 +490,10 @@ def test_qsy_mail_ready_store_failure_keeps_link_and_never_sends_uncommitted_att
     assert not d.session.parking.store.available
     assert any('injected parking custody failure' in line for line in d.said)
     d.session.parking.store.close()
-    restarted = ParkedStore(d.mailbox.root)
+    restarted = ChatRows(d.mailbox.root)
     assert restarted.available
     restored = restarted.get(row['id'])
-    assert restored['state'] == ('uncertain' if operation == 'replace_after' else 'queued')
+    assert restored['state'] == ('uncertain' if operation == 'after' else 'queued')
     assert restored['body'] == row['body']
     restarted.close()
 
@@ -568,3 +534,35 @@ def test_partial_duplicate_ack_must_finish_before_next_fifo_attempt():
     assert len(mail_wires(d)) == 2
     d.receive('<SMR>')
     assert d.session.parking.store.get(second['id'])['state'] == 'delivered'
+
+
+@pytest.mark.parametrize('answer', ['SMR', 'SMF', None])
+def test_station_mail_has_one_owner_per_copy(tmp_path, answer):
+    sent, received = [], []
+    letter = v.VMail('subject', 'text')
+
+    class Mail:
+        def waiting(self, peer):
+            assert peer == 'N0TEST'
+            return [(1, letter), (2, letter)]
+
+        def handed(self, copy_id, ack):
+            sent.append((copy_id, ack))
+
+        def arrived(self, peer, vmail):
+            received.append((peer, vmail))
+            return len(received) == 1
+
+    d = Desk(mailbox=tmp_path, session_options=dict(mail=Mail()))
+    off_channel_link(d)
+    if answer:
+        d.receive(f'<{answer}>')
+    for _ in range(2):
+        d.receive(letter.wire())
+    d.hear('DISCONNECTED')
+    assert sorted(sent) == [(1, answer), (2, None)]
+    assert len(mail_wires(d)) == 1 + (answer == 'SMR')
+    assert received == [('N0TEST', letter)] * 2
+    assert d.texts.count('5 <SMR>') == 1
+    assert not d.mailbox.entries()
+    assert not list(tmp_path.glob('parked-mail.*'))

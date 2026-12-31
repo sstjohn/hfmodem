@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hfmodem.contact.pchat import OPENING_HOLD_S, PtcLink, PtcVaraHost, Transmissions
+from hfmodem.contact.pchat import OPENING_HOLD_S, PtcLink, PtcCarrier, Transmissions
 from hfmodem.contact.vchat import Client, call_options, profile_text
 from hfmodem.contact.wire_profile import PchatWireProfile, VaraWireProfile
 from hfmodem.core.identification import id_label, parse_id_label
@@ -37,7 +37,7 @@ def test_the_profile_keeps_automatic_services_gated_but_can_frame_explicit_mail(
 
 class LevelLink:
     """A PTC that links in P1 and upgrades when told."""
-    placed_level = PtcLink.placed_level
+    placed_level, takes_no_p3, station = PtcLink.placed_level, PtcLink.takes_no_p3, None
     mycall, mylevel, connected, idle, answering, robust_calls = 'N0CALL', 3, False, True, False, True
     unproto_mode = '1'
 
@@ -56,18 +56,14 @@ class LevelLink:
         return events
 
 
-def lines(host):
-    return host.command.incoming.decode().split('\r')[:-1]
-
-
 @pytest.mark.parametrize('sending', [False, True])
-def test_ptc_version_keeps_frame_cancellation_available(sending):
+def test_ptc_cancellation_checks_the_job(sending):
     link = LevelLink()
     link.sending = sending
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
-    client = Client(host.command, host.data, clock=link.clock, ready=host.ready)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
+    client = Client(None, None, clock=link.clock, direct=host)
     client.initialize(link.mycall)
-    assert client.version == 'VERSION PTC' and client.supports_frame_cancel
+    assert client.direct is host and client.supports_frame_cancel
     assert client.cancel_frame() is not sending
     assert client.pending is sending
 
@@ -75,27 +71,27 @@ def test_ptc_version_keeps_frame_cancellation_available(sending):
 @pytest.mark.parametrize('upgrade', [True, False])
 def test_an_outgoing_link_is_reported_at_p3_or_once_the_hold_runs_out(upgrade):
     link = LevelLink()
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
-    host.command.sendall(b'CONNECT N0CALL OE8RGL\r')
+    host = PtcCarrier(link, sleep=lambda seconds: None)
+    host.call('OE8RGL')
     host.pump()
     link.now = OPENING_HOLD_S - 1
     host.pump()
-    assert lines(host) == ['OK']
+    assert host.events == [] and host._outgoing
     if upgrade:
         link.level = 3
     else:
         link.now = OPENING_HOLD_S
     host.pump()
-    assert lines(host) == ['OK', 'CONNECTED N0CALL OE8RGL 500']
+    assert host.events == [('peer', ('N0CALL', 'OE8RGL'))]
 
 
 def _placed(level=None, variant=None, known=False):
     link = LevelLink()
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     said = []
     host.distance_known = lambda: known
     host.notice, host.call_options = said.append, lambda: (level, variant, False)
-    host.command.sendall(b'CONNECT N0CALL OE8RGL\r')
+    host.call('OE8RGL')
     return link, host, said
 
 
@@ -103,7 +99,7 @@ def test_a_pactor_4_call_granted_pactor_3_is_up_at_once_and_says_so():
     link, host, said = _placed(4)
     link.level = 3
     host.pump()
-    assert lines(host) == ['OK', 'CONNECTED N0CALL OE8RGL 500']
+    assert host.events == [('peer', ('N0CALL', 'OE8RGL'))]
     assert said == ['OE8RGL answered without PACTOR-4; the link is PACTOR-3']
 
 
@@ -120,7 +116,7 @@ def test_a_pactor_4_call_that_goes_up_late_is_not_called_a_refusal():
     host.pump()
     link.now = OPENING_HOLD_S
     host.pump()
-    assert lines(host)[-1] == 'CONNECTED N0CALL OE8RGL 500'
+    assert host.events[-1] == ('peer', ('N0CALL', 'OE8RGL'))
     link.level = 4
     host.pump()
     link.level, link.events = 0, [('down', 'link disconnected')]
@@ -135,7 +131,7 @@ def test_a_call_nobody_answers_names_the_longpath_call(variant, stopped, advised
     link.events, link.disconnect = [('down', 'link disconnected')], lambda **kw: None
     link.abort = lambda: None
     if stopped:
-        host.command.sendall(stopped + b'\r')
+        host.close(abort=stopped == b'ABORT')
     host.pump()
     assert [('longpath' in line) for line in said] == [True] * advised
 
@@ -149,35 +145,35 @@ def test_an_unanswered_call_at_a_known_distance_needs_no_longpath_advice():
 
 def test_a_connect_with_no_options_is_normal():
     link = LevelLink()
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
-    host.command.sendall(b'CONNECT N0CALL NC3Z\r')
+    host = PtcCarrier(link, sleep=lambda seconds: None)
+    host.call('NC3Z')
     assert link.variant == 'normal'
 
 
 def test_the_operators_options_decide_the_call():
     link = LevelLink()
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     host.call_options = lambda: (1, 'longpath', False)
-    host.command.sendall(b'CONNECT N0CALL OE8RGL\r')
+    host.call('OE8RGL')
     assert (link.variant, link.cap) == ('longpath', 1)
 
 
 @pytest.mark.parametrize('variant, placed', [(None, 'normal'), ('robust', 'robust')], ids=['p1', 'p1-robust'])
 def test_a_call_on_the_calling_dial_is_normal_unless_robust_is_named(variant, placed):
     link = LevelLink()
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     host.call_options = lambda: (1, variant, False)
-    host.command.sendall(b'CONNECT N0CALL NC3Z\r')
+    host.call('NC3Z')
     assert (link.variant, link.cap) == (placed, 1)
 
 
 def test_a_link_capped_at_p1_is_reported_at_once_without_waiting_for_p3():
     link = LevelLink()
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     host.call_options = lambda: (1, None, False)
-    host.command.sendall(b'CONNECT N0CALL OE8RGL\r')
+    host.call('OE8RGL')
     host.pump()
-    assert lines(host) == ['OK', 'CONNECTED N0CALL OE8RGL 500']
+    assert host.events == [('peer', ('N0CALL', 'OE8RGL'))]
 
 
 def test_a_robust_call_is_the_percent_operator_a_longpath_one_the_bang_and_an_ordinary_one_is_bare():
@@ -224,6 +220,23 @@ def test_a_station_that_answers_pactor_4_still_places_its_calls_at_p3():
     assert asked == ['#MYL 3', 'C NC3Z', '#MYL 4']
 
 
+def test_a_station_that_took_none_of_our_pactor3_is_called_in_pactor2():
+    asked, said = [], []
+    link = PtcLink(None, 'N0CALL')
+    link._ask = asked.append
+    link.station = SimpleNamespace(untaken_p3=SimpleNamespace(holds=lambda call: call == 'NC3Z'))
+    host = PtcCarrier(link, sleep=lambda seconds: None)
+    host.notice = said.append
+    host.call('NC3Z')
+    assert asked == ['#MYL 2', 'C NC3Z'] and len(said) == 1
+    link._ended()
+    del asked[:]
+    host.call('KJ5XF')
+    assert asked == ['C KJ5XF'] and len(said) == 1
+    link._ended()
+    assert link.placed_level(3, 'NC3Z') == 3
+
+
 def test_a_type4_call_sets_the_entry_type_first_and_restores_it_with_mylevel_once_the_link_ends():
     asked = []
     link = PtcLink(None, 'N0CALL')
@@ -237,9 +250,9 @@ def test_a_type4_call_sets_the_entry_type_first_and_restores_it_with_mylevel_onc
 
 def test_the_operators_type4_option_goes_with_the_connect():
     link = LevelLink()
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     host.call_options = lambda: (None, None, True)
-    host.command.sendall(b'CONNECT N0CALL NC3Z\r')
+    host.call('NC3Z')
     assert link.type4
 
 
@@ -264,38 +277,38 @@ def test_profile_counts_are_exact():
 
 def test_an_incoming_link_is_reported_at_once_caller_first():
     link = LevelLink()
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     link.peer, link.events = 'OE8RGL', [('connected', 'OE8RGL')]
     host.pump()
-    assert lines(host) == ['CONNECTED OE8RGL N0CALL 500']
+    assert host.events == [('peer', ('OE8RGL', 'N0CALL'))]
 
 
 def test_a_call_being_answered_shows_before_the_caller_names_itself():
     link, said = LevelLink(), []
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     host.notice = said.append
     link.answering = True
     host.pump()
     host.pump()
-    assert lines(host) == ['BUSY ON']
+    assert host.events == [('busy', True)]
     assert said == ['answering a call to N0CALL; the link shows once the caller names itself']
 
 
 def test_an_answered_call_that_never_completes_says_so():
     link, said = LevelLink(), []
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     host.notice = said.append
     link.answering = True
     host.pump()
     link.answering = False
     host.pump()
-    assert lines(host) == ['BUSY ON', 'BUSY OFF']
+    assert host.events == [('busy', True), ('busy', False)]
     assert said[-1] == 'the call to N0CALL was not completed'
 
 
 def test_an_answered_call_that_links_is_not_called_incomplete():
     link, said = LevelLink(), []
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     host.notice = said.append
     link.answering = True
     host.pump()
@@ -436,7 +449,7 @@ def test_an_idle_run_is_counted_once_it_goes_quiet_and_a_recut_and_qrt_say_so():
 
 def test_an_idle_run_open_when_the_link_ends_is_counted_then():
     link = LevelLink()
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     host.transmissions, said = narrated(*[received(b'') for _ in range(3)])[0], []
     host.narrate = said.append
     host.pump()
@@ -448,8 +461,8 @@ def test_an_idle_run_open_when_the_link_ends_is_counted_then():
 
 def test_verbose_narrates_through_the_host_and_names_the_beacon():
     link = LevelLink()
-    link.unproto = lambda payload, copies: None
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    link.unproto = lambda payload, copies, robust=True: None
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     host.transmissions, said = narrated()[0], []
     host.narrate = said.append
     host.beacon('20AEN52WXN0CALL')
@@ -460,8 +473,8 @@ def test_verbose_narrates_through_the_host_and_names_the_beacon():
 
 def test_verbose_names_a_broadcast_keyed_behind_its_robust_lead():
     link = LevelLink()
-    link.unproto = lambda payload, copies: None
-    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    link.unproto = lambda payload, copies, robust=True: None
+    host = PtcCarrier(link, sleep=lambda seconds: None)
     host.transmissions, said = narrated()[0], []
     host.narrate = said.append
     host._unproto(envelope(3, 'N0CALL', 'ALL', 'UVJWIDQwIG0='))
@@ -472,17 +485,17 @@ def test_verbose_names_a_broadcast_keyed_behind_its_robust_lead():
 
 def test_a_lowercase_subsquare_still_beacons_with_its_rup_frame():
     from hfmodem.shrike import rup
-    host = PtcVaraHost(LevelLink(), sleep=lambda seconds: None)
+    host = PtcCarrier(LevelLink(), sleep=lambda seconds: None)
     payload = host.beacon('20AEN63bcN0CALL', submit=False)
     assert payload.startswith(b'<1|N0CALL|0A|EN63BC|') and rup.beacon_frame(payload) is not None
 
 
 def test_locator_free_beacon_carries_the_configured_service_letter():
-    host = PtcVaraHost(LevelLink(), sleep=lambda seconds: None)
+    host = PtcCarrier(LevelLink(), sleep=lambda seconds: None)
     host.beacon_aux = lambda: '0H'
     payloads = []
     host._unproto = lambda payload: payloads.append(payload)
-    host._command(['CQFRAME', 'N0CALL-9', '500'])
+    host.cq('N0CALL-9')
     assert payloads[0].startswith(b'<1|N0CALL|0H|')
 
 

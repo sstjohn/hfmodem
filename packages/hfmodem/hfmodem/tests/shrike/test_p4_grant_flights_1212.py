@@ -254,14 +254,14 @@ def test_k4msu_0444_each_v37_in_a_rungs_answer_slot_draws_one_v27():
 
 @cache
 def early(ms):
-    # Reads made slow from 31.6 s put the answer owed at 31.934 to v13/A
-    # (31.009) a few ms behind its deadline; on air it was 1.5 ms late.
+    # Hold the same admission instants for v13/A at 31.009. One read
+    # at +791 ms now does the work of two charged at +810 ms.
     plan = TxTimingPlan('ftdx10', 'replay', 7., 'rig-profile', 'replay', 'generic', 336, 0, False,
                         30., round(30 * FS / 1000), 'replay lead', '', '', 7.)
     preset = flights.preset
     with patch.dict(owed.FLIGHTS, {'k4msu-80-1212-0444': 36}), patch.dict(flights._cache, clear=True), \
             patch.object(flights, 'preset', lambda: {**preset(), 'tx_timing_plan': plan}):
-        return owed.replay('k4msu-80-1212-0444', Spans((31.6, 31.95, ms)), queued=(134.6, PROPOSAL))
+        return owed.replay('k4msu-80-1212-0444', Spans((31.6, 31.95, 19 + 2*ms)), queued=(134.6, PROPOSAL))
 
 
 @pytest.mark.parametrize('ms', [42, 44])

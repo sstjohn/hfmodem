@@ -18,11 +18,17 @@ Public API used by the RX:
 """
 
 from functools import cache as _cache
+import os
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
 from .. import banks
+
+try:
+    from ...core import _dsp
+except ImportError:
+    _dsp = None
 
 
 def _il():
@@ -138,6 +144,11 @@ def _bcjr(Ls, Lp, La, tail_s, tail_p):
     N=len(Ls); T=N+3
     sysL=np.concatenate([Ls, tail_s]); parL=np.concatenate([np.nan_to_num(Lp,nan=0.0), tail_p])
     aprL=np.concatenate([La, np.zeros(3)])
+    if hasattr(_dsp,'log_map') and os.environ.get('HFMODEM_NATIVE')!='0':
+        # The same windows and the same arithmetic, a step at a time.
+        out=np.empty(N)
+        _dsp.log_map(0.5*(sysL+aprL), 0.5*parL, out)
+        return out
     L=min(_WIN,T); D=min(_WARM,L); nw=-(-T//L)
     gam=np.zeros((D+nw*L+D,8,2))         # branch metrics, zero-padded by the warm-up at each end
     gam[D:D+T]=(0.5*(sysL+aprL))[:,None,None]*_SGN_U + (0.5*parL)[:,None,None]*_SGN_P

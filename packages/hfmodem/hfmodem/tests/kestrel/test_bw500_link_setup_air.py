@@ -71,6 +71,6 @@ def test_k5fit_first_over_is_read_and_acknowledged(monkeypatch):
     io, hs, _ = answer._replay(x / np.abs(x).max(), "K5FIT")
     first = next(i for i, m in enumerate(io.logs) if m.startswith("rx DATA over #1"))
     assert any(m.startswith("rx connected-ack") for m in io.logs[:first])
-    assert io.logs[first + 1] == "delivered 43 payload bytes to the host"
+    assert io.logs[first + 1] == "delivered 43 payload bytes to the host over=1"
     assert "continue burst" in io.logs[first + 2]
     assert not any("keepalive" in m for m in io.logs[:first + 3])

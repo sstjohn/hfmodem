@@ -10,6 +10,7 @@ gain, which is the only gain in the whole receive chain.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import getpass
@@ -401,21 +402,22 @@ def spell_environment(env, band_m=None, working_point=None, *, selection=None):
                            else f'{value:.3f}')
     lines = [*filter(None, [codec_warning(env, selection=selection)]),
              (f'  codec input {level(codec.get("input"))}, output {level(codec.get("output"))}'
-              if codec else f'  codec gain reads {gain if gain is None else f"{gain:.3f}"}')
+              if codec else f'  codec gain reads {level(gain)}')
              + (f', {band_m} m has worked at {working_point}' if band_m and working_point
                 else f', no {band_m} m reading is on file for this hour' if band_m else '')
-             + '; the console never sets it.',
-             f'  tap gain reads {tapgain if tapgain is None else f"{tapgain:.3f}"} '
-             f'on {TAP_DEVICE}; it is a separate converter with its own scale.',
-             f'  rig reads {said or "nothing"}',
-             f'  rig meters: {meters or "none"}',
-             f'  other functions on: {", ".join(on) or "none"}']
+             + '; the console never sets it.']
+    if tapgain is not None:
+        lines.append(f'  tap gain reads {level(tapgain)} on {TAP_DEVICE}; it is a separate converter with its own scale.')
+    if levels or selection.RIG_LEVELS:
+        lines.extend([f'  rig reads {said or "nothing"}', f'  rig meters: {meters or "none"}'])
+    if funcs or selection.RIG_FUNCS:
+        lines.append(f'  other functions on: {", ".join(on) or ("none" if funcs else "unread")}')
     shift = [f'{name} {rig[key]}' for name, key in (('RIT', 'rit'), ('XIT', 'xit'))
              if rig.get(key) not in (None, '0')]
     if rig.get('split') not in (None, '0'):
         shift.append(f'SPLIT on, TX on {rig.get("tx_vfo") or "?"}')
     lines.append('  receive and transmit are on the dial: RIT 0, XIT 0, no split'
-                 if not shift and rig.get('rit') is not None else
+                 if all(rig.get(key) == '0' for key in ('rit', 'xit', 'split')) else
                  f'  *** {", ".join(shift)} -- the dial is not where we listen or key ***'
                  if shift else '  RIT/XIT/split did not read')
     raw = rig.get('raw') or {}
@@ -455,12 +457,11 @@ def spell_environment(env, band_m=None, working_point=None, *, selection=None):
 
 def listen(seconds, device=None):
     """Return peak dBFS, RMS dBFS and acquired sample count."""
-    from hfmodem.core.recording import resolve_recording
+    from hfmodem.core.recording_policy import capture_root, resolve_recording
     selection = default_selection()
     resolved = resolve_recording()
     cfg = getattr(selection, '_STATION_CONFIG', None)
-    root = Path(cfg.audio.capture_dir).expanduser() if cfg and cfg.audio.capture_dir else ROOT / 'logs' / 'probes'
-    out = root / f'level-{time.time_ns()}' / 'probe.wav'
+    out = capture_root(cfg) / f'level-{time.time_ns()}' / 'probe.wav'
     result = subprocess.run(
         [str(VENV), str(TXWITNESS), 'record', str(seconds), str(out),
          '--device', device or selection.AUDIO_DEVICE],
@@ -582,7 +583,7 @@ def differences(before, after):
     return said
 
 
-def read_environment(*, selection=None, descriptor=None):
+def read_environment(*, selection=None, descriptor=None, rig=None):
     """The station's own state, read at the start of every arm and again at the end.
 
     A later reader cannot recover any of this from the audio, and an unread packet
@@ -590,25 +591,33 @@ def read_environment(*, selection=None, descriptor=None):
     """
     selection = selection or default_selection()
     try:
-        if selection.RIG_NAME == 'ftdx10':
-            capabilities = {scope: codec_capability(device, scope, selection=selection) for scope, device in
-                            (('input', selection.AUDIO_IN), ('output', selection.AUDIO_OUT))}
-            levels = {scope: (NO_CONTROL if c['status'] == 'unsupported' else
-                             c.get('value') if c['status'] == 'supported' else None)
-                      for scope, c in capabilities.items()}
-            from hfmodem.core import volume
-            device = capabilities['output'].get('device') or ''
-            if sys.platform == 'darwin' and volume.is_usb_codec(device):
-                output_db = volume.codec_db(levels['output'])
-            else:
-                output_db = volume.output_db(selection.AUDIO_OUT)
-            gain = levels['input'] if isinstance(levels['input'], float) else None
-            return dict(output_db=output_db, codec_gains={selection.AUDIO_IN: gain} if selection.AUDIO_IN else {},
-                        codec_levels=levels,
-                        codec_capabilities=capabilities, rig=rig_settings(selection=selection, descriptor=descriptor))
-        return dict(codec_gains=codec_gains(selection=selection), rig=rig_settings(selection=selection, descriptor=descriptor))
+        with ThreadPoolExecutor(1) as pool:
+            codec = pool.submit(_codec_environment, selection)
+            if rig is None:
+                rig = rig_settings(selection=selection, descriptor=descriptor)
+            return dict(codec.result(), rig=rig)
     except Exception as trouble:        # a readback may never cost an arm its record
         return dict(error=f'{type(trouble).__name__}: {trouble}')
+
+
+def _codec_environment(selection):
+    if selection.RIG_NAME == 'ftdx10':
+        capabilities = {scope: codec_capability(device, scope, selection=selection) for scope, device in
+                        (('input', selection.AUDIO_IN), ('output', selection.AUDIO_OUT))}
+        levels = {scope: (NO_CONTROL if c['status'] == 'unsupported' else
+                         c.get('value') if c['status'] == 'supported' else None)
+                  for scope, c in capabilities.items()}
+        from hfmodem.core import volume
+        device = capabilities['output'].get('device') or ''
+        if sys.platform == 'darwin' and volume.is_usb_codec(device):
+            output_db = volume.codec_db(levels['output'])
+        else:
+            output_db = volume.output_db(selection.AUDIO_OUT)
+        gain = levels['input'] if isinstance(levels['input'], float) else None
+        return dict(output_db=output_db, codec_gains={selection.AUDIO_IN: gain} if selection.AUDIO_IN else {},
+                    codec_levels=levels,
+                    codec_capabilities=capabilities)
+    return dict(codec_gains=codec_gains(selection=selection))
 
 
 def rig_settings(*, selection=None, descriptor=None):
@@ -654,14 +663,17 @@ def rig_settings(*, selection=None, descriptor=None):
         return dict(levels={}, funcs={}, unread=f'CAT claim problem: {trouble}')
     except (subprocess.SubprocessError, OSError) as trouble:
         return dict(levels={}, funcs={}, unread=f'{type(trouble).__name__}')
+    if result.returncode:
+        return dict(levels={}, funcs={}, unread=f'rigctl exit {result.returncode}')
     said = {}
     values, flags = [], []
     for line in result.stdout.splitlines():
-        label, _, value = line.partition(':')
+        # Without readline, rigctl prints the first field on the prompt line.
+        label, _, value = line.removeprefix('Rig command: ').partition(':')
         value = value.strip()
         if label == 'Level Value':
             values.append(value)
-        elif label == 'Func':
+        elif label in ('Func', 'Func Status'):
             flags.append(value)
         elif label in ('Frequency', 'Mode', 'Passband', 'PTT', 'RIT', 'XIT', 'Split', 'TX VFO'):
             said[label] = value
@@ -691,7 +703,9 @@ def rig_settings(*, selection=None, descriptor=None):
                 raw_unread.append(f'{label} ({command}) {reason}')
     levels = (dict(zip(selection.RIG_LEVELS, values)) if len(values) == len(selection.RIG_LEVELS) else {})
     funcs = (dict(zip(selection.RIG_FUNCS, flags)) if len(flags) == len(selection.RIG_FUNCS) else {})
-    mode = ' '.join(x for x in (said.get('Mode'), said.get('Passband')) if x)
+    mode = said.get('Mode')
+    if mode and said.get('Passband'):
+        mode += ' ' + said['Passband']
     operating = raw.get('MODE SUB' if raw.get('VFO') == '1' else 'MODE MAIN')
     if not mode and operating:
         mode = f'{selection.MODE_CODES.get(operating, operating)} (read raw; hamlib gave none)'
@@ -728,20 +742,53 @@ def prepare_radio(plan, *, descriptor=None):
         print(warning, flush=True)
     scale = known_scale_w(selection, descriptor=descriptor)
     print(f'Preparing {selection.RIG_NAME.upper()} data audio and {watts:g} W power…', flush=True)
-    # Hamlib has no set_vfo for a rig without the VS command, and answers V with an
-    # error; there MD0 and EX already address the main VFO.
-    commands = [*(['V VFOA'] if selection.RIG_PROFILE['answers_vs'] else []), 'w MD0C;',
-                *(f'w EX{item}{value};' for item, value in settings.items()),
-                f'L RFPOWER {watts / scale:g}', 'q']
-    try:
-        result = native_command(list(selection.RIGCTL), input='\n'.join(commands) + '\n', timeout=25, descriptor=descriptor)
-    except claim.ClaimError as exc:
-        raise ValueError(f'CAT claim problem: {exc}. Nothing was keyed.') from exc
-    except (subprocess.SubprocessError, OSError) as exc:
-        raise ValueError('The radio is not responding. Check its USB control connection and set CAT rate to 38400 baud. Nothing was keyed.') from exc
-    if result.returncode or re.search(r'RPRT -\d+|error =', result.stdout + result.stderr):
-        raise ValueError('The radio did not accept its data settings. Check its USB control connection and 38400-baud CAT setting; nothing was keyed.')
-    reading = rig_settings(selection=selection, descriptor=descriptor)
+    from hfmodem.core.dialcheck import settle
+
+    def read():
+        return rig_settings(selection=selection, descriptor=descriptor)
+
+    def send(commands):
+        try:
+            result = native_command(list(selection.RIGCTL), input='\n'.join([*commands, 'q']) + '\n',
+                                    timeout=25, descriptor=descriptor)
+        except claim.ClaimError as exc:
+            raise ValueError(f'CAT claim problem: {exc}. Nothing was keyed.') from exc
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise ValueError('The radio is not responding. Check its USB control connection. Nothing was keyed.') from exc
+        if result.returncode or re.search(r'RPRT -\d+|error =', result.stdout + result.stderr):
+            raise ValueError('The radio did not accept its data settings. Nothing was keyed.')
+
+    def data(row):
+        return (row.get('mode') or '').startswith(('PKTUSB', 'DATA-U'))
+
+    def changes(row):
+        for item, value in settings.items():
+            got = row.get('menu', {}).get(item)
+            if not got or got.lstrip('0') != value.lstrip('0'):
+                yield f'\\send_raw 0 EX{item}{value};'
+        if watts_read(row, scale) != watts:
+            yield f'L RFPOWER {watts / scale:g}'
+
+    reading = read()
+    if selection.RIG_PROFILE['answers_vs'] and reading.get('raw', {}).get('VFO') != '0':
+        send(['V VFOA'])
+        reading = settle(read, lambda row: row.get('raw', {}).get('VFO') == '0')
+        if reading.get('raw', {}).get('VFO') != '0':
+            raise ValueError('VFO A was not verified. Nothing was keyed.')
+    dial = plan.get('dial_hz') if plan.get('adjustments', {}).get('retune', True) else None
+    for change_mode in (True, False):
+        if dial and reading.get('dial_hz') != str(dial):
+            send([f'F {dial}'])
+            reading = settle(read, lambda row: row.get('dial_hz') == str(dial))
+            if reading.get('dial_hz') != str(dial):
+                raise ValueError(f'The radio did not reach {dial} Hz. Nothing was keyed.')
+        if not change_mode or data(reading):
+            break
+        send(['\\send_raw 0 MD0C;'])
+        reading = settle(read, data)
+    if commands := list(changes(reading)):
+        send(commands)
+        reading = settle(read, lambda row: not any(changes(row)))
     if (reading.get('unread') or '').startswith('CAT claim problem:'):
         raise ValueError(f'{reading["unread"]}. Nothing was keyed.')
     mismatches = [selection.MENU_LABELS.get(item, item) for item, value in settings.items()
@@ -750,16 +797,22 @@ def prepare_radio(plan, *, descriptor=None):
         raise ValueError('The radio did not report its data settings. Check the USB control connection; nothing was keyed.')
     if mismatches:
         raise ValueError('Radio settings were not verified: ' + ', '.join(mismatches) + '. Nothing was keyed.')
-    mode = reading.get('mode') or ''
-    if not mode.startswith(('PKTUSB', 'DATA-U')):
+    if not data(reading):
         raise ValueError('DATA USB mode was not verified; nothing was keyed.')
-    try:
-        power = float(reading.get('levels', {}).get('RFPOWER', '')) * scale
-    except (ValueError, TypeError):
-        raise ValueError('The radio did not report its RF power; nothing was keyed.') from None
+    power = watts_read(reading, scale)
+    if power is None:
+        raise ValueError('The radio did not report its RF power; nothing was keyed.')
     if abs(power - watts) > 1:
         raise ValueError(f'Radio power reads {power:g} W instead of {watts:g} W; nothing was keyed.')
+    plan['_prepared'] = reading
     print('Data audio and RF power verified.', flush=True)
+
+
+def watts_read(row, scale):
+    try:
+        return float(row['levels']['RFPOWER']) * scale
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 MODE_NAMES = {'PKTUSB': 'DATA USB', 'PKTLSB': 'DATA LSB'}
@@ -824,15 +877,34 @@ def prepare_any(plan, selection, *, descriptor=None):
             raise ValueError(f'CAT claim problem: {exc}. Nothing was keyed.') from exc
         except (RigError, subprocess.SubprocessError, OSError):
             pass    # The readback says whether it took.
-    if plan['adjustments'].get('retune', True):
-        write('F', str(dial))
-    write('M', mode, str(mode_passband(selection.RIG_PROFILE, 3000)))
+    from hfmodem.core import dialcheck
+    from hfmodem.core.rxreadiness import RadioMode
+
+    def frequency():
+        value = cat('f', selection=selection, descriptor=descriptor)
+        return int(value) if value and value.isdigit() else None
+
+    def point():
+        got = (dialcheck.point(dial, frequency, lambda hz: write('F', str(hz)))
+               if plan['adjustments'].get('retune', True) else frequency())
+        if not got:
+            raise ValueError('The radio did not give its frequency. Check that it is on, its CAT cable and its CAT speed; '
+                             'nothing was keyed.')
+        if plan['adjustments'].get('retune', True) and abs(got - dial) > DIAL_TOLERANCE_HZ:
+            raise ValueError(f'The radio did not reach {dial} Hz. Nothing was keyed.')
+
+    def read_mode():
+        text = cat('m', joined=True, selection=selection, descriptor=descriptor) or ''
+        words = text.split()
+        if words:
+            return RadioMode(words[0], int(words[1]) if len(words) > 1 and words[1].isdigit() else 0, text)
+
+    point()
+    actual = dialcheck.mode(mode, mode_passband(selection.RIG_PROFILE, 3000), read_mode,
+                            lambda name, width: write('M', name, str(width)), after=point)
     full = known_scale_w(selection, descriptor=descriptor) if watts is not None else None
-    if watts is not None and full:
+    if watts is not None and full and rfpower_w(selection, scale=full, descriptor=descriptor) != watts:
         write('L', 'RFPOWER', f'{min(1., watts / full):g}')
-    if not (cat('f', selection=selection, descriptor=descriptor) or '').isdigit():
-        raise ValueError('The radio did not give its frequency. Check that it is on, its CAT cable and its CAT speed; '
-                         'nothing was keyed.')
     for name, read, clear in (('Split', 's', ('S', '0', 'VFOA')), ('XIT', 'z', ('Z', '0'))):
         def on():
             return cat(read, selection=selection, descriptor=descriptor) not in (None, '0')
@@ -843,7 +915,7 @@ def prepare_any(plan, selection, *, descriptor=None):
                                  'Turn it off on the radio, then call again. Nothing was keyed.')
             print(f'{name} was on; it is now off.', flush=True)
     by_hand = []
-    found = (cat('m', selection=selection, descriptor=descriptor) or '').split()[:1]
+    found = [actual.mode] if actual else []
     if found != [mode]:
         by_hand.append(said_mode(mode) + (f' (it reads {said_mode(found[0])})' if found else ''))
     if watts is not None:
@@ -921,8 +993,10 @@ def hold_power(plan, *, descriptor=None):
             if cat('f', selection=selection, descriptor=descriptor) != dial:
                 raise ValueError(f'The radio did not reach {dial} Hz. Power unchanged. Nothing was keyed.')
     scale = known_scale_w(selection, descriptor=descriptor)
+    found = watts_read(plan.get('_prepared', {}), scale)
+    if found is None and scale:
+        found = rfpower_w(selection, scale=scale, descriptor=descriptor)
     if wanted is None:
-        found = rfpower_w(selection, scale=scale, descriptor=descriptor) if scale else None
         if found is None:
             print(f'  !! RFPOWER did not read, so the {clamp_w:g} W station clamp is unchecked', flush=True)
             return
@@ -938,6 +1012,9 @@ def hold_power(plan, *, descriptor=None):
     if not scale:
         print(f'  !! {set_by_hand([f"{wanted:g} W power"])} {NO_SCALE}', flush=True)
         return
+    if found == wanted:
+        return
+    plan.pop('_prepared', None)
     try:
         refused = write_level('RFPOWER', wanted / scale, selection, descriptor=descriptor)
         if refused:
@@ -1028,11 +1105,15 @@ def contact_drive(mode, plan):
 def check_rig(plan, *, descriptor=None):
     """Read what the rig is on. Nothing here writes to it."""
     selection = selection_for_plan(plan)
+    saved = plan.pop('_prepared', None)
+    env = read_environment(selection=selection, descriptor=descriptor, **({'rig': saved} if saved else {}))
+    gain = env.get('codec_gains', {})
+    codec_gain = (gain[selection.AUDIO_IN] if selection.AUDIO_IN in gain else
+                  read_codec_gain(selection=selection))
     if without_cat(selection):
-        return dict(dial_hz=plan['dial_hz'], dial_off_by_hz=0, rfpower=None,
-                    codec_gain=read_codec_gain(selection=selection),
-                    **read_environment(selection=selection, descriptor=descriptor))
-    dial = cat('f', selection=selection, descriptor=descriptor)
+        return dict(dial_hz=plan['dial_hz'], dial_off_by_hz=0, rfpower=None, codec_gain=codec_gain, **env)
+    rig = env.get('rig', {})
+    dial = rig.get('dial_hz') or cat('f', selection=selection, descriptor=descriptor)
     if dial is None or not dial.isdigit():
         raise RuntimeError('rigctl read no frequency back. The CAT link is down or held; '
                            f'check `{shlex.join([*selection.RIGCTL, "f"])}` before spending the slot.')
@@ -1044,9 +1125,9 @@ def check_rig(plan, *, descriptor=None):
               flush=True)
     return dict(dial_hz=int(dial), dial_off_by_hz=off_by,
                 power_scale_w=known_scale_w(selection, descriptor=descriptor),
-                rfpower=cat('l', 'RFPOWER', selection=selection, descriptor=descriptor),
-                codec_gain=read_codec_gain(selection=selection),
-                **read_environment(selection=selection, descriptor=descriptor))
+                rfpower=rig.get('levels', {}).get('RFPOWER') or cat(
+                    'l', 'RFPOWER', selection=selection, descriptor=descriptor),
+                codec_gain=codec_gain, **env)
 
 
 # A RADIO THAT STOPPED ANSWERING CAT, AND THE ONE WAY BACK FROM IT.

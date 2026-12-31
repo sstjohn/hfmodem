@@ -2,10 +2,10 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # Chat BBS files
 
-VARA, PACTOR and ARDOP chat can download files and serve an explicitly selected
+CHAT over VARA, PACTOR and ARDOP can download files and serve an explicitly selected
 directory, with the same commands and the same checks in each mode. The
 interactive BBS accepts callers in every mode `console chat` runs: type `BBS`,
-then `PLAY zork` if installed. On a calling channel, chat clients arrange QSY with
+then `PLAY zork` if installed. On a calling channel, CHAT stations arrange QSY with
 the shared grammar; plain terminals receive a USB dial and accept with `OK` before
 a delivered countdown and in-link retune. Send any data after retuning to confirm
 arrival. On a clear non-calling dial entry is direct. See [BBS.md](BBS.md) for
@@ -74,7 +74,7 @@ Or add this key to the existing `[protocols.vara]` table in `station.toml`:
 bbs_directory = "bulletins"
 ```
 
-The setting covers PACTOR and ARDOP chat too.
+The setting covers CHAT over PACTOR and ARDOP too.
 
 Relative TOML paths are relative to the station file named by `HFMODEM_STATION`;
 the console supplies that station file to the terminal. CLI paths are relative

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Data2G burst framing at 8 kHz."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -71,6 +71,7 @@ class Block:
     payload: bytes
     mask: int = 0
     version: int = 0
+    source: bytes = field(default=b"", compare=False, repr=False)
 
 
 @dataclass(frozen=True)

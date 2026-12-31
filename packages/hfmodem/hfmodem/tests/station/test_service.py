@@ -299,6 +299,37 @@ def socketpair_http(monkeypatch):
     monkeypatch.setattr(http.client.HTTPConnection, 'connect', lambda connection: servers[0].connect(connection))
 
 
+@pytest.mark.parametrize('already_running', [False, True])
+def test_own_keeps_the_radios_daemon_until_release(station, socketpair_http, monkeypatch, already_running):
+    from types import SimpleNamespace
+    from hfmodem.station import process
+    from .test_process import configuration
+
+    station.cfg = configuration(cat='rigctld')
+    station.cfg.resolved_profile.update(cat_port='fake-cat', model=1036, baud=38400)
+    monkeypatch.delattr(station, 'open_rig')
+    calls = []
+    driver = SimpleNamespace(open=lambda: calls.append('open'), close=lambda: calls.append('close'))
+    monkeypatch.setattr(process, 'cat_driver', lambda cfg: driver)
+
+    def serve(host, port, profile, *, claim_fd):
+        assert claim_fd is station.claim and claim_fd is not None
+        assert profile is station.cfg.resolved_profile
+        calls.append('serve')
+        return None if already_running else 'ours'
+
+    monkeypatch.setattr(process.hamlib, 'serve_receive_only', serve)
+    monkeypatch.setattr(process.native, '_end', lambda child, grace: calls.append(child))
+    with running(station) as service:
+        attached = client.connect(station.station_file, port=service.port)
+        control = credentials(attached)
+        assert not calls
+        attached.own(receive=True, **control)
+        assert calls == ['serve', 'open']
+        attached.release(**control)
+        assert calls == ['serve', 'open', 'close'] + ([] if already_running else ['ours'])
+
+
 def test_real_handlers_and_client_over_socketpair(station, socketpair_http):
     service = Service(station.station_file, station=station)
     station.service = service

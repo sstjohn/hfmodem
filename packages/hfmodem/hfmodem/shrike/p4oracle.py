@@ -47,7 +47,8 @@ from functools import lru_cache
 from math import gcd
 from typing import NamedTuple
 import numpy as np
-from scipy.fft import next_fast_len
+from scipy.fft import irfft, next_fast_len, rfft
+from scipy.ndimage import uniform_filter1d
 from scipy.signal import get_window
 
 from . import (comb, p1rx, p4frame, p4normal, p4robusttx, p4rx, p4short, p4shortlevels,
@@ -1367,6 +1368,47 @@ def robust_head_at(audio, fs, onset_s, cfo_hz, *, slack_s=0.035):
     if agreed < HEADER_WORD_KNEE:
         return None
     return name, float(fraction[at]), lo + round(starts[at] * fs / p4rx.SAMPLE_RATE)
+
+
+def tracked_short(audio, fs, onset, cfo_hz, value):
+    """Test one repeat on the peer raster, including its B header."""
+    lo = onset - round(.040*fs)
+    end = onset + round(.760*fs)
+    if lo < 0 or end > len(audio):
+        return None
+    # 3.75 ms starts on the same baseband sample grid as the 35 ms
+    # bracket at 48 kHz. Keep the raw timing on clear copies.
+    count = p4robusttx.SHORT_SYMBOLS
+    center, slack = .040, .00375
+    fraction, symbols, first = placed_despread(
+        audio, fs, onset/fs, cfo_hz, count=count, slack_s=slack)
+    if fraction >= FULL_PEAK_COHERENCE:
+        field = robust_symbols(symbols, count)
+        peak = field['p4_walsh_peak']
+        if peak >= 62 and fraction >= coherence_knee(peak, ROBUST_FRACTION_KNEE):
+            if field['p4_value'] != value or field['p4_hdr'] == 'A':
+                return None
+            if field['p4_hdr'] == 'B':
+                return dict(field, coherence=fraction, first_chip=first, cfo_hz=cfo_hz)
+            # A clear field already fixes the timing of an uncertain header.
+            center, slack = (first-lo)/fs, 0.
+
+    # A strong narrow interferer can bury the spread field (WS8EOC
+    # 120.326). Equalize 100 Hz bands with at most 7 dB of boost.
+    spectrum = rfft(np.asarray(audio[lo:end], dtype=float))
+    power = uniform_filter1d(abs(spectrum)**2, 80)
+    floor = max(float(power[320:2080].mean())*.2, 1e-30)
+    leveled = irfft(spectrum / np.sqrt(np.maximum(power, floor)), end-lo)
+    fraction, symbols, first = placed_despread(
+        leveled, fs, center, cfo_hz, count=count, slack_s=slack)
+    if fraction < FULL_PEAK_COHERENCE:
+        return None
+    field = robust_symbols(symbols, p4robusttx.SHORT_SYMBOLS)
+    peak = field['p4_walsh_peak']
+    if (field['p4_value'] != value or field['p4_hdr'] != 'B' or peak < 62
+            or fraction < coherence_knee(peak, ROBUST_FRACTION_KNEE)):
+        return None
+    return dict(field, coherence=fraction, first_chip=lo+first, cfo_hz=cfo_hz)
 
 
 def robust_at(audio, fs, onset_s, cfo_hz):

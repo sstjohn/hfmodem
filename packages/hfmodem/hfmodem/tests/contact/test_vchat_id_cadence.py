@@ -1245,10 +1245,12 @@ def test_hosted_bbs_next_page_never_waits_for_identification():
     first = SimpleNamespace(output_id='first', kind='text', text='first page')
     second = SimpleNamespace(output_id='second', kind='text', text='second page')
     done, polls = [], []
-    def poll(sid):
+    def poll(sid, *, room_turn):
+        assert not room_turn
         polls.append(sid)
         return [second]
-    bbs.core = SimpleNamespace(tick=lambda: None, session=SimpleNamespace(id='bbs', state='lobby'),
+    bbs.core = SimpleNamespace(tick=lambda: None, clock=c.clock, config=SimpleNamespace(title="Test"),
+                               session=SimpleNamespace(id="bbs", state="lobby"),
                                poll=poll, output_done=lambda *args: done.append(args))
     bbs.sid = 'bbs'
     bbs.generation, bbs.dial = c.link_generation, d.flow.dial

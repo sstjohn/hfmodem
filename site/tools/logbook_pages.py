@@ -142,7 +142,7 @@ def compact_outcome(value):
     value = re.sub(r'(\d+) (?:messages? )?received', r'↓\1', value)
     for full, short in (
         ('destination receipt confirmed', 'receipt✓'), (' · gateway receipt', '✓'),
-        ('link closed', 'closed'), ('link dropped', 'dropped'), ('No mail moved', 'no mail'),
+        ('link closed', 'closed'), ('link dropped', 'dropped'), ('no mail moved', 'no mail'),
         ('VARA chat', 'chat'), ('text both ways', 'text↑↓'),
         ('text received', 'text↓'), ('our text acknowledged', 'text↑'),
     ):

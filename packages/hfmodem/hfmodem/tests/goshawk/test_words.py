@@ -37,11 +37,13 @@ def test_an_unanswered_burst_then_a_poll_then_a_close():
     send(b, a)
     way, text = told(log)[-1]
     assert way == 'rx' and text.startswith('answer, ') and text.endswith(
-        ': none of our 40 parts arrived, asks for 64-point 7/12, we send 16-point 2/3 until data arrives')
+        ': none of our 40 parts arrived, asks for 64-point 7/12, we send 16-point 2/3 until data arrives ack=0/0')
     parts = len(send(a, b).blocks)-1
     b.link.wanted = 23
     send(b, a)
-    assert told(log)[-1][1].endswith(f': all of our {parts} parts arrived, asks for 64-point 1/2')
+    assert told(log)[-1][1].endswith(f': all of our {parts} parts arrived, asks for 64-point 1/2'
+                                     + a.link.receipt('rx'))
+    assert a.link.accepted_bytes > 0
 
 
 @pytest.mark.parametrize('closer', [0, 1])

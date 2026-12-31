@@ -619,20 +619,26 @@ def _owned_listener(argv, device):
 X6100_OPEN_S = 10.0
 
 
+def rigctld_open_s(argv):
+    return hamlib.startup_seconds(argv[2], X6100_OPEN_S) if argv else X6100_OPEN_S
+
+
 def spawn_owned_rigctld(argv, *, claim_fd, device, published):
     """Direct child for the CAT supervisor, with serial and listener evidence.
 
     The caller retains parenting and teardown; the usual detached native
     supervisor cannot reap a daemon on this owner's control-channel EOF.
     """
-    if _owned_listener(argv, device) is None:
+    listener = _owned_listener(argv, device)
+    if listener is None:
         raise claim.ClaimError('expected the dedicated CAT daemon argv')
+    config = dict(argv=argv, audio=False, listener=listener, cat_device=device,
+                  open_timeout=rigctld_open_s(argv))
     if os.name == 'nt':
         child = _start_windows(argv, claim_fd, (subprocess.DEVNULL,) * 3, role='native', device=device, own_session=True)
         try:
             published(child)
-            _observe_windows(child, dict(argv=argv, nodes=(), audio=False,
-                                         listener=_owned_listener(argv, device)), lambda: False)
+            _observe_windows(child, dict(config, nodes=()), lambda: False)
             from . import winproc
             winproc.advance_launch(child._win_entry, 'acknowledged')
             return child
@@ -647,8 +653,7 @@ def spawn_owned_rigctld(argv, *, claim_fd, device, published):
                        (subprocess.DEVNULL,) * 3, True,
                        open_timeout=X6100_OPEN_S, reap_grace=.25, kill_wait=.25)
         published(child)
-        _observe_posix(child, dict(nodes=observation.nodes, audio=False,
-                                  listener=observation.listener, open_timeout=X6100_OPEN_S), lambda: False)
+        _observe_posix(child, dict(config, nodes=observation.nodes), lambda: False)
         return child
     except BaseException:
         if child is not None:
@@ -753,9 +758,18 @@ class _Probes:
     owners: set = field(default_factory=set)
     answered: bool = False
 
-    def explain(self, reason, child):
+    def explain(self, reason, child, config):
         """The reason with this history appended; the bare reason if wording it fails."""
         try:
+            device = config.get('cat_device')
+            if (device and not hamlib.networked(device) and not self.answered
+                    and self.count > self.timeouts and self.owners <= {child.pid}):
+                model, baud = config['argv'][2], config['argv'][6]
+                port = "the K4's first USB serial port" if model == '2047' else "the CAT port"
+                reason = (f"The radio did not answer in time on {device} at {baud} baud. "
+                          f"Check {port} and match the speed to the radio's CAT setting. "
+                          "Close any other program using the port. "
+                          f"Use Hamlib 4.6 or later for get_conf. {reason}")
             owners = sorted(self.owners)
             shown = ", ".join(map(str, owners[:4])) or "none"
             if len(owners) > 4:
@@ -925,7 +939,7 @@ def _observe_posix(child, config, interrupted):
         if time.monotonic() >= deadline:
             reason = f"native open timed out after {timeout:g} s"
             if config.get("listener") is not None:
-                reason = probes.explain(reason, child)
+                reason = probes.explain(reason, child, config)
             raise NativeSpawnError(reason, child)
         output = False
         if config.get("listener") is not None:
@@ -1250,14 +1264,14 @@ def _check_windows_child(child):
 
 def _observe_windows(child, config, interrupted):
     from . import winproc
-    deadline = time.monotonic() + OPEN_TIMEOUT_S
+    deadline = time.monotonic() + max(OPEN_TIMEOUT_S, config.get('open_timeout', 0))
     coexist.event("native_observing", child_pid=child.pid, deadline=deadline)
     observed = {}
     probes = _Probes()
     program = Path(config["argv"][0]).name
     def timed_out():
         reason = (f"{program} never produced audio" if config["audio"] else
-                  probes.explain(f"{program} never answered on {config['listener']}", child)
+                  probes.explain(f"{program} never answered on {config['listener']}", child, config)
                   if config.get("listener") is not None else
                   f"{program} never opened {config['port']}")
         return NativeSpawnError(reason, child)

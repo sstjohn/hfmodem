@@ -341,9 +341,10 @@ class UnprotoDelivery:
     """Separate passive subscriber; never delivers to the contact state machine."""
 
     def __init__(self, source="band", offset=None):
-        from hfmodem.shrike import rup, pchat_unproto, unproto
+        from hfmodem.shrike import rup, pchat_lead, pchat_unproto, unproto
         self.collector = unproto.Collector(source=source)
         self.rup = rup.Collector(source=source, fs=FS)
+        self.leads = rup.Collector(source=source, fs=FS, observe=pchat_lead.observe)
         self.parser = pchat_unproto.Parser()
         self.offset = offset or (lambda hz: hz)
 
@@ -359,14 +360,22 @@ class UnprotoDelivery:
                                      frequency_offset=obs.frequency_offset, snr_db=obs.snr_db)
             _emit(record)
 
-    def messages(self, messages):
+    def gateways(self, observations):
+        from hfmodem.shrike.pchat_unproto import parse
+        for obs in observations:
+            if obs.envelope and obs.envelope.startswith(b'<5|'):
+                message = parse(obs.envelope, obs.first_sample / FS, obs.end_sample / FS, obs.source, epoch=obs.epoch)
+                if message and message.check_status == 'valid':
+                    self.messages([message], form='robust lead', snr_db=obs.snr_db)
+
+    def messages(self, messages, **details):
         from hfmodem.shrike.pchat_unproto import Envelope, safe_text
         for message in messages:
             complete = isinstance(message, Envelope)
             meta = dict(unproto=True, event='envelope' if complete else 'fragment',
                         raw=message.raw.hex(), source=message.source,
                         epoch=message.epoch, first_heard=message.first_heard,
-                        last_heard=message.last_heard)
+                        last_heard=message.last_heard, **details)
             if complete:
                 meta.update(fields=[f.hex() for f in message.fields], check_status=message.check_status)
             else:
@@ -413,14 +422,17 @@ class UnprotoDelivery:
             self.messages(self.parser.advance(self.collector.decoded_sample / FS))
         if "robust" in modes:
             self.rup_observations(self.rup.push(samples, first_sample, epoch))
+            self.gateways(self.leads.push(samples, first_sample, epoch))
 
     def gap(self, reason, sample, lost_samples=0, epoch=None):
         self.rup_observations(self.rup.gap())
+        self.gateways(self.leads.gap())
         self.deliver(self.collector.gap(reason, sample=sample, lost_samples=lost_samples, epoch=epoch))
 
     def flush(self):
         self.deliver(self.collector.flush())
         self.rup_observations(self.rup.flush())
+        self.gateways(self.leads.flush())
         self.messages(self.parser.gap('eof'))
 
 

@@ -373,7 +373,7 @@ class BurstMonitor:
         session = crc.session_id(*calls)
         reply = wire.reply_value(session, *calls)
         widths = (2400, 2000) if width == 2400 else (width,)
-        ears = [BurstReceiver(w, reply, formats={18, CALL_SLOW, 23}, synced=(38,))
+        ears = [BurstReceiver(w, reply, formats={18, 23}, synced=(38,))
                 for w in widths]
         if width >= 2000:
             ears.append(DiscoveryReceiver())

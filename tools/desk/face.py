@@ -31,6 +31,7 @@ import os
 import mimetypes
 import re
 import shlex
+import sqlite3
 import stat
 import sys
 import threading
@@ -186,7 +187,7 @@ def summary(e: dict) -> str:
                     else 'no SID after the banner' if banner else 'no greeting received')
         said = f'Connected to {call} {how}'.rstrip() + '; ' + mail
     elif 'answer' in reached:
-        said = f'Called {call}; it answered, but no link came up'
+        said = e.get('call_answer') or f'Called {call}; it answered, but no link came up'
     elif 'keyed' in reached:
         said = f'Called {call}; no answer'
     else:
@@ -210,6 +211,8 @@ def reading(log: Path, version: int, protocol: str) -> dict:
     """What an arm's own transcript says, read once for each version of it."""
     text = link.ANSI.sub('', log.read_text(errors='replace'))
     got = {'named': audio.named(text), 'reached': link.milestones(text, protocol), 'mail': link.mail(text)} | link.tx_power(text)
+    if answers := link.CALL_ANSWER.findall(text):
+        got['call_answer'] = answers[-1]
     if protocol == 'pactor':
         got |= link.pactor(text) | {'submode': next((sub for line, sub in link.PACTOR_ENTRY.items() if line in text), None)}
     elif protocol == 'ardop':
@@ -310,7 +313,7 @@ def qso_adif(e: dict, station: dict) -> str:
         'BAND': f"{e['band_m']}m", 'FREQ': f"{(e['centre_hz'] or e['dial_hz']) / 1e6:.6f}",
         # ADIF 3.1.7 carries ARDOP as its own MODE with no listed submodes.
         'MODE': {'pactor': 'PAC', 'vara': 'DYNAMIC', 'ardop': 'ARDOP', 'rpr': 'PKT', 'packet': 'PKT', 'mercury': 'DYNAMIC',
-                 'data2g': 'DYNAMIC', 'aether': 'DYNAMIC', 'ion': 'DYNAMIC'}[e['protocol']], 'SUBMODE': e['submode'],
+                 'data2g': 'DYNAMIC', 'aether': 'DYNAMIC', 'ion': 'DYNAMIC', 'ohf2800': 'DYNAMIC', 'modem73': 'DYNAMIC', 'sabir': 'DYNAMIC'}[e['protocol']], 'SUBMODE': e['submode'],
         'GRIDSQUARE': e['grid'],
         'STATION_CALLSIGN': station['call'], 'MY_GRIDSQUARE': e['my_grid'],
     }
@@ -363,6 +366,7 @@ class Logbook:
         self.viewer_root = (viewer_root or self.root / 'working' / 'viewer-artifacts').resolve()
         self.adif_paths = list(adif_paths)
         self.adif_dir = adif_dir
+        self.station_log = None
         self.stop = stop or threading.Event()
         self.workings = [r / 'working' for r in self.roots]
         # What /file/ serves: the arms and transcripts, and the recordings they name.
@@ -659,6 +663,10 @@ class Logbook:
                      'delivered': delivered},
             'speed': top and {'top': top, 'rank': link.rank(top),
                               'decoded': got.get('decoded'), 'acknowledged': got.get('acknowledged')},
+            'tx_bytes': verdict.get('tx_bytes', p.get('tx_bytes')),
+            'rx_bytes': verdict.get('rx_bytes', p.get('rx_bytes')),
+            'rst_sent': verdict.get('rst_sent'), 'rst_rcvd': verdict.get('rst_rcvd'),
+            'grid_source': 'Station list' if peer.get('grid') and (peer.get('id') or converted) else None,
             'grid': peer.get('grid'), 'qth': peer.get('qth'),
             'my_grid': p.get('my_grid') or p.get('locator'),
             'audio': sorted(recordings.values(), key=lambda r: audio.KINDS.index(r['kind'])),
@@ -670,6 +678,9 @@ class Logbook:
             'submode': 'VARA HF' if protocol == 'vara' else 'PAC4' if (got.get('p4') or {}).get('reached') == 'exchange'
                        else read.get('submode') if 'entry read' in reached else None,
         }
+        if 'answer' in reached and 'connect' not in reached:
+            if answer := verdict.get('call_answer') or read.get('call_answer'):
+                e['call_answer'] = answer
         if rec:
             e['audio_state'] = ('disabled' if rec.get('policy') == 'off' else
                                 'available' if any(r.get('url') for r in e['audio']) else
@@ -711,7 +722,13 @@ class Logbook:
         if not e['grid']:
             e['grid'], qth = grids.get(e['call'].upper()) or grids.get(e['call'].split('-')[0].upper()) or (None, None)
             e['qth'] = e['qth'] or qth
-        e['my_grid'] = e.get('my_grid') or self.my_grid(e['started_utc'])
+            if e['grid']:
+                e['grid_source'] = 'Station list'
+        if not e.get('my_grid'):
+            on = datetime.fromisoformat(e['started_utc'])
+            e['my_grid_source'] = ('Location history' if any(start <= on < end for _, start, end in self.away)
+                                   else 'Station settings')
+            e['my_grid'] = self.my_grid(e['started_utc'])
         e['lat'], e['lon'] = grid_to_latlon(e['grid']) if e['grid'] else (None, None)
         home = e['my_grid'] and grid_to_latlon(e['my_grid'])
         # peer.distance_km was measured from whatever station.toml said at the time, so measure again.
@@ -740,6 +757,8 @@ class Logbook:
                   for name, r in pending.items()]
         paths = tried(skipped, 'imported logs', lambda: self.adif_paths + (sorted(self.adif_dir.glob("*.adi")) if self.adif_dir else []),
                       default=[])
+        if self.station_log and self.station_log.is_file() and self.station_log not in paths:
+            paths.append(self.station_log)
         qsos, _, unread = imported(paths)
         skipped.update((source, unreadable(exc)) for source, exc in unread)
         built += [(source, self.qso, r, program) for r, program, source in qsos]
@@ -772,9 +791,25 @@ class Handler:
         path = unquote(url.path)
         if path == '/':
             self.send_page('index.html')
+        elif path == '/globe.html':
+            self.send_page('globe.html')
+        elif path == '/api/globe':
+            try:
+                snapshot = self.book.globe.snapshot()
+            except sqlite3.Error:
+                return self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
+            body = json.dumps(snapshot, separators=(',', ':')).encode()
+            tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+            if self.headers.get('If-None-Match') == tag:
+                self.send_response(HTTPStatus.NOT_MODIFIED)
+                self.end_headers()
+            else:
+                self.send_bytes(body, 'application/json', ('ETag', tag))
+        elif path == '/earth.json':
+            self.send_bytes((HERE / 'earth.json').read_bytes(), 'application/json')
         elif path == '/world.json':
             self.send_bytes((HERE / 'world.json').read_bytes(), 'application/json')
-        elif path in ('/views.mjs', '/run.mjs', '/chat.mjs', '/receive.mjs', '/waterfall.mjs', '/listen.mjs',
+        elif path in ('/globe.mjs', '/earth.mjs', '/views.mjs', '/run.mjs', '/chat.mjs', '/receive.mjs', '/waterfall.mjs', '/listen.mjs',
                       '/mail.mjs', '/live.mjs', '/sounding.mjs', '/games.mjs', '/battleship.mjs', '/chess.mjs'):
             self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
         elif path == '/live.css':
@@ -785,7 +820,7 @@ class Handler:
             self.send_bytes((HERE / 'summary.js').read_bytes(), 'text/javascript; charset=utf-8')
         elif path == '/leaflet.js':
             self.send_bytes((HERE / 'leaflet.js').read_bytes(), 'text/javascript; charset=utf-8')
-        elif path in ('/leaflet.css', '/mail.css', '/sounding.css', '/games.css', '/battleship.css'):
+        elif path in ('/globe.css', '/leaflet.css', '/mail.css', '/sounding.css', '/games.css', '/battleship.css'):
             self.send_bytes((HERE / path[1:]).read_bytes(), 'text/css; charset=utf-8')
         elif path == '/inspect':
             self.send_page('viewer.html')
@@ -978,13 +1013,18 @@ def export(book: Logbook, out: Path, audio_base: str | None, hostname: str | Non
     print(f"{len(log['entries'])} entries to {out}; {len(manifest)} recordings listed in {out.parent / 'audio-manifest.txt'}")
 
 
-def mount(service, data_root, config, also=()):
+def mount(service, data_root, config):
     directory = Path(config.desk.adif_dir).expanduser() if config.desk.adif_dir else None
     if directory is not None and not directory.is_absolute():
         directory = Path(service.station_file).parent / directory
     book = Logbook(Path(data_root), station_path=Path(service.station_file),
                    station={'mycall': config.station.mycall, 'grid': config.station.grid},
-                   adif_dir=directory, stop=service.closing, also=also)
+                   adif_dir=directory, stop=service.closing)
+
+    from desk.globe import Globe
+    book.station_log = book.root / 'working' / 'qso-log.adi'
+    book.globe = Globe(book, Path(config.audio.capture_dir).expanduser() if config.audio.capture_dir
+                       else book.root / 'captures')
 
     def warm():
         try:
@@ -1015,6 +1055,7 @@ def mount(service, data_root, config, also=()):
                           command=[*console, 'chat'],
                           bands={mode: sorted(dials, reverse=True) for mode, dials in (
                               ('vara', vchat.CALLING_HZ), ('pactor', pchat.CALLING_HZ), ('js8', JS8_HZ))})
+    book.globe.web = service.web
     service.mount(PREFIX, service.web.handle)
     service.run = web_run.WebRun(service, console)
     service.mount(web_run.PREFIX, service.run.handle)

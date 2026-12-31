@@ -31,7 +31,7 @@ FULL_TIMEOUT = 30
 
 @dataclass
 class _Client:
-    parser: kiss.Parser = field(default_factory=kiss.Parser)
+    parser: kiss.Parser = field(default_factory=lambda: kiss.Parser(checksums=True))
     output: deque[bytes] = field(default_factory=deque)
     pending: bytes = b''
     full_since: float | None = None

@@ -3,9 +3,7 @@
 
 """Client for the ARDOP host interface: a command socket and a counted data socket.
 
-Written from ``docs/protocols/ardop/10-HOST-API.md``. This is the client half,
-written from the specification rather than from any server — which is what makes
-creance's grading of an ARDOP modem mean anything.
+Written from ``docs/protocols/ardop/10-HOST-API.md``.
 
 From a distance the dialect looks like the VARA one: two TCP sockets, one host
 at a time, CR-terminated ASCII on the first. It differs in the two places that
@@ -726,10 +724,7 @@ class ArdopClient:
                 self._rx_cv.notify_all()
             self.transcript.data(self.name, "rx", payload, label=label)
         elif tag == TAG_ERR:
-            # The modem's own verdict on a block it could not repair. Recorded
-            # and not delivered: a scenario that read these would count corrupt
-            # bytes as received, which is exactly the measurement creance exists
-            # to get right.
+            # Record uncorrected blocks without delivering corrupt bytes.
             self.transcript.note(self.name, "uncorrected data",
                                  length=len(payload))
         elif tag == TAG_IDF:

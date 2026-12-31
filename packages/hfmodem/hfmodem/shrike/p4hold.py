@@ -118,10 +118,33 @@ class BreakinHold:
             if not any(member is m for m in keep):
                 self.events.append(dict(event='member dropped', at=member.onset))
         self.members = keep
+        return self._hold_frame(frame, codeword)
+
+    def _hold_frame(self, frame, codeword):
         self.frame, self.codeword = frame, codeword
         self.announced = None
-        self.events.append(dict(event='held', at=self.last, copies=len(keep)))
+        self.events.append(dict(event='held', at=self.last, copies=len(self.members)))
         return frame
+
+    def quick_body(self, head, z, start, matched):
+        # A single CRC-checked copy can stand alone. On a miss leave
+        # the combining history untouched for the full read.
+        llr = p4breakin.body_scores(z, first_training_start=start, frequency_offset=head.cfo_hz,
+                                    matched=matched)
+        if llr is None:
+            return None
+        frame = p4breakin.decode_scores(llr, iterations=1)
+        if frame is None or not self.status_ok(frame, combined=False):
+            return None
+        codeword = p4breakintx.coded_bits(p4frame.encode_field(frame.data, frame.status))
+        if p4breakin.distance(llr, codeword) > .40:
+            return None
+        self.reset('valid single copy')
+        self.kind = "body"
+        self.last = head.stream_sample
+        q = float(np.mean(abs(llr)))
+        self.members = [Copy(self.last, 0, head.cfo_hz, q, llr, q)]
+        return self._hold_frame(frame, codeword)
 
     def inline(self, audio, origin, head):
         self._select("body")
@@ -206,7 +229,7 @@ class BreakinHold:
         times = self.quick_decode_times or self.behind_quick_decode_times
         return float(np.percentile(times, 95)) if times else .012
 
-    def normal(self, at, offset, cfo, coherence, scores, work, *, deadline=None, first=False):
+    def normal(self, at, offset, cfo, coherence, scores, work, *, deadline=None, first=False, quick=False):
         self._select('normal')
         if first and self.members and self.last != at:
             # A sender marks every first copy A and every repeat B (117 of 117
@@ -237,9 +260,11 @@ class BreakinHold:
             self._normal_deferred.clear()
             self.work = work
             self._normal_refined = False
+        if quick:
+            return self._normal_decode(deadline, quick=True)
         return self._normal_decode(deadline)
 
-    def _normal_decode(self, deadline=None):
+    def _normal_decode(self, deadline=None, *, quick=False):
         if self.frame is not None or not self.members:
             return self.frame
         stages = (False, True) if len(self.members) > 1 else (False,)
@@ -248,7 +273,7 @@ class BreakinHold:
             # A header misread as B, or a CRC-failed copy of another packet,
             # poisons the sum; a copy that decodes alone keeps the allowance.
             stages = (True, False)
-        for single in stages:
+        for single in (stages[:1] if quick else stages):
             members = self.members[-1:] if single else self.members
             order = (1, 8)
             if deadline is not None:
@@ -256,7 +281,7 @@ class BreakinHold:
                 full = self.decode_budget
                 if full <= allowance < full+self.quick_decode_budget:
                     order = (8, 1)
-            for iterations in order:
+            for iterations in ((1,) if quick else order):
                 event = None
                 key = (iterations, tuple((m.onset, m.offset, m.cfo, m.llr.tobytes()) for m in members))
                 if key not in self._normal_results:

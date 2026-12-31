@@ -106,7 +106,7 @@ def on_the_air(p, mode):
 
 
 #: The monitors that hear stations PSKReporter has a name for the mode of.
-REPORTED = ('ft8', 'wspr', 'ohfd', 'pchat')
+REPORTED = ('ft8', 'wspr', 'ohfd', 'pchat', 'ohf2800')
 
 
 @contextlib.contextmanager
@@ -202,6 +202,9 @@ class Monitored(Dialled):
             for spot, taker in takers:
                 self.hold(lambda dial, spot=spot, taker=taker: (spot(SimpleNamespace(**vars(h), dial_hz=dial)), taker),
                           h.slot, h.slot + mode.period_s)
+        elif d.modem == 'ohf2800' and d.grade == 'confirmed':
+            from hfmodem.contact.ohf2800_monitor import spot
+            self.hold(lambda dial: (spot(d, dial), self.offer), d.wall, d.wall + meta['duration'])
         elif meta.get('event') == 'envelope':
             envelope = parse(bytes.fromhex(meta['raw']), d.wall, d.wall)
             self.hold(lambda dial: (pactor_spot(envelope, dial, d.wall), self.offer), d.wall - self.PACTOR_S, d.wall)
@@ -459,7 +462,7 @@ def qso(args, mode, cfg, path):
     def session(on):
         say_where(on)
         lines = queue.Queue()
-        threading.Thread(target=terminal.read, args=(sys.stdin, lines, on.halt), daemon=True).start()
+        threading.Thread(target=terminal.read, args=(sys.stdin, lines, on.halt, on.clock), daemon=True).start()
         with reports(args.pskreporter, cfg) as tell:
             terminal.Terminal(on, QsoLog(args.log, call, grid=grid), lines, grid=grid, spell=air.spell,
                               cq=air.cq(call, grid), hz=args.offset, heard=tell,

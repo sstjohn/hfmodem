@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import errno
 from dataclasses import dataclass
 import json
@@ -17,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from . import coexist, hamlib, paths, posix, winclaim
+from . import coexist, hamlib, paths, posix, radio_slots, winclaim
 
 fcntl = posix.module("fcntl")
 pwd = posix.module("pwd")
@@ -45,7 +46,7 @@ class DiscoveryChanged(ClaimError):
     pass
 
 
-def state_dir():
+def _state_root():
     chosen = os.environ.get("HFMODEM_STATE_DIR")
     if coexist.enabled() and chosen:
         return Path(chosen)
@@ -55,6 +56,22 @@ def state_dir():
     if os.name == "nt":
         return paths.windows_dir("state")
     return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/hfmodem"
+
+
+def state_dir():
+    try:
+        return radio_slots.directory(_state_root())
+    except ValueError as error:
+        raise ClaimError(str(error)) from error
+
+
+@contextmanager
+def _coordinate(path, devices=None, *, cleanup=False):
+    try:
+        with radio_slots.register(_state_root(), path, devices, cleanup=cleanup):
+            yield
+    except (OSError, ValueError) as error:
+        raise ClaimError(f'Cannot check other radios: {error}') from error
 
 
 def claim_path():
@@ -668,7 +685,8 @@ def mutex(fd=None, *, timeout=ADMISSION_TIMEOUT, pid=None, **discovery):
                     raise ClaimBusy(message) from None
                 time.sleep(min(0.05, max(0, deadline - time.monotonic())))
         _check_inode(fd, mutex_path())
-        nonce = _publish(fd, pid=pid, cleanup=True)
+        with _coordinate(mutex_path(), cleanup=True):
+            nonce = _publish(fd, pid=pid, cleanup=True)
         _event("cleanup_acquired", fd, nonce)
         coexist.checkpoint("after_mutex")
         return fd
@@ -1094,7 +1112,8 @@ def acquire(kind, operation, *, prove_line=False, cleanup=None, devices=None,
             if ClaimDescriptor(claim_fd).offset() != 0:
                 raise ClaimError("acquisition requires a fresh claim descriptor")
             coexist.checkpoint("before_claim_lock")
-            _lock_claim(claim_fd, recover=cleanup is None)
+            with _coordinate(claim_path(), devices, cleanup=cleanup is not None):
+                _lock_claim(claim_fd, recover=cleanup is None)
         locked = True
         _check_inode(claim_fd, claim_path())
         _event("claim_acquired", claim_fd)

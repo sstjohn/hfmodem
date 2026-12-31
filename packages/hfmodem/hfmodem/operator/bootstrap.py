@@ -94,6 +94,9 @@ def console(argv=None):
     root, installed = tools_root()
     environment(root, installed)
     try:
+        if argv and argv[0] == 'mail' and argv[-1] in ('--help', '-h'):
+            # The console loads the station file at import, even before setup.
+            importlib.import_module('consolelib.mail').common_parser().parse_args(argv[1:])
         spec = importlib.util.spec_from_file_location('hfmodem_operator_console', root / 'tools/console.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

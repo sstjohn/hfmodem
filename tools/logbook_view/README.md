@@ -24,6 +24,44 @@ mail totals, mean successful session duration and farthest successful contact.
 **Export summary CSV** exports the filtered tables. ADIF export follows the same
 filters. Static exports include the summary script.
 
+## Station globe
+
+Open **Globe** on the station page. **Live** shows recent reports. Select a
+station in the list or on the globe to see when and how it was heard. Select
+a line to see the two ends. Arrows follow calls and replies. Orange marks
+your own contact. Thin lines show who heard whom. **Prepare call in CHAT**
+fills in the call and mode. **Call** in CHAT transmits.
+
+Drag or use the arrow keys to turn the globe. Pinch, scroll or press + or −
+to zoom. **Home** returns to your station. In **Flat**, north is up and
+bearing and distance are true from the centre. The band of twilight follows
+the time shown. **Grey line** draws the great circle through your station
+closest to the day and night boundary. **UTC zones** use longitude alone.
+
+Choose **Logbook** for completed contacts. Filter by date in UTC, band,
+mode, callsign or mail moved. Drag the time slider or choose **Play**.
+**All** shows every path, with thicker lines for repeat contacts. The globe
+uses each contact's saved home locator or the location history for that date.
+A missing end leaves the path off the map. **Open in logbook** goes to the
+entry and **Map & log** returns to the original map.
+
+The globe checks `/api/globe` every five seconds while live. The data folder's
+`globe.sqlite3` keeps up to 8,000 observations from the last 24 hours.
+PSKReporter reports come from lookups already running. The globe uses
+local station lists and public-domain Natural Earth outlines.
+
+### Example without a station
+
+From the repository root, run
+`python -m http.server 8765 --bind 127.0.0.1 --directory tools/logbook_view`.
+Open <http://127.0.0.1:8765/globe.html> for 40 invented stations and 2,400
+sample contacts. The station server also serves this example at `/globe.html`.
+
+To rebuild the outlines, put Natural Earth's `ne_50m_land.geojson` and
+`ne_110m_admin_0_boundary_lines_land.geojson` in one folder. Run
+`python tools/logbook_view/make_earth.py FOLDER --overwrite` to replace
+`earth.json`. Omit `--overwrite` to create a missing file.
+
 ## QSO rehear inspector
 
 The waterfall Frequency selector switches between the full retained spectrum

@@ -313,11 +313,12 @@ class Bench:
                 self.say(f'Back on {found / 1e3:g} kHz')
 
     def _go(self, dial, mode):
-        self.radio.set_freq(dial)
-        now = self.radio.mode()
-        if (now.mode, now.passband_hz) != (mode.mode, mode.passband_hz):
-            self.radio.set_mode(mode.mode, mode.passband_hz or 0)
-        if abs(self.radio.freq() - dial) > band.QSY_TOLERANCE_HZ or self.radio.mode().mode != mode.mode:
+        from hfmodem.core import dialcheck
+        read, write = self.radio.freq, self.radio.set_freq
+        got = dialcheck.point(dial, read, write)
+        actual = dialcheck.mode(mode.mode, mode.passband_hz or 0, self.radio.mode, self.radio.set_mode,
+                                after=lambda: dialcheck.hold_dial(dial, read, write))
+        if abs(got - dial) > band.QSY_TOLERANCE_HZ or actual.mode != mode.mode:
             raise RigError(f'the radio did not go to {dial / 1e3:g} kHz in {mode.mode}')
 
     def _find_place(self, watts):
@@ -342,7 +343,6 @@ class Bench:
                 raise RigError('Nothing was sent. Put the radio on a clear frequency in the band, away from the '
                                'weak-signal modes, and start again')
             self._go(there, mode)
-            time.sleep(1.)
 
     def identify(self):
         """The callsign in Morse, where tones went to an antenna and the station file does not rule it out."""

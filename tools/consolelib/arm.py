@@ -16,7 +16,8 @@ would not have flown. Everything else is reported.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, nullcontext
 from copy import copy
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -61,7 +62,7 @@ TAP_TAIL_S = 30.0
 INTERRUPT_GRACE_S = 45.0
 DOWN_TIMEOUT_S = 120.0
 #: The calls a Ctrl-C closes the link of.
-CLOSED_BY_INTERRUPT = ('ardop', 'rpr', 'vara', 'mercury', 'data2g', 'aether', 'ion')
+CLOSED_BY_INTERRUPT = ('ardop', 'rpr', 'vara', 'mercury', 'data2g', 'aether', 'ion', 'ohf2800', 'modem73', 'sabir')
 
 
 class AdmissionTimeout(TimeoutError):
@@ -215,23 +216,24 @@ def plan(mode, args, now):
                 elif word.startswith(flag + '='):
                     setattr(args, field, float(word.split('=', 1)[1]))
     retry = getattr(args, 'retry', None)
-    if args.send == mail.AGAIN and retry is None:
-        retry = mail.unfinished()
-    if (retry and retry['p2p'] and retry['mode'] == mode.name and retry['peer'].get('incoming')
-            and args.peer.upper() in (retry['p2p'], retry['peer']['id'].upper())
-            and args.band in (None, retry['peer']['band_m'])):
+    try:
+        peer = roster.peer_for(mode, args.peer, args.band, args)
+    except ValueError:
+        if args.send != mail.AGAIN or args.mail == 'rp':
+            raise
+        retry = retry or mail.unfinished()
+        if retry['p2p'] and args.peer.upper() not in (retry['p2p'], retry['peer'].get('id', '').upper()):
+            raise ValueError(f'This message is for {retry["p2p"]}.') from None
+        if not (retry['p2p'] and retry['mode'] == mode.name and retry['peer'].get('incoming')
+                and args.band in (None, retry['peer']['band_m'])):
+            raise
         peer = retry['peer']
         if mode.name == 'vara' and args.bw is None:
             args.bw = peer['bw_hz']
-    else:
-        try:
-            peer = roster.peer_for(mode, args.peer, args.band, args)
-        except ValueError:
-            if retry and retry['p2p'] and args.peer.upper() != retry['p2p']:
-                raise ValueError(f'This message is for {retry["p2p"]}.') from None
-            raise
     chosen = mailsystem.choose(mode, peer, args)
     args.mail_system = chosen and chosen['system']
+    if args.send == mail.AGAIN and args.mail_system == 'wl':
+        retry = retry or mail.unfinished()
     generation = None
     if mode.name == 'pactor':
         from . import pactor
@@ -300,9 +302,14 @@ def plan(mode, args, now):
             extra, mycall=config.mycall(path=present),
             idcall=getattr(args, 'idcall', None))
         identity = identification.resolve(effective.mycall, effective.idcall, environ=identity_env)
-    send, delivery = mail.outbound(mode.name, peer, named_send, directory, now, profile,
-                                   metadata=metadata, station=station_file,
-                                   sender=identity.digital_call if identity is not None else None, retry=retry)
+    options = dict(profile=profile, metadata=metadata, station=station_file,
+                   sender=identity.digital_call if identity is not None else None)
+    post = {}
+    if args.mail_system == 'rp':
+        post = mailsystem.post_plan(args, mode.name, peer, directory, now, **options)
+        send, delivery = None, post.pop('delivery', None)
+    else:
+        send, delivery = mail.outbound(mode.name, peer, named_send, directory, now, retry=retry, **options)
     if isinstance(named_send, list) and not retry:
         delivery = getattr(args, 'repeat_delivery', None)
     named_mail = []
@@ -325,7 +332,7 @@ def plan(mode, args, now):
         adjustments['client_sid'] = sid
     selected = any((getattr(args, 'check', False), getattr(args, 'fetch', None),
                     getattr(args, 'choose', False)))
-    if selected and '--mail-fetch' not in words:
+    if selected and '--mail-fetch' not in words and '--mail-radiopost' not in words:
         raise ValueError('Receive selection requires a Winlink mail flight.')
     command += words
     if '--mail-fetch' in words:
@@ -418,7 +425,7 @@ def plan(mode, args, now):
                 **({'rf_gain_run': run} if run else {}),
                 call=peer['call'], band_m=peer['band_m'], centre_hz=peer['centre_hz'],
                 **({'mail_system': chosen} if chosen else {}),
-                dial_hz=peer['dial_hz'], peer=peer, level=level, delivery=delivery, outbox=outbox,
+                dial_hz=peer['dial_hz'], peer=peer, level=level, delivery=delivery, outbox=outbox, **post,
                 **(dict(named_mail=named_mail) if named_mail or send and not delivery and not outbox else {}),
                 **(dict(again=mail.retry_notes(retry, mail.send_paths(send)), p2p=retry['p2p']) if retry else {}),
                 adjustments=dict(adjustments, power_w=power_w,
@@ -468,6 +475,9 @@ def said_first(mode, plan, indent=''):
     if chosen := plan.get('mail_system'):
         for line in mailsystem.spelled(plan['peer'], chosen).splitlines():
             print(indent + line, flush=True)
+        if chosen['system'] == 'rp':
+            for line in mailsystem.post_lines(plan):
+                print(indent + line, flush=True)
 
 
 def spelled(plan):
@@ -550,6 +560,24 @@ def login_refused(directory):
     return log.is_file() and bool(_LOGIN_REFUSED.search(log.read_text(errors='replace', encoding='utf-8')))
 
 
+def recover_results(directory, sink, screen):
+    """A hard stop can leave the exchange in the log without its final result lines."""
+    from logbook_view import link
+    text = link.ANSI.sub('', (directory / 'arm.log').read_text(encoding='utf-8', errors='replace'))
+    results = re.findall(r'^  result: .*$', text, re.M)
+    if screen.results is not None and os.environ.get('ONAIR_VIEW') != 'full':
+        for line in results:
+            if line + '\n' not in screen.results:
+                screen.results.append(line + '\n')
+    moved = link.mail(text)
+    offered = dict.fromkeys(m[2] for m in link.B2F.finditer(text) if m[1] == 'we' and m[2])
+    moved['delivery unconfirmed for'] = [mid for mid in offered if mid not in moved['sent']]
+    for way, mids in moved.items():
+        for mid in mids:
+            if not any(f'({mid})' in line or line.endswith(' ' + mid) for line in results):
+                tell(f'  result: {way} {mid}', sink, screen)
+
+
 def contact_failed(directory):
     """Whether this arm reached a station and its recording says the contact went wrong."""
     try:
@@ -593,7 +621,7 @@ def ready(mode, plan):
     """
     if plan.get('mail_system', {}).get('system') == 'rp':
         if not mailsystem.has_account():
-            raise ValueError('No RadioPost account. Run hfmodem rp apply to get one.')
+            raise ValueError(mailsystem.NO_ACCOUNT)
         if mode.name == 'ardop':
             roster.burst_known()
         return nullcontext()
@@ -671,7 +699,7 @@ def spawn_launcher(descriptor, argv, **options):
     return process
 
 
-def pump(launcher, sink, screen, *, deadline=None):
+def pump(launcher, sink, screen, *, deadline=None, ended=None):
     reader = start_output(launcher)
     admission = getattr(launcher, '_claim_admission', None)
     admission_deadline = getattr(launcher, '_admission_deadline',
@@ -729,6 +757,11 @@ def pump(launcher, sink, screen, *, deadline=None):
             continue
         # A late wakeup must not let an expired line admit the claim or renew its window.
         expire(time.monotonic())
+        if match := re.fullmatch(r'CALL ENDED (-?\d+)\r?\n', line):
+            if ended:
+                ended(int(match[1]))
+                ended = None
+            continue
         pending = line.strip().startswith('CLAIM PENDING')
         if pending and admission is not None and admission.fd is not None:
             stage = line.strip().removeprefix('CLAIM PENDING').strip()
@@ -835,8 +868,8 @@ def hand_stop(plan, launcher, sink, screen, *, close=None):
     `close` is for a call that an interrupt closes the link of: whether to let it,
     or to have the transmitter taken down at once. None for every other arm.
     """
-    print('\n  closing the link. Ctrl-C again stops at once.' if close else
-          '\n  stopping the arm; further interrupts are absorbed during cleanup.', flush=True)
+    if not close:
+        print('\n  stopping the arm; further interrupts are absorbed during cleanup.', flush=True)
     with claim.uninterrupted():
         # Signal the launcher first so it can unkey and flush its own children;
         # closing stdout early would SIGPIPE away the only teardown evidence.
@@ -875,6 +908,9 @@ def capture_plan(mode, plan):
         replacement = str(directory / Path(delivery['path']).relative_to(old))
         command = [replacement if word == delivery['path'] else word for word in command]
         delivery = dict(delivery, path=replacement)
+    for row in plan.get('post', []):
+        if 'path' in row:
+            row['path'] = str(directory / Path(row['path']).name)
     command.extend(['--capture-id', capture.capture_id,
                     '--capture-root', str(capture.root('capture'))])
     return dict(plan, requested_arm=plan['arm'], arm=directory.name, directory=str(directory),
@@ -941,9 +977,14 @@ def fly(mode, plan, qualify=None):
             log = Path(plan['directory']) / 'arm.log'
             if operation and log.is_file():
                 print(f'Session log: {log}', flush=True)
-            if state['results']:
-                print(''.join(state['results']), end='', flush=True)
-            if not guided and (plan.get('delivery') or plan.get('outbox') or plan.get('named_mail')):
+            remaining = state['results'][state.get('shown', 0):]
+            if remaining:
+                print(''.join(remaining), end='', flush=True)
+            if plan.get('mail_system', {}).get('system') == 'rp':
+                batch = mailsystem.post_batch(mailsystem.post_rows(plan))
+                if batch and mailsystem.post_again(batch):
+                    print('  send again: ' + mail.resend_command(mode.name, plan), flush=True)
+            elif not guided and (plan.get('delivery') or plan.get('outbox') or plan.get('named_mail')):
                 record = logbook.read_metadata(Path(plan['directory']) / 'provenance.json')
                 if operation and not operation.launched and plan.get('outbox') and not record:
                     print(mail.unsent(plan))
@@ -984,7 +1025,7 @@ def _fly(mode, plan, qualify=None, *, capture=None, capture_state=None):
         with view.terminal(mail=bool(screen.operation and not screen.operation.full)), sink.console(path.resolve()):
             try:
                 return _fly_session(mode, plan, qualify, directory, resided, now,
-                                    writer, provenance, sink, screen)
+                                    writer, provenance, sink, screen, state)
             except KeyboardInterrupt:
                 # console.main prints this after fly has restored its streams.
                 sink.write('\ninterrupted.\n')
@@ -1048,17 +1089,42 @@ def recorded_drive(plan):
                 return
 
 
-def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenance, sink, screen):
+def _summary(name, result):
+    line = f'  {name}: {", ".join(result["reached"]) or "no milestone"}'
+    if result.get('call_answer') != result['line']:
+        line += f' -- {result["line"]}'
+    return line
+
+
+def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenance, sink, screen, state):
     with claim.lease(mode, env=plan.get('env')) as descriptor, ready(mode, plan) as password:
         tap = launcher = admission = gain = None
         code, interrupted = None, False
         operation = screen.operation
+        shown = None
+
+        def show_result(status):
+            nonlocal shown
+            if screen.results:
+                put(map(view.OnScreen, screen.results), sink)
+                state['shown'] = len(screen.results)
+            if not screen.results or not operation or operation.full:
+                try:
+                    shown = _summary(plan['arm'], verdict(mode, directory, status))
+                except Exception:
+                    # A partial transcript can still be completed during cleanup.
+                    return
+                put([view.OnScreen(shown + '\n')], sink)
+
         plan = dict(plan, started_utc=now.isoformat(), residency=resided)
         if plan.get('delivery') or plan.get('outbox') or plan.get('named_mail'):
             plan['mail_owner'] = dict(pid=os.getpid(), started=claim.hardware.process_started(os.getpid()))
         try:
             said_first(mode, plan)
             mailsystem.warn(mode, plan.get('mail_system'))
+            if plan.get('mail_system', {}).get('system') == 'rp' and mailsystem.post_rows(plan):
+                with closing(mail.room()) as room:
+                    mailsystem.file_post(room, plan)
             note = claim.spacing_note(mode, plan['call'], now)
             if note:
                 print(note, flush=True)
@@ -1075,7 +1141,7 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
             if gain is not None:
                 rfgain.remember(plan)
             station.contact_drive(mode.name, plan)
-            if plan['delivery'] and Path(plan['delivery']['path']).parent == directory:
+            if plan['delivery'] and 'native' not in plan['delivery'] and Path(plan['delivery']['path']).parent == directory:
                 mail.write(plan['delivery'])
             if provenance is None:
                 write_record(directory, plan)
@@ -1096,6 +1162,7 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
             admission = claim.hardware.inherited(descriptor, launch=True)
             with claim.defer_interrupts():
                 env, passed = control_launch(dict(os.environ, **plan['env']))
+                env['HFMODEM_REPORT_END'] = '1'
                 if operation:
                     operation.launched = True
                 launcher = spawn_launcher(descriptor, plan['command'], cwd=station.ROOT, env=env,
@@ -1103,7 +1170,7 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
                 station.close_attached_controls(plan)
                 launcher._claim_admission = admission
             try:
-                code = pump(launcher, sink, screen)
+                code = pump(launcher, sink, screen, ended=show_result)
             except KeyboardInterrupt as stop:
                 interrupted = True
                 close = None
@@ -1159,16 +1226,18 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
                     print('  cleanup NOT CONFIRMED: look at the radio, and if it is transmitting, stop it there', flush=True)
                     if code == 0:
                         code = 1
-                try:
-                    plan['readings_at_end'] = station.read_environment(descriptor=descriptor, selection=station.selection_for_plan(plan))
-                except Exception as trouble:
-                    plan['readings_at_end'] = dict(error=f'{type(trouble).__name__}: {trouble}')
-                    failures.append(f'console finalization failed: {trouble}')
-                if launcher is not None and plan['cleanup']['complete'] and 'HFMODEM_ARQ_WIDTH' in plan['env']:
-                    finalize(lambda: restore_width(plan, descriptor))
-                if gain is not None:
-                    finalize(lambda: rfgain.finish(gain, plan, descriptor))
-                ended = finalize(lambda: residency.evidence(mode, plan, qualify))
+                with ThreadPoolExecutor(1) as pool:
+                    probe = finalize(lambda: pool.submit(residency.evidence, mode, plan, qualify))
+                    try:
+                        plan['readings_at_end'] = station.read_environment(descriptor=descriptor, selection=station.selection_for_plan(plan))
+                    except Exception as trouble:
+                        plan['readings_at_end'] = dict(error=f'{type(trouble).__name__}: {trouble}')
+                        failures.append(f'console finalization failed: {trouble}')
+                    if launcher is not None and plan['cleanup']['complete'] and 'HFMODEM_ARQ_WIDTH' in plan['env']:
+                        finalize(lambda: restore_width(plan, descriptor))
+                    if gain is not None:
+                        finalize(lambda: rfgain.finish(gain, plan, descriptor))
+                    ended = finalize(probe.result) if probe is not None else None
                 if ended is not None:
                     plan['residency_at_end'] = dict(ended, same_as_start=ended['modules'] == resided['modules'])
                 plan.update(ended_utc=datetime.now(timezone.utc).isoformat(),
@@ -1182,6 +1251,8 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
                     plan['adjustments'].update(robust_observations(directory))
                 if interrupted:
                     plan['hand_stopped'] = True
+                if (interrupted or code) and plan.get('mail_system', {}).get('system') == 'wl':
+                    finalize(lambda: recover_results(directory, sink, screen))
                 if plan.get('outbox'):
                     moved = []
                     done = finalize(lambda: mail.archive_sent(
@@ -1204,11 +1275,10 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
                             'cleanup': plan['cleanup']}, indent=2) + '\n', encoding='utf-8')
                     except OSError:
                         pass
-        summary = (f'  {plan["arm"]}: {", ".join(plan["verdict"]["reached"]) or "no milestone"} '
-                   f'-- {plan["verdict"]["line"]}')
+        summary = _summary(plan['arm'], plan['verdict'])
         found = faults(directory, code)
         concise = operation and not operation.full
-        print(summary, file=sink if concise else None, flush=True)
+        print(summary, file=sink if concise or shown == summary else None, flush=True)
         for line in found:
             print('  ' + line, file=sink if concise else None, flush=True)
         if concise:

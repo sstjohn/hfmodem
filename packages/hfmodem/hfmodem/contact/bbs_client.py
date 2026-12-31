@@ -139,8 +139,9 @@ class BBSClient:
             self.session.say('the station refused the file request')
         elif text.startswith('<SF:'):
             try:
+                from .bbs_download import offers
                 offer = parse_offer(text)
-                if offer.wire_name not in (self.requested, self.requested + '.VarAC_gzip'):
+                if not offers(offer, self.requested):
                     raise ValueError('Offer filename does not match the selected file')
             except ValueError as error:
                 self.failure = str(error)

@@ -52,7 +52,7 @@ def test_requested_counts_headers_and_selected_body_only(board):
     selected = seed(board)
     other = seed(board, body='Do not dump this other body', subject='Other subject')
     accepted, text = command(core, sid, 'M')
-    assert accepted and 'general General: 2 unread' in text and 'sysop: 0 unread' in text
+    assert accepted and 'general General: 2 unread' in text and 'MAIL' in text
     _, text = command(core, sid, 'AREA general')
     assert selected.subject in text and other.subject in text
     assert selected.body not in text and other.body not in text
@@ -107,24 +107,15 @@ def test_explicit_post_reply_and_author_receipt(board):
     assert reply.parent_id == parent.id and reply.thread_id == parent.thread_id
 
 
-def test_sysop_threads_are_caller_owned_not_operator_privileges(board):
-    core, store, _, sid = board
-    _, text = command(core, sid, 'SYSOP Question')
-    assert 'Draft:' in text
-    command(core, sid, 'Please ask the operator')
+@pytest.mark.parametrize('entrance', ['', '40m'])
+def test_a_byline_names_only_a_configured_entrance(board, entrance):
+    core, _, _, sid = board
+    core.config = replace(core.config, entrance=entrance)
+    command(core, sid, 'AREA general')
+    command(core, sid, 'POST Hello')
+    command(core, sid, 'Good evening')
     command(core, sid, '.send')
-    mine = core.message_ui.store.list_sysop(core.session.player.id).messages[0]
-    assert mine.scope == 'sysop' and mine.owner_id == core.session.player.id
-    command(core, sid, '.send')
-    assert len(core.message_ui.store.list_sysop(core.session.player.id).messages) == 1
-    other = store.player('W9SSJ').id  # A claimed sysop callsign grants no role.
-    assert not core.message_ui.store.list_sysop(other).messages
-    core.close(sid)
-    replacement = core.open('W9SSJ')
-    drain(core, replacement)
-    command(core, replacement, 'AREA sysop')
-    _, text = command(core, replacement, f'READ {mine.id}')
-    assert 'Please ask the operator' not in text
+    assert core.message_ui.store.list_public(core.session.player.id, 'general').messages[0].entrance == entrance
 
 
 @pytest.mark.parametrize('text', ['Q', 'G', 'BBS EXIT', 'BBS MENU', 'PLAY game', 'AREA radio'])
@@ -307,24 +298,6 @@ def test_navigation_from_paused_body_clears_only_old_message_pager(board):
     text = drain(core, sid)
     assert 'Old paused text' not in text and 'radio' in text
     assert not core.message_ui.store.get(core.session.player.id, item.id).read
-
-
-def test_sysop_operator_reply_is_unread_until_full_caller_body_delivery(board):
-    core, store, _, sid = board
-    command(core, sid, 'SYSOP Question')
-    command(core, sid, 'A caller question')
-    command(core, sid, '.send')
-    question = core.message_ui.store.list_sysop(core.session.player.id).messages[0]
-    operator = OperatorMessages(store, core.config.message_areas)
-    reply = operator.reply_sysop(question.id, 'Operator answer', uuid.uuid4().hex)
-    _, text = command(core, sid, 'M')
-    assert 'sysop: 1 unread' in text
-    _, text = command(core, sid, 'AREA sysop')
-    assert 'Operator answer' not in text
-    assert not core.message_ui.store.get(core.session.player.id, reply.id).read
-    _, text = command(core, sid, f'READ {reply.id}')
-    assert 'Operator answer' in text
-    assert core.message_ui.store.get(core.session.player.id, reply.id).read
 
 
 def test_hidden_tombstone_excludes_unread_and_cannot_be_replied_to(board):

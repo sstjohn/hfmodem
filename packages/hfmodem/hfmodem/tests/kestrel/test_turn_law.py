@@ -932,7 +932,7 @@ def test_the_responder_idle_is_named_and_is_not_progress():
     window = x[int((_IDLE_STARTS[0] - 0.3) * MK.FS):int(_IDLE_STARTS[2] * MK.FS)]
     for i in range(0, len(window), MK.FS // 10):
         hs.on_rx_stream(window[i:i + MK.FS // 10])
-    named = sum("session-responder-idle" in m for m in io.msgs)
+    named = sum(m.startswith("rx session-responder-idle") for m in io.msgs)
     assert named == 2, io.msgs
     assert hs._since_progress == VA._MAX_WITHOUT_PROGRESS - 1
     assert hs.state == VA.VaraState.CONNECTED
@@ -1384,7 +1384,7 @@ def test_one_gateway_burst_is_named_once():
                int((_IDLE_STARTS[9] + 2.0) * MK.FS)]
     for i in range(0, len(window), MK.FS // 10):
         hs.on_rx_stream(window[i:i + MK.FS // 10])
-    named = [m for m in io.msgs if "session-responder-idle" in m]
+    named = [m for m in io.msgs if m.startswith("rx session-responder-idle")]
     assert len(named) == 10, (len(named), io.msgs)
     assert hs.state == VA.VaraState.CONNECTED
     assert hs._peer_replies == 10
@@ -1433,6 +1433,6 @@ def test_the_release_is_logged_with_the_audio_it_was_held_behind():
     x = np.concatenate([burst, np.zeros(3 * MK.FS)])
     for i in range(0, len(x), MK.FS // 10):
         hs.on_rx_stream(x[i:i + MK.FS // 10])
-    line = [m for m in io.msgs if "turn-release-responder" in m]
+    line = [m for m in io.msgs if m.startswith("rx ") and "turn-release-responder" in m]
     assert len(line) == 1, io.msgs
     assert re.search(r"named [-+]\d\.\d{3} s from its last symbol", line[0]), line[0]

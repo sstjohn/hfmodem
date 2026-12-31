@@ -1,0 +1,4051 @@
+{
+  "radiopost_vectors": "Role mailboxes: trustees named by the operators keep the volunteers",
+  "format": 1,
+  "specs": {
+    "RP-5": "§6.13, §7.4, §7.9",
+    "RP-1": "§4.1, §8"
+  },
+  "made_by": "tools/vectors/make.py",
+  "rule": "As in api-exchanges.json: each exchange is a request to the post office at its clock and its answer, compared as JSON values (a problem's `title` aside). `story` runs from naming a trustee to naming none; each of `cases` runs against the post office of `context`, where Facundo first makes José's account and names him Shelter 3's trustee, as the story begins.",
+  "context": {
+    "post_office": "radiopost.org",
+    "operators": [
+      "KK4ODA"
+    ],
+    "accounts": [
+      "facundo@radiopost.org",
+      "shelter3@radiopost.org"
+    ],
+    "names": {
+      "shelter3@radiopost.org": "Shelter 3"
+    }
+  },
+  "story": [
+    {
+      "note": "Facundo operates radiopost.org. He makes an account for José, N5CALL, who runs Shelter 3, and names José its trustee, in mixed case and twice: the post office keeps him once."
+    },
+    {
+      "at": 1794840000,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "expires": 1794840300
+        }
+      }
+    },
+    {
+      "at": 1794840000,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+          "expires": 1794843600,
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "flags": 3,
+          "office": true
+        }
+      }
+    },
+    {
+      "at": 1794840001,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/office/codes",
+        "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+        "body": {
+          "address": "jose@radiopost.org",
+          "operator": "N5CALL",
+          "name": "José Pérez"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "code": "9WED-52RZ",
+          "address": "jose@radiopost.org",
+          "operator": "N5CALL",
+          "flags": 3,
+          "expires": 1795444801
+        }
+      }
+    },
+    {
+      "at": 1794840002,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/enroll",
+        "body": {
+          "address": "jose@radiopost.org",
+          "operator": "N5CALL",
+          "code": "9WED-52RZ",
+          "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+          "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+        }
+      }
+    },
+    {
+      "at": 1794840003,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+          "expires": 1794840303
+        }
+      }
+    },
+    {
+      "at": 1794840003,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+          "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+          "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+          "expires": 1794843603,
+          "address": "jose@radiopost.org",
+          "operator": "N5CALL",
+          "flags": 3
+        }
+      }
+    },
+    {
+      "at": 1794840004,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "PUT",
+        "path": "/office/trustees/Shelter3@RadioPost.org",
+        "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+        "body": {
+          "trustees": [
+            "Jose@RadioPost.org",
+            "jose@radiopost.org"
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "address": "shelter3@radiopost.org",
+          "trustees": [
+            "jose@radiopost.org"
+          ]
+        }
+      }
+    },
+    {
+      "note": "José finds the role mailbox he keeps: no volunteers yet."
+    },
+    {
+      "at": 1794840060,
+      "who": "José's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/roles",
+        "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "roles": [
+            {
+              "address": "shelter3@radiopost.org",
+              "name": "Shelter 3",
+              "trustees": [
+                "jose@radiopost.org"
+              ],
+              "credentials": [],
+              "codes": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "Lena, N6CALL, volunteers. José makes her a code, written in small letters."
+    },
+    {
+      "at": 1794840120,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/roles/shelter3@radiopost.org/codes",
+        "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+        "body": {
+          "operator": "n6call"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "code": "9KTX-NGP3",
+          "address": "shelter3@radiopost.org",
+          "operator": "N6CALL",
+          "flags": 7,
+          "expires": 1795444920
+        }
+      }
+    },
+    {
+      "at": 1794840121,
+      "who": "José's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/roles",
+        "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "roles": [
+            {
+              "address": "shelter3@radiopost.org",
+              "name": "Shelter 3",
+              "trustees": [
+                "jose@radiopost.org"
+              ],
+              "credentials": [],
+              "codes": [
+                {
+                  "operator": "N6CALL",
+                  "expires": 1795444920
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "Lena's laptop enrolls with it as shelter3@radiopost.org, and logs in."
+    },
+    {
+      "at": 1794840300,
+      "who": "Lena's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/enroll",
+        "body": {
+          "address": "shelter3@radiopost.org",
+          "operator": "N6CALL",
+          "code": "9KTX-NGP3",
+          "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+          "signature": "mWm8Omc6OSRyupWJpG8L8xWh9nHSS3c9TaPiwXDWlQVKqobDIGsO2rRLvkt-9yTc6oDsfN0KdIWiHmJ-cDIWDQ"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFioAQECGQQbA3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZONkNBTEwFWCBfEM58eKAw0G995nXZFiIklM44p0Afcb6mJwAkRckzjQYaavsW7Acaa3G97AkHWECMrlPuDxZmEPFAf4rDenEMOuGDE9v_UdkWFRySGVWZp_ysE28bRqLNrLtfuj4ZiVFF-v93I2YDnzWmFKkJ7RkP"
+        }
+      }
+    },
+    {
+      "at": 1794840301,
+      "who": "Lena's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "YnIMfdL74LxF8F0CuKW2UTsDNl77F_AW6aiohypUgGs",
+          "expires": 1794840601
+        }
+      }
+    },
+    {
+      "at": 1794840301,
+      "who": "Lena's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFioAQECGQQbA3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZONkNBTEwFWCBfEM58eKAw0G995nXZFiIklM44p0Afcb6mJwAkRckzjQYaavsW7Acaa3G97AkHWECMrlPuDxZmEPFAf4rDenEMOuGDE9v_UdkWFRySGVWZp_ysE28bRqLNrLtfuj4ZiVFF-v93I2YDnzWmFKkJ7RkP",
+          "nonce": "YnIMfdL74LxF8F0CuKW2UTsDNl77F_AW6aiohypUgGs",
+          "signature": "z2lUhqkKVciA-hg1JCFFTi08sehN5L7lTUFE0ld4V2O6MOHU8fBNbV2BSjR2hiZbzz-QGJ2nUS_oZIbH4oY0Bw"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_7FDsReE3n0Nfd47g83S1DcTo",
+          "expires": 1794843901,
+          "address": "shelter3@radiopost.org",
+          "operator": "N6CALL",
+          "flags": 7
+        }
+      }
+    },
+    {
+      "at": 1794840302,
+      "who": "Lena's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/settings",
+        "authorization": "Bearer tok_7FDsReE3n0Nfd47g83S1DcTo"
+      },
+      "response": {
+        "status": 200,
+        "body": {}
+      }
+    },
+    {
+      "note": "José sees her credential; Facundo sees the trustee among the accounts."
+    },
+    {
+      "at": 1794840400,
+      "who": "José's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/roles",
+        "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "roles": [
+            {
+              "address": "shelter3@radiopost.org",
+              "name": "Shelter 3",
+              "trustees": [
+                "jose@radiopost.org"
+              ],
+              "credentials": [
+                {
+                  "serial": 1051,
+                  "operator": "N6CALL",
+                  "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+                  "flags": 7,
+                  "expires": 1802616300,
+                  "revoked": false
+                }
+              ],
+              "codes": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794840410,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/office/accounts",
+        "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "accounts": [
+            {
+              "address": "facundo@radiopost.org",
+              "waiting": 0,
+              "credentials": []
+            },
+            {
+              "address": "jose@radiopost.org",
+              "waiting": 0,
+              "credentials": [
+                {
+                  "serial": 1050,
+                  "operator": "N5CALL",
+                  "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+                  "flags": 3,
+                  "expires": 1802616002,
+                  "revoked": false
+                }
+              ],
+              "name": "José Pérez"
+            },
+            {
+              "address": "shelter3@radiopost.org",
+              "waiting": 0,
+              "credentials": [
+                {
+                  "serial": 1051,
+                  "operator": "N6CALL",
+                  "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+                  "flags": 7,
+                  "expires": 1802616300,
+                  "revoked": false
+                }
+              ],
+              "name": "Shelter 3",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "Lena's shift ends. José removes her: her credential is revoked and her token ends."
+    },
+    {
+      "at": 1794843500,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/roles/shelter3@radiopost.org/revoke",
+        "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+        "body": {
+          "operator": "N6CALL"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "revoked": [
+            1051
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794843540,
+      "who": "Lena's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/settings",
+        "authorization": "Bearer tok_7FDsReE3n0Nfd47g83S1DcTo"
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "type": "about:blank",
+          "title": "Not authorized",
+          "status": 401,
+          "code": 10,
+          "name": "not-authorized"
+        }
+      }
+    },
+    {
+      "at": 1794843541,
+      "who": "José's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/roles",
+        "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "roles": [
+            {
+              "address": "shelter3@radiopost.org",
+              "name": "Shelter 3",
+              "trustees": [
+                "jose@radiopost.org"
+              ],
+              "credentials": [
+                {
+                  "serial": 1051,
+                  "operator": "N6CALL",
+                  "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+                  "flags": 7,
+                  "expires": 1802616300,
+                  "revoked": true
+                }
+              ],
+              "codes": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "An hour on, both log in again, and Facundo names no trustees: José keeps none."
+    },
+    {
+      "at": 1794843699,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "TfBr6ZDPHEjEd_4ejFm07gnHXoq-1VMN1Vj--BI9PZA",
+          "expires": 1794843999
+        }
+      }
+    },
+    {
+      "at": 1794843699,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+          "nonce": "TfBr6ZDPHEjEd_4ejFm07gnHXoq-1VMN1Vj--BI9PZA",
+          "signature": "iSEH7X-aYxmMz_RDix6srBteX4XsxISx2KCr7wLY0YoyUK1EvZ73ciDPJ3QdnG1v7vV1CmGwfBs5nCVOhe1hAw"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_4ZCaC2EKWUg9gz5cxdvp2E4a",
+          "expires": 1794847299,
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "flags": 3,
+          "office": true
+        }
+      }
+    },
+    {
+      "at": 1794843700,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "I2vUuzDA58xjIuwZCncC1HUKshe1128VcgdhvDQwfqQ",
+          "expires": 1794844000
+        }
+      }
+    },
+    {
+      "at": 1794843700,
+      "who": "José's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+          "nonce": "I2vUuzDA58xjIuwZCncC1HUKshe1128VcgdhvDQwfqQ",
+          "signature": "6_a-G0EsWtDT2D9qSG7-QyoJG1Mds-sEHyB_7pJis3do9-G3k9hJhboCuLgYRPBpF83dAB7qMZYQC-sJlnxdBw"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_waKizgSzG8A0xMltEwxCn3G_",
+          "expires": 1794847300,
+          "address": "jose@radiopost.org",
+          "operator": "N5CALL",
+          "flags": 3
+        }
+      }
+    },
+    {
+      "at": 1794843701,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "PUT",
+        "path": "/office/trustees/shelter3@radiopost.org",
+        "authorization": "Bearer tok_4ZCaC2EKWUg9gz5cxdvp2E4a",
+        "body": {
+          "trustees": []
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "address": "shelter3@radiopost.org",
+          "trustees": []
+        }
+      }
+    },
+    {
+      "at": 1794843702,
+      "who": "José's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/roles",
+        "authorization": "Bearer tok_waKizgSzG8A0xMltEwxCn3G_"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "roles": []
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "what": "a code asked by an account that is no trustee",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/roles/shelter3@radiopost.org/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "operator": "N6CALL"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a code for an account with no trustees",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/roles/facundo@radiopost.org/codes",
+            "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+            "body": {
+              "operator": "N6CALL"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "type": "about:blank",
+              "title": "Unknown message",
+              "status": 404,
+              "code": 15,
+              "name": "unknown-message"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a code for an operator's callsign",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/roles/shelter3@radiopost.org/codes",
+            "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+            "body": {
+              "operator": "kk4oda"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy",
+              "operates": "KK4ODA"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a revocation of an operator's callsign",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/roles/shelter3@radiopost.org/revoke",
+            "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+            "body": {
+              "operator": "KK4ODA"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy",
+              "operates": "KK4ODA"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a code with no callsign",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/roles/shelter3@radiopost.org/codes",
+            "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+            "body": {}
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a code for a callsign that is none",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/roles/shelter3@radiopost.org/codes",
+            "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+            "body": {
+              "operator": "N6CALL-16"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a code asked with a gateway's token",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/roles/shelter3@radiopost.org/codes",
+            "authorization": "Bearer tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+            "body": {
+              "operator": "N6CALL"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a revocation of a callsign with no credential",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/roles/shelter3@radiopost.org/revoke",
+            "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+            "body": {
+              "operator": "N9CALL"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "revoked": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a code revoked before it is used",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/roles/shelter3@radiopost.org/codes",
+            "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+            "body": {
+              "operator": "N7CALL"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "URLZ-TB5E",
+              "address": "shelter3@radiopost.org",
+              "operator": "N7CALL",
+              "flags": 7,
+              "expires": 1795444810
+            }
+          }
+        },
+        {
+          "at": 1794840011,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/roles/shelter3@radiopost.org/revoke",
+            "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+            "body": {
+              "operator": "N7CALL"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "revoked": []
+            }
+          }
+        },
+        {
+          "at": 1794840012,
+          "who": "José's laptop",
+          "request": {
+            "method": "GET",
+            "path": "/roles",
+            "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "roles": [
+                {
+                  "address": "shelter3@radiopost.org",
+                  "name": "Shelter 3",
+                  "trustees": [
+                    "jose@radiopost.org"
+                  ],
+                  "credentials": [],
+                  "codes": []
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "role mailboxes asked by an account that keeps none",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "GET",
+            "path": "/roles",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "roles": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "trustees for an address that is no account",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/nobody@radiopost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "type": "about:blank",
+              "title": "Unknown message",
+              "status": 404,
+              "code": 15,
+              "name": "unknown-message"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a trustee at another post office's domain",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/shelter3@radiopost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "ana@hampost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "the role mailbox its own trustee",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/shelter3@radiopost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "shelter3@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "more than 20 trustees",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/shelter3@radiopost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "t0@radiopost.org",
+                "t1@radiopost.org",
+                "t2@radiopost.org",
+                "t3@radiopost.org",
+                "t4@radiopost.org",
+                "t5@radiopost.org",
+                "t6@radiopost.org",
+                "t7@radiopost.org",
+                "t8@radiopost.org",
+                "t9@radiopost.org",
+                "t10@radiopost.org",
+                "t11@radiopost.org",
+                "t12@radiopost.org",
+                "t13@radiopost.org",
+                "t14@radiopost.org",
+                "t15@radiopost.org",
+                "t16@radiopost.org",
+                "t17@radiopost.org",
+                "t18@radiopost.org",
+                "t19@radiopost.org",
+                "t20@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "trustees that are not an array",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/shelter3@radiopost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": "jose@radiopost.org"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "trustees named by an account that is no operator",
+      "exchanges": [
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794840300
+            }
+          }
+        },
+        {
+          "at": 1794840000,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "vvj6g6S7gFT7vifjFwtWwx2-YYalvH8gz_4rtIkx7ThOC1f8gixxmqZVBTsuyKZiY-etB4a_oFYpRFqJyIX6Cw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794843600,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794840001,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "name": "José Pérez"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "9WED-52RZ",
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3,
+              "expires": 1795444801
+            }
+          }
+        },
+        {
+          "at": 1794840002,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/enroll",
+            "body": {
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "code": "9WED-52RZ",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "qa6d-FEpoMAk253c3Mf4DFpzYN9rSJTFOuFDpyJal7XTzl3VIsg-oLLclqJea2Mn-2O5lLxeN0zUBUiTtaSfCw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4"
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "expires": 1794840303
+            }
+          }
+        },
+        {
+          "at": 1794840003,
+          "who": "José's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3Jqb3NlQHJhZGlvcG9zdC5vcmcEZk41Q0FMTAVYID4APCVa_34XTWqvihPZ5U0Q_smIaU0PAn3teb__eOmtBhpq-xXCBxprcbzCCQNYQAMJRUUhrG69fTyxK2tYMLTt7HVxshkq29AnwNUK8F2kpproIfrhR5of3BFsVqYuGLVTAGDRzcuctecVU_KBog4",
+              "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+              "signature": "qKSS8ejwGoiUjyBsGOkmDyPDHW6VWWWQvBgJ3I5_DZGRdchuDl96PwdX4n1l8yrMzBUxXMlCzLPEppM4845IDA"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+              "expires": 1794843603,
+              "address": "jose@radiopost.org",
+              "operator": "N5CALL",
+              "flags": 3
+            }
+          }
+        },
+        {
+          "at": 1794840004,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/Shelter3@RadioPost.org",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "trustees": [
+                "Jose@RadioPost.org",
+                "jose@radiopost.org"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": "shelter3@radiopost.org",
+              "trustees": [
+                "jose@radiopost.org"
+              ]
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1794840305
+            }
+          }
+        },
+        {
+          "at": 1794840005,
+          "who": "N2CALL-5",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "Pv8dWffkiyVdthH8wLWD-BYsRuH3VRIwcS0nS-8cNwomuotNKlPV13qPU66zUdykxtCdvfzLBf15w0xYO_cJDw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1794843605,
+              "address": "eoc@radiopost.org",
+              "operator": "N2CALL-5",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794840010,
+          "who": "José's laptop",
+          "request": {
+            "method": "PUT",
+            "path": "/office/trustees/shelter3@radiopost.org",
+            "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+            "body": {
+              "trustees": []
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

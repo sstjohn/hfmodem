@@ -452,11 +452,13 @@ class Receiver:
     #: Hops of audio past a tone frame's apparent end before it is read.
     RIPE = 3
 
-    def __init__(self, rate, *, airs=tuple(draft.AIRS), centre=draft.AUDIO_CENTRE_HZ):
+    def __init__(self, rate, *, airs=tuple(draft.AIRS), centre=draft.AUDIO_CENTRE_HZ, extra_tones=()):
         self._rate, self._widths, self._centre = rate, airs, centre
         self._baseband = Baseband(rate, centre)
         self._heard = _Tail(self.KEEP)
-        self._tones = _ToneSync(tuple(kind for kind in TONE_KINDS if kind.air is None or kind.air in airs))
+        self._extra_tones = extra_tones
+        self._tones = _ToneSync(tuple(kind for kind in TONE_KINDS
+                                      if kind.air is None or kind.air in airs or kind in extra_tones))
         self._airs = []
         for width in airs:
             band = _Filter(firwin(129, width / 2 + 300, fs=RATE))
@@ -474,7 +476,7 @@ class Receiver:
 
     def resumed(self, skipped):
         """A receiver for the audio after `skipped` samples at 8 kHz since this one's first, with its unread copies."""
-        fresh = Receiver(self._rate, airs=self._widths, centre=self._centre)
+        fresh = Receiver(self._rate, airs=self._widths, centre=self._centre, extra_tones=self._extra_tones)
         fresh._combiner._kept = [(soft, replace(frame, start=frame.start - skipped)) for soft, frame in self._combiner._kept]
         return fresh
 

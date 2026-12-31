@@ -73,6 +73,7 @@ from . import (compress, live, ota, p1rx, p2rx, p3acquire, p3frame, p3rx, p4chir
                p4oracle, p4robusttx, p4shorttx, p4sig, p4words, pactor1, pactor2,
                placement, rup, rxfront, session, spec, traffic, unproto)
 from ..core import audio_copy, audio_io, band, config, console, cwid, gil, identification, levels, posix, rates, wav
+from ..core import busy as _busy  # noqa: F401  levels reads it during a call, too late to load it
 from ..core.audio import arm_notice, host_api_name, input_latency, open_stream, timestamp_limitation
 from ..core.devices import find_device
 from ..core.occupied import occupied_hz
@@ -1429,7 +1430,8 @@ class RadioTx:
             late = fields.get("reason") == "late"
             of_link = (record.get('label') or '').startswith('P4 LINK ')
             cipher = getattr(getattr(getattr(self, 'p4_link_host', None), 'arq', None), 'cipher', None)
-            self.tx_listener(dict(record, moved_from=moved, p4=self.p4_sends if of_link else None,
+            self.tx_listener(dict(record, received=self.host.rcvd_total if self.host else 0,
+                                  moved_from=moved, p4=self.p4_sends if of_link else None,
                                   carries=self.carries, encrypted=cipher is not None and cipher.encrypted,
                                   backlog_n=getattr(self.live, "backlog_n", None) if late else None))
         print("\n".join(journal.lines()), flush=True)
@@ -3287,16 +3289,16 @@ class RadioTx:
     def unproto_max_s(self) -> float | None:
         return None if self.unproto_burst_s is None else self.unproto_burst_s - P1_PACKET_TAIL_N / FS
 
-    def send_unproto(self, data: bytes, baud: int, copies: int) -> None:
+    def send_unproto(self, data: bytes, baud: int, copies: int, *, robust: bool = True) -> None:
         """One P1 unproto job, keyed whole wherever the station admits it: no link, no grid.
 
         A PACTOR chat beacon, message or broadcast uses one keying: its lead
         (`unproto.lead`) at the PSK level, `rup.GAP_S` of silence, then the
-        envelope at the FSK level.
+        envelope at the FSK level. Without `robust` the envelope goes alone.
         """
         audio, drive = unproto.signal(data, baud, copies), self._fsk_drive
         what = f"P1 unproto {baud}Bd x{copies} {len(data)}B"
-        ahead = unproto.lead(data)
+        ahead = unproto.lead(data) if robust else None
         if ahead is not None:
             audio = np.r_[levels.at_drive(ahead.audio(FS), self._psk_drive),
                           np.zeros(round(rup.GAP_S * FS), np.float32), levels.at_drive(audio, drive)]
@@ -5626,9 +5628,11 @@ class RadioTx:
             # and reads exactly like a band with nobody on it.
             self.tx_end = self.tx_audio_start + round(dur * FS)
             self._ack_gap_line(changeover=placed)
+        received = (f' ack={self.host.rcvd_total} bytes' if self.host and self.host.rcvd_total
+                    and what.startswith(('CS', 'P1 CS', 'P2 CS')) else '')
         if self.transmit and self.rig is not None:
             if not armed:
-                print(f"  TX[{self.n}] {what}{tuned}  ({dur:.1f}s)  -- keying", flush=True)
+                print(f"  TX[{self.n}] {what}{tuned}  ({dur:.1f}s)  -- keying{received}", flush=True)
             if duplex is not None:
                 # Where our audio and our carrier actually landed, on the capture
                 # stream's own clock, so a peer burst found later can be placed
@@ -5704,7 +5708,7 @@ class RadioTx:
                 except BaseException:
                     if armed:
                         self._p3_armed = None
-                        print(f"  TX[{self.n}] {what}{tuned}  ({dur:.1f}s)  -- keying",
+                        print(f"  TX[{self.n}] {what}{tuned}  ({dur:.1f}s)  -- keying{received}",
                               flush=True)
                     # Part of it may have reached the air before the stream or
                     # the watchdog gave up; the record says how much.
@@ -5737,7 +5741,7 @@ class RadioTx:
                         else:
                             print(f"    [grid] {what} committed for slot {self.slot}",
                                   flush=True)
-                    print(f"  TX[{self.n}] {what}{tuned}  ({dur:.1f}s)  -- keying", flush=True)
+                    print(f"  TX[{self.n}] {what}{tuned}  ({dur:.1f}s)  -- keying{received}", flush=True)
                 self.tx_key_up = self._from_output(self.live.keyed_at)
                 self.p3_tx_intervals.append((self.tx_key_up, self.tx_end))
                 record_slot()
@@ -5901,7 +5905,7 @@ class RadioTx:
                 session.write_wav(wav_path, audio)
             else:
                 _save_capture(Path(wav_path), audio)
-            print(f"  TX[{self.n}] {what}{tuned}  ({dur:.1f}s)  -- dry run -> {wav_path}")
+            print(f"  TX[{self.n}] {what}{tuned}  ({dur:.1f}s)  -- dry run{received} -> {wav_path}")
         # WHERE OUR CARRIER ACTUALLY WAS, kept rather than re-derived. The
         # sending-side guard needs to know that a codeword it decoded cannot
         # have arrived under one of these; a modular projection of the raster
@@ -11438,7 +11442,8 @@ class _SessionRx:
                 peer.p1_counter_stop = len(peer.seq_sent)
         if ev.kind == "cs":
             self.cs_seen, self._p4_control = True, False
-        print(f"    {self.tag} {ev.t:6.2f}  {ev.kind:8s} {ev.text}",
+        counting = ev.kind == 'cs' and self.host.arq.payload_ledger.pending
+        print(f"    {self.tag} {ev.t:6.2f}  {ev.kind:8s} {ev.text}{' counting' if counting else ''}",
               flush=True)
         traffic.received(self.host, ev)
         was_p1_connecting = (self.host.protocol == Protocol.PACTOR1
@@ -11503,6 +11508,10 @@ class _SessionRx:
             finally:
                 self.host._entry_reply_token = None
                 self.host._entry_reply_current = True
+        if counting:
+            if self.host.arq.rx_listener is not None:
+                self.host.arq.rx_listener(dict(confirmed=self.host.arq.payload_ledger.confirmed))
+            _console_defer('    [ack] peer ack={} bytes\n'.format, self.host.arq.payload_ledger.confirmed)
         if (ev.protocol == Protocol.PACTOR3 and ev.kind == "cs"
                 and ev.cs == CS_BREAKIN and not ev.breakin
                 and self.host.arq.role == IRS and raster is not None):
@@ -21807,7 +21816,7 @@ def _p4_hold_word_read(tx, host, live, raster, whole, seg_start: int,
     return None
 
 
-def _p4_link_waveforms(probe, *, word_render='stock'):
+def _p4_link_waveforms(probe, *, word_render='stock', deferred=None):
     from . import p4breakintx
     from .p4receiver import Kind
 
@@ -21836,8 +21845,11 @@ def _p4_link_waveforms(probe, *, word_render='stock'):
             cache[key] = p4breakintx.changeover_packet(b"", status, word_render=word_render)
     for status in range(4):
         for header in ("A", "B"):
-            cache[cache_key(Kind.NORMAL, header=header, status=status)] = (
-                p4shorttx.short_packet(b"", status, header=header))
+            key = cache_key(Kind.NORMAL, header=header, status=status)
+            if deferred is None:
+                cache[key] = p4shorttx.short_packet(b"", status, header=header)
+            else:
+                deferred.append(key)
     probe.link_waveforms = cache
     return cache
 
@@ -22387,7 +22399,7 @@ def _p4_answer_timing_scope(run):
     def calibrated(tx, live, raster, **kwargs):
         if getattr(tx, 'p4_answer_scoped', False):
             return run(tx, live, raster, **kwargs)
-        with _p4_ptt_tail(live):
+        with _p4_ptt_tail(live), _receive_gc():
             return _calibrated(tx, live, raster, **kwargs)
 
     def _calibrated(tx, live, raster, **kwargs):
@@ -22507,6 +22519,8 @@ def _p4_receive_lines(rows, events, pending):
             f"    [p4 link] {row['kind']} {name} {row['outcome']} at {row['onset_sample']/FS:.3f} "
             f"{'provisional' if row['provisional'] else 'full'} {quality} "
             f"coherence={row['coherence']:.3f} cfo={row['cfo_hz']:+.2f}Hz{status}")
+        if 'confirmed' in row:
+            lines[-1] += f" ack={row['confirmed']}"
         if row.get('crc_ok'):
             lines.append(f"    [p4 frame] {row['kind']} at {row['onset_sample']/FS:.3f} "
                          f"status=0x{row['status']:02x} data={row['data']}")
@@ -22525,6 +22539,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
     """Drive the pure P4 machine through the ordinary radio admission guard.
 
     `role` "irs" is the called side, its caller's first short already read."""
+    from . import p4componentnative  # noqa: F401 - load before the first body
     from .p4budget import LongDeadline, WorkBudget, watch_read_admission
     from .p4receiver import P4Receiver, Emission, Role, Kind, Expect, Clock, MAX_ERROR, NO_DECODE_REASON
     from .p4observation import WORD_HORIZON_S
@@ -22605,6 +22620,10 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
     )
     tx.p4_machine = machine
     T = machine.t
+    # A normal placement closes at +810 ms. A 35 ms packet read and
+    # 10 ms of capture and dispatch need the head done ahead of it
+    # when the station's planning instant is earlier than +855 ms.
+    prepare_packet = round((T[Kind.SHORT] - .855)*FS) < lead
     residual_n = getattr(live, "p4_answer_residual_n", 0)
     # Our last key: where it stood on the air and the lead it took. The probe
     # keyed the opening on the PACTOR-1 raster with none.
@@ -22731,8 +22750,11 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                       support_start=support_start, elapsed_s=elapsed,
                       thread_cpu_s=cpu_elapsed)
 
-    cache = (measured('waveform_cache', _p4_link_waveforms, probe, word_render=word_render)
-             if timing is not None else _p4_link_waveforms(probe, word_render=word_render))
+    # A cold handoff has only the opening word's duration. Empty normals
+    # can be prepared between reads once the ladder is underway.
+    deferred = [] if role == 'iss' and prepare_packet and host.arq.cipher is None else None
+    cache = measured('waveform_cache', _p4_link_waveforms, probe,
+                     word_render=word_render, deferred=deferred)
     cache.bind(host.arq)
     id_budget = _p4_id_budget(tx, link)
     id_reserve = (round(sum(v for k, v in id_budget.items()
@@ -22811,11 +22833,18 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
         """Render reachable waveforms while the input `until` needs is still
         to come. No decision waits on it: WS8EOC-40 12-12 19:01Z lost 44.387
         and 33.188 to 376 and 399 ms renders made before a cycle's reads."""
+        if deferred and not read_n and receiver.clock is not None and receiver.clock.expects == Expect.WORD:
+            # The opening shorts are ready. A cold render can take 54 ms
+            # before there is a measured cost to reserve for it.
+            return
         keys = None
         while max(live.pos, int(live.sample_now())) + 2*render_cost[0] <= until:
             if keys is None:
                 first = announced_key(machine)
                 keys = unprepared(cache, machine, keep=first)
+                if deferred:
+                    deferred[:] = [k for k in deferred if k not in cache]
+                    keys.extend(k for k in deferred if k not in keys)
                 if first is not None and first not in cache:
                     keys = [first] + [k for k in keys if k != first]
             if not keys:
@@ -23164,8 +23193,8 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
             same_packet = (watch is not None and receiver.clock is not None
                            and receiver.clock.expects.value == 'packet'
                            and abs(receiver.clock.next_due-watch.clock.next_due) <= round(.035*FS))
-            if (not servicing_watch and watch_end is not None and not same_packet
-                    and watch_end <= until):
+            if (not (keying and split_packet) and not servicing_watch
+                    and watch_end is not None and not same_packet and watch_end <= until):
                 if not watch_read_fits(watch, watch_step):
                     continue
                 primary, primary_due = receiver.clock, receiver.clock.next_due if receiver.clock else None
@@ -23435,6 +23464,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
         rows = []
         for reg in records:
             original = reg.observation
+            counting = original.kind == Kind.WORD and host.arq.payload_ledger.pending
             reg = host.arq.on_rx_p4(reg)
             if reg.observation is not original:
                 late = reg.observation
@@ -23531,6 +23561,10 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
             if obs.frame:
                 row.update(status=obs.frame.status.byte, counter=obs.frame.status.counter,
                            crc_ok=True, data=obs.frame.data.hex())
+            if counting and not (obs.provisional or obs.unexpected or obs.weak):
+                row['confirmed'] = host.arq.payload_ledger.confirmed
+                if host.arq.rx_listener is not None:
+                    host.arq.rx_listener(dict(confirmed=row['confirmed']))
             probe.heard.append(row)
             rows.append(row)
         if rows:
@@ -23619,6 +23653,8 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
             kw['within'] = ((slot_budget.sample_deadline if machine.armed_slot is not None
                              else decision)-started_n)/FS
         records = measured(name, method, *a, **kw)
+        if name == 'read_window':
+            read_n['window'] = slowest('window', max(live.pos, int(live.sample_now())) - started_n)
         if word_read:
             word_read_n = slowest('word', max(live.pos, int(live.sample_now())) - started_n)
         measured('feed', feed, records)
@@ -23635,6 +23671,29 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
         # Keep references only: expansion belongs to the miss log after all
         # reads and the decision, outside the deadline-sensitive read_cost.
         reader_calls = (name, expectation, records, reader_calls)
+
+    def window_fits(end, plan, *, body=False):
+        now = int(live.sample_now())
+        cost = read_n.get('window', round(.035*FS))
+        if body:
+            # A full body repeats the filter and can try both the combined
+            # and single-copy trellises. A word-only window omits all three.
+            prefix = round(work_ms.get('body_prepare', 0.)*FS/1000)
+            cost += 3*prefix
+        else:
+            cost = max(cost, read_n.get(('read_partial', 'packet'), 0),
+                       read_n.get('read_repeat_short', 0))
+            cost += round(work_ms.get('prepare_packet', 0.)*FS/1000)
+        return max(now, live.pos, end) + cost + round(.005*FS) <= plan
+
+    def split_needed():
+        # A full window follows classification at +810 ms. Budget both
+        # reads, capture lag and dispatch on the station's sample clock.
+        window = read_n.get('window')
+        partial = max(read_n.get(('read_partial', kind), 0) for kind in ('word', 'packet'))
+        work = (round(.035*FS) if window is None else window) + partial
+        return (work + read_n.get('capture_lag', 0) + round(.005*FS)
+                > round((T[Kind.SHORT] - .810)*FS) - lead)
 
     def fits(name):
         expectation = receiver.clock.expects.value if receiver.clock else 'untracked'
@@ -23713,6 +23772,8 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
             counts.append(f"deferred={machine._deferred[1]['due'] / FS:.3f}")
         if machine.state in (P4State.ISS_HOLD, P4State.ISS_HANDBACK):
             counts.extend(machine.waiting_status(onset))
+        if host.rcvd_total:
+            counts.append(f'ack={host.rcvd_total}')
         counts.append(f"link={link_s - (link_end - live.pos) / FS:.1f}/{link_s:g}s"
                       if link_s is not None else 'link=stock-loss')
         print("    [p4 over] " + " ".join(counts), flush=True)
@@ -23757,6 +23818,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
             machine.cancel_slot(replay=False)
             slot_budget = None
             slot_published_at = None
+            split_packet = prepare_packet and split_needed()
             _check_local_stop(tx)
             host.service_cipher()
             if (qrt := getattr(tx, '_operator_qrt', None)) is not None:
@@ -23981,6 +24043,70 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                 due, decision = counter_due, counter_due-lead
                 early = min(early, decision-read_n.get('capture_lag', 0)
                             - read_n.get(('read_partial', 'word'), 0))
+            packet_head = None
+            short_read = False
+            normal_only = False
+            body_read = None
+            late_long = False
+            late_copy = None
+            split_answer = (split_packet and not link.path_s
+                            and machine.state in (P4State.IRS_ANSWER, P4State.IRS_BREAKIN))
+            word_only = split_answer and word_expected and machine.last is not None
+            if word_only and ('read_partial', 'word') in read_n:
+                early = min(early, onset+round(.195*FS))
+            if (word_expected and machine.last is not None and not link.path_s
+                    and machine.last.kind in (Kind.SHORT, Kind.CHIRP) and split_packet
+                    and early+round(.045*FS) > due-getattr(live, 'key_notice', 0)):
+                # A cold word search and feed can take 40 ms. Keep at least
+                # twenty symbols from a peer 20 ms behind the prediction.
+                early = min(early, max(onset+round(.200*FS), decision-round(.045*FS)))
+                if ('read_partial', 'word') not in read_n and early-int(live.sample_now()) > round(.020*FS):
+                    # Build the two provisional banks while the word is arriving.
+                    for acquisition in (False, True):
+                        p4words._placed_templates(20, acquisition, None)
+            if ((split_answer or prepare_packet and machine.state == P4State.IRS_ANSWER
+                 and cycle_watch is None and not link.path_s)
+                    and not word_expected and receiver.cfo_hz is not None
+                    and clock.slack_s <= .035 and live.pos < onset + round(.400*FS) < early):
+                due, decision = scheduled_at, scheduled_at-lead
+                if not capture(onset + round(.400*FS), idle=receiver.scan == 'incremental'):
+                    break
+                if receiver.clock is not clock or clock.next_due != onset:
+                    continue
+                packet_head = measured('prepare_packet', receiver.prepare_packet, audio, begin)
+                head, spread = packet_head
+                prior = receiver.short_ready(onset - round(link.cycle_s*FS))
+                if (head is None and early >= onset + round(.760*FS)
+                        and (receiver._announced_short is not None or prior)):
+                    if not capture(onset + round(.760*FS)):
+                        break
+                    read('read_repeat_short', receiver.read_repeat_short, audio, begin, tracked=True)
+                    short_read = receiver.short_ready(onset)
+                elif (head is None and not spread and (split_answer or clock.cycle_s == link.cycle_s)
+                        and early > onset + round(.700*FS) and receiver._normal_eligible()):
+                    if not capture(onset + round(.700*FS)):
+                        break
+                    measured('normal_prepare', receiver.prepare_normal_short, audio, begin)
+                    if split_answer:
+                        normal_only = True
+                        # The last narrow placement needs 23,189 baseband samples.
+                        early = min(early, onset+round(.806*FS))
+                    # WS8EOC 122.826 follows two obscured copies. A short
+                    # one long cycle back still warrants the full bracket.
+                    if not prior:
+                        prior = any(receiver.short_ready(onset - round(i*link.cycle_s*FS))
+                                    for i in (2, 3))
+                # At 85 / 112.5 + 35 ms the full timing bracket is closed.
+                # A miss leaves normal and chirp horizons intact.
+                support = onset + round(.791*FS)
+                if not short_read and head is None and (spread or prior) and support < early:
+                    if not capture(support):
+                        break
+                    read('read_partial', receiver.read_partial, audio, begin,
+                         deadline=support, short_only=True)
+                    short_read = receiver.short_ready(onset)
+                if short_read or head is not None and head.word == 'Y27':
+                    early = live.pos
             if not capture(early, idle=receiver.scan == 'incremental'):
                 break
             if (cycle_watch is not None and receiver.clock is not clock
@@ -24048,9 +24174,26 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     arm_slot(due)
                 read('read_request_head', receiver.read_request_head, audio, begin,
                      deadline=early, announcing=announcing)
-            if not late_read and not (getattr(probe, 'handoff_read', False)
+            if not late_read and not short_read and not (getattr(probe, 'handoff_read', False)
                     and any(abs(o.stream_sample-onset) < FS//100 for o in receiver.observations)):
-                read('read_partial', receiver.read_partial, audio, begin, deadline=early)
+                kwargs = {} if packet_head is None else dict(packet_head=packet_head)
+                if normal_only:
+                    kwargs['normal_only'] = True
+                if word_only:
+                    kwargs['word_only'] = True
+                read('read_partial', receiver.read_partial, audio, begin, deadline=early, **kwargs)
+                if normal_only and not short_read:
+                    # The prefix and placement are paid for. Only the remaining
+                    # trellis work and publication must fit before planning.
+                    held = receiver.hold
+                    if (held is not None and held.kind == 'normal' and held.frame is None
+                            and held.last is not None and abs(held.last-onset) < FS//20):
+                        plan = machine.answer_at(held.last, Kind.NORMAL)-lead
+                        left = plan - max(live.pos, int(live.sample_now())) - round(.009*FS)
+                        cost = (round(held.quick_decode_budget*FS)
+                                or read_n.get(('read_partial', 'packet'), 0))
+                        if left > cost:
+                            read('normal_retry', receiver.retry_normal, held.now()+left/FS)
             if word_expected and link.path_s and receiver.clock is clock:
                 onset = clock.next_due
                 # An unnamed ladder head has a measured arrival but no word lock yet.
@@ -24058,6 +24201,25 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                 if (machine.state == P4State.ISS_LADDER and head is not None
                         and machine.last is not None and head > machine.last.stream_sample):
                     onset = head
+
+            def read_body(head):
+                nonlocal body_read
+                end = max(head.stream_sample, receiver.pending_body.stream_sample) + round(.805*FS)
+                prefix = head.stream_sample+round(.700*FS)
+                if live.pos < prefix:
+                    if not capture(prefix):
+                        return False
+                    measured('body_prepare', receiver.prepare_normal_short, audio, begin, body=head)
+                if not capture(max(live.pos, end)):
+                    return False
+                if window_fits(end, machine.answer_at(head.stream_sample, Kind.BODY)-lead, body=True):
+                    read('read_window', receiver.read_window, audio, begin, whole=True, body_head=head)
+                    return True
+                body_read = (audio, begin, head)
+                read('read_partial', receiver.read_partial, audio, begin,
+                     deadline=live.pos, body_head=head)
+                return True
+
             if (word_expected and machine.last is not None
                     and (machine.state in (P4State.ISS_LADDER, P4State.ISS_DATA,
                                            P4State.ISS_DATA_ACK, P4State.ISS_HOLD)
@@ -24076,9 +24238,20 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                         # counter (k0003 1534.261 -> 1535.188); our own raster
                         # slot lies inside it.
                         machine.cancel_slot()
-                    if not capture(max(live.pos, min(heads)+round(.810*FS))):
-                        break
-                    read('read_window', receiver.read_window, audio, begin, whole=True)
+                    if (split_packet and not link.path_s and receiver.pending_body is not None
+                            and machine.state != P4State.ISS_HOLD):
+                        if not capture(max(live.pos, min(heads)+round(.400*FS))):
+                            break
+                        head = measured('body_head', receiver.prepare_body, audio, begin)
+                    else:
+                        head = None
+                    if head is not None:
+                        if not read_body(head):
+                            break
+                    else:
+                        if not capture(max(live.pos, min(heads)+round(.810*FS))):
+                            break
+                        read('read_window', receiver.read_window, audio, begin, whole=True)
             if word_expected and (
                     machine.state == P4State.IRS_BREAKIN
                     and machine.breakin == 'stock' and machine.offers_turn()
@@ -24138,7 +24311,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                 if not capture(max(live.pos, peer+round(.840*FS))):
                     break
                 read('read_partial', receiver.read_partial, audio, begin, deadline=live.pos)
-            if (word_expected and machine.state == P4State.ISS_LADDER
+            if (word_expected and body_read is None and machine.state == P4State.ISS_LADDER
                     and any(o.kind == Kind.WORD and o.word in (None, 'BREAKIN', 'Y27')
                             and abs(o.stream_sample-onset) < FS//10
                             for o in receiver.observations)):
@@ -24179,7 +24352,18 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
             pending = pending_onsets()
             early_empty = _p4_early_empty_answer(
                 machine, receiver, clock, onset, word_expected)
-            if early_empty:
+            turn_head = None
+            if (normal_only and not word_expected and clock.cycle_s == link.cycle_s
+                    and machine.state == P4State.IRS_ANSWER
+                    and not any(abs(o.stream_sample-onset) < FS//10 for o in receiver.observations)):
+                turn_head = measured('turn_head', receiver.read_turn_word, audio, begin, preview=True)
+                if turn_head:
+                    early_empty = False
+            # A second V27 can take the turn in this very slot. It needs
+            # confirmation before choosing the first ladder packet.
+            taking_word = turn_head and turn_head.word == 'V27' and machine._held_v27_run
+            if taking_word or early_empty and not normal_only:
+                turn_head = None
                 # Rule 1 / row 46, W05 05:24Z: the off-phase word ends
                 # at packet +.845; another 20 ms loses its sender slot.
                 if not capture(max(live.pos, onset+round(.845*FS))):
@@ -24402,7 +24586,10 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     due = _p4_link_due(machine, pending, onset, delay,
                                        max(live.pos, int(live.sample_now())), lead, iss_slot)
                     decision = due - lead
-            if not iss_slot and not early_empty:
+            settled_short = (machine.state in (P4State.IRS_ANSWER, P4State.IRS_BREAKIN) and not word_expected
+                             and receiver.short_ready(onset))
+            if (not iss_slot and not early_empty and body_read is None
+                    and not ((settled_short or normal_only) and delay == T[Kind.SHORT])):
                 deferred_short = None
                 skip_long_read = (delay == T[Kind.LONG]
                     and cycle_watch is None
@@ -24412,7 +24599,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     and machine._next.stream_sample <= machine.answer_at(onset, Kind.LONG) + FS//20)
                 read_at = (max(min(pending)+round(.810*FS), decision-round(.060*FS))
                            if pending else decision-round(.030*FS))
-                if delay == T[Kind.LONG] and not skip_long_read:
+                if delay == T[Kind.LONG] and (split_answer or not skip_long_read):
                     read_at = min(read_at, onset+round(.845*FS))
                 if receiver.last_emission and receiver.last_emission.packet_reply:
                     # A checked side-raster packet has its own answer instant;
@@ -24430,6 +24617,28 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     # slot needs its settle reserve even on the old PACKET
                     # clock. Complete support is available at +0.810;
                     # waiting to planning-minus-30ms already spends that key.
+                    read_at = min(read_at, onset+round(.810*FS))
+                body = receiver.pending_body
+                body_head = None
+                split_body = split_packet and body is not None and split_needed()
+                if (prepare_packet and body is not None and abs(body.stream_sample-onset) < FS//10
+                        and receiver.clock is clock):
+                    # Refine the Y27 with the whole word when time allows.
+                    # A split read must keep one placement through the retry.
+                    if split_body and live.pos < onset+round(.400*FS):
+                        if not capture(onset+round(.400*FS)):
+                            break
+                    if split_body and not body.provisional and body.word == 'Y27':
+                        body_head = body
+                    elif (live.pos >= onset + round(.310*FS)
+                          and live.pos < onset + round(.700*FS)):
+                        body_head = measured('body_head', receiver.prepare_body, audio, begin)
+                    if body_head is not None:
+                        read_at = live.pos if split_body else max(
+                            body.stream_sample, body_head.stream_sample) + round(.805*FS)
+                    else:
+                        read_at = min(read_at, body.stream_sample + round(.810*FS))
+                if split_answer and body_head is None:
                     read_at = min(read_at, onset+round(.810*FS))
                 if not capture(max(live.pos, read_at)):
                     break
@@ -24483,7 +24692,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                                             and o.provisional and not o.lattice)
                                    for o in receiver.observations))
 
-                if (not word_expected and unplaced_answer_fits('read_partial')
+                if (body_head is None and not word_expected and unplaced_answer_fits('read_partial')
                         and not any(abs(o.stream_sample-onset) < FS//10
                                     and not (o.kind == Kind.NORMAL and o.provisional)
                                     for o in receiver.observations)):
@@ -24496,9 +24705,17 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                                  and any(o.kind == Kind.NORMAL and not o.provisional
                                          and abs(o.stream_sample-onset) < FS//10
                                          for o in receiver.observations))
-                if not placed_normal and unplaced_answer_fits('read_window'):
+                if body_head is not None and receiver.clock is clock:
+                    if not split_body:
+                        read('read_window', receiver.read_window, audio, begin, whole=True, body_head=body_head)
+                    elif not read_body(body_head):
+                        break
+                elif (not settled_short and not placed_normal and unplaced_answer_fits('read_window')
+                      and not (normal_only and delay == T[Kind.LONG] and any(
+                          o.kind == Kind.CHIRP and abs(o.stream_sample-onset) < FS//10
+                          for o in receiver.observations))):
                     read('read_window', receiver.read_window, audio, begin, whole=True)
-                if (not word_expected and delay == T[Kind.LONG]
+                if (not word_expected and not settled_short and delay == T[Kind.LONG]
                         and machine.state == P4State.IRS_ANSWER
                         and receiver.last_emission is not None
                         and receiver.last_emission.role == Role.IRS
@@ -24515,9 +24732,14 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                         clock = receiver.clock
                         onset = clock.next_due
                         word_expected = True
-                        if not capture(max(live.pos, onset+round(.810*FS))):
-                            break
-                        read('read_window', receiver.read_window, audio, begin, whole=True)
+                        head = receiver.pending_body
+                        if split_answer and head is not None and not head.provisional:
+                            if not read_body(head):
+                                break
+                        else:
+                            if not capture(max(live.pos, onset+round(.810*FS))):
+                                break
+                            read('read_window', receiver.read_window, audio, begin, whole=True)
                 if not word_expected and receiver.clock is clock:
                     onset = clock.next_due
                 pending = pending_onsets()
@@ -24530,6 +24752,28 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     due = _p4_link_due(machine, pending, onset, delay,
                                        max(live.pos, int(live.sample_now())), lead, False)
                     decision = due-lead
+
+                if delay == T[Kind.LONG] and split_answer and not settled_short:
+                    split_answer = not window_fits(onset+round(3.280*FS), decision)
+
+                def prepare_tail():
+                    head_at = onset+round(p4oracle.LONG_HEAD_S*FS)
+                    if head_at > live.pos:
+                        if not capture(head_at):
+                            return False
+                        measured('long_head', receiver.prepare_long_head, audio, begin,
+                                 prefer_spread=split_answer)
+                    if not capture(max(live.pos, onset+round(3.230*FS))):
+                        return False
+                    if split_answer and receiver.prefer_sf16():
+                        measured('long_prepare', receiver.prepare_long, audio, begin)
+                    else:
+                        measured('sf8_prepare', receiver.prepare_sf8, audio, begin)
+                        if not receiver.has_normal_long(onset):
+                            measured('long_prepare', receiver.prepare_long, audio, begin)
+                    return True
+
+                tail_started = False
                 if (delay == T[Kind.LONG] and not word_expected
                         and (receiver._announced_short is not None
                         or any(o.kind == Kind.SHORT and not o.provisional
@@ -24551,16 +24795,27 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                             # unread one leaves room for this copy.
                             deferred_short = short_onset
                             break
-                        if step == 2 and not receiver.has_chirp_header(onset):
-                            if not capture(max(live.pos, onset+round(3.230*FS))):
+                        if step == 2 and not settled_short and not receiver.has_chirp_header(onset):
+                            if not prepare_tail():
                                 break
-                            measured('sf8_prepare', receiver.prepare_sf8, audio, begin)
-                            if not receiver.has_normal_long(onset):
-                                measured('long_prepare', receiver.prepare_long, audio, begin)
-                        if not capture(max(live.pos, short_onset+round(.810*FS))):
-                            break
-                        read('read_repeat_short', receiver.read_repeat_short,
-                             audio, begin, onset=short_onset)
+                            tail_started = True
+                            if split_answer and receiver.prepared_long() is not None:
+                                deferred_short = short_onset
+                                break
+                        if settled_short and split_packet:
+                            if not capture(max(live.pos, short_onset+round(.760*FS))):
+                                break
+                            read('read_repeat_short', receiver.read_repeat_short,
+                                 audio, begin, onset=short_onset, tracked=True)
+                        if not receiver.short_ready(short_onset):
+                            last_copy = step == 2 and split_answer
+                            if not capture(max(live.pos, short_onset+round((.791 if last_copy else .810)*FS))):
+                                break
+                            if last_copy:
+                                late_copy = short_onset
+                            if not last_copy or max(live.pos, int(live.sample_now()))+round(.035*FS) <= decision:
+                                read('read_repeat_short', receiver.read_repeat_short,
+                                     audio, begin, onset=short_onset, field_only=last_copy)
                         if receiver.clock is not clock:
                             clock = receiver.clock
                             onset = clock.next_due
@@ -24569,6 +24824,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                             # Row 4/rule 1: the acquired packet owns its
                             # complete-read deadline (WS8EOC 12-13 141.558).
                             primary_onset = onset
+                            settled_short = False
                             due = _p4_link_due(machine, pending, onset, delay,
                                 max(live.pos, int(live.sample_now())), lead, False)
                             scheduled_at = due
@@ -24579,7 +24835,8 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                             pending = pending_onsets()
                             delay = packet_delay()
                             break
-                if delay == T[Kind.LONG]:
+                        settled_short |= receiver.short_ready(short_onset)
+                if delay == T[Kind.LONG] and not settled_short:
                     if clock.cycle_s == link.cycle_s:
                         # Confirm open-burst cadence after allowing a short to close.
                         if not capture(max(live.pos, onset+FS)):
@@ -24629,23 +24886,28 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                             # Rule 1 / rows 34-38: the classified long owns its
                             # full read and +3.425 slot, even past planning.
                             arm_slot(machine.answer_due(onset, delay))
-                        if not placed_chirp and clock.expects.value == 'packet':
-                            prepare_at = onset+round(3.230*FS)
-                            if prepare_at < decision-round(.030*FS):
-                                head_at = onset+round(p4oracle.LONG_HEAD_S*FS)
-                                if head_at > live.pos:
-                                    if not capture(head_at):
-                                        break
-                                    measured('long_head', receiver.prepare_long_head, audio, begin)
-                                if not capture(max(live.pos, prepare_at)):
-                                    break
-                                measured('sf8_prepare', receiver.prepare_sf8, audio, begin)
-                                if not receiver.has_normal_long(onset):
-                                    measured('long_prepare', receiver.prepare_long, audio, begin)
+                        if (not placed_chirp and not tail_started and clock.expects == Expect.PACKET
+                                and onset+round(3.230*FS) < decision-round(.030*FS)
+                                and not prepare_tail()):
+                            break
                         final_read = machine.answer_due(onset, delay)-lead-round(.030*FS)
                         # Enabled chirp reception alone must not spend the LONG work reserve.
                         sf8_prepared = receiver.sf8_prepared()
-                        full_read = (onset+round(3.280*FS) if sf8_prepared else
+                        # A weak SF8 prefix can still outrank SF16. After a
+                        # checked long, finish that candidate at +3.280 and
+                        # leave the unplaced search behind the owed word.
+                        if (not heads and not pending and not word_expected
+                                and held is not None and held.kind == Kind.LONG and held.acknowledged
+                                and held.generation == machine._peer_generation
+                                and receiver.prepared_long() == 'sf8'):
+                            split_answer = True
+                            sf8_prepared = True
+                        prepared = (receiver.prepared_long() if split_answer and not placed_chirp
+                                    and not word_expected else None)
+                        late_long = (split_answer and not word_expected and not placed_chirp
+                                     and prepared is None)
+                        full_read = (onset+round(3.285*FS) if prepared == 'sf16' else
+                                     onset+round(3.280*FS) if sf8_prepared else
                                      onset+round(p4chirp.PACKET_S*FS) if placed_chirp else
                                      onset+round(3.300*FS) if receiver.has_normal_long(onset) else
                                      final_read if chirp_heads else
@@ -24655,18 +24917,22 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                             # Placement refines the answer clock, not the complete-body
                             # callback already owned by this receive slot.
                             full_read = max(full_read, primary_onset+round(3.300*FS))
-                        if not capture(max(live.pos, full_read)):
-                            break
+                        if not late_long:
+                            if not capture(max(live.pos, full_read)):
+                                break
                         capture_lag_before_read_ms = max(0, int(live.sample_now())-live.pos)*1000/FS
                         before_read = time.perf_counter()
-                        if not placed_chirp or not read_chirp(onset):
-                            read('read_window', receiver.read_window, audio, begin, whole=True)
+                        if not late_long and (not placed_chirp or not read_chirp(onset)):
+                            read('read_window', receiver.read_window, audio, begin, whole=True,
+                                 prepared=prepared)
                         read_cost = round((time.perf_counter()-before_read)*FS)
                         complete = any(not o.provisional and o.kind in (Kind.LONG, Kind.CHIRP)
                                        and (o.frame is not None or o.kind == Kind.LONG and not machine.require_long_crc)
                                        and abs(o.stream_sample-onset) < FS//10 for o in receiver.observations)
+                        if prepared and not complete:
+                            late_long = True
                         support_end = receiver.pending_long_support(onset)
-                        if (not complete and support_end is not None and support_end > live.pos
+                        if (not complete and not split_answer and support_end is not None and support_end > live.pos
                                 and max(support_end, int(live.sample_now()))+round(.015*FS)
                                     <= machine.answer_due(onset, delay)-lead):
                             # A 369-symbol miss cannot exclude starts21..24.
@@ -24679,7 +24945,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                             complete = any(not o.provisional and o.kind in (Kind.LONG, Kind.CHIRP)
                                 and o.frame is not None and abs(o.stream_sample-onset) < FS//10
                                 for o in receiver.observations)
-                        if (not complete and final_read > live.pos
+                        if (not complete and not split_answer and final_read > live.pos
                                 and max(final_read, int(live.sample_now()))+read_cost <= machine.answer_due(onset, delay)-lead):
                             if not capture(final_read):
                                 break
@@ -24698,6 +24964,8 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                         and abs(o.stream_sample-onset) < FS//10 for o in receiver.observations):
                     # A CRC-valid long occupies the copy's span.
                     deferred_short = None
+                if deferred_short is not None and split_answer:
+                    late_copy, deferred_short = deferred_short, None
                 if deferred_short is not None:
                     if not capture(max(live.pos, deferred_short+round(.810*FS))):
                         break
@@ -24724,6 +24992,8 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     scheduled_at = due
                 decision = due - lead
             if (machine.state == P4State.IRS_ANSWER and not word_expected and not early_empty
+                    and (not split_answer or turn_head or delay == T[Kind.SHORT] and packet_head is None)
+                    and not receiver.short_ready(onset + round((delay-T[Kind.SHORT])*FS))
                     and (delay == T[Kind.SHORT] or receiver._announced_short is not None)
                     and (not any(abs(o.stream_sample-onset) < FS//10
                                  for o in receiver.observations)
@@ -24734,7 +25004,14 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                 # phase can already contain a whole Y27 or V27; the empty
                 # packet phase's cutoff cannot suppress its registration.
                 announced_wait = receiver._announced_short is not None
-                read('read_turn_word', receiver.read_turn_word, audio, begin)
+                if turn_head and turn_head.word == 'V27':
+                    # Confirmation needs all 27 symbols. The last symbols
+                    # arrive inside the planning lead of the held reply.
+                    word_expected = True
+                else:
+                    if turn_head and not capture(turn_head.stream_sample+round(.275*FS)):
+                        break
+                    read('read_turn_word', receiver.read_turn_word, audio, begin)
                 if (announced_wait and receiver.clock.expects == Expect.WORD
                         and (receiver.pending_body is None
                              or receiver.pending_body.stream_sample < onset)):
@@ -24744,9 +25021,13 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     clock = receiver.clock
                     onset = body.stream_sample
                     word_expected = True
-                    if not capture(max(live.pos, onset+round(.810*FS))):
-                        break
-                    read('read_window', receiver.read_window, audio, begin, whole=True)
+                    if split_packet and not body.provisional:
+                        if not read_body(body):
+                            break
+                    else:
+                        if not capture(max(live.pos, onset+round(.810*FS))):
+                            break
+                        read('read_window', receiver.read_window, audio, begin, whole=True)
                     pending = pending_onsets()
                     iss_slot = False
                     due = _p4_link_due(machine, pending, onset, delay,
@@ -24769,7 +25050,8 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
             # K4MSU-80 12-10 09:12Z: the word read ended at 71.894, past the
             # decision for 71.937 but ahead of its notice, and a watch read
             # held against the next slot then left it unkeyed.
-            if slot_owed(max(live.pos, int(live.sample_now())), scheduled_at):
+            if (slot_owed(max(live.pos, int(live.sample_now())), scheduled_at)
+                    or split_answer):
                 watch_step = None
             watch_failed = False
             # The answer gap is heard under the key's own capture, after the
@@ -24947,7 +25229,9 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     for o in receiver.observations)
                 # Row 26: the grant/ladder confirmation already reserves its
                 # capture holdback; a second read cannot spend that key's lead.
-                if (not complete and offered_due is None and not offered_ladder
+                if (not complete and not normal_only and not word_only and body_read is None
+                        and not (split_answer and delay == T[Kind.LONG])
+                        and offered_due is None and not offered_ladder
                         and (not pure_register_repeat or word_expected or delay == T[Kind.LONG]
                              or receiver.pending_body is not None
                              and abs(receiver.pending_body.stream_sample-onset) < FS//10)
@@ -25378,6 +25662,31 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                 late = max(0, max(live.pos, int(live.sample_now()))+lead-machine.answer_at(asked, Kind.BODY))
                 receiver.clock = replace(clock, expects=Expect.PACKET, cycle_s=link.cycle_s,
                                          next_due=asked-(-late//cycle)*cycle)
+            if (normal_only and delay == T[Kind.SHORT] and not turn_head and not settled_short
+                    and not any(o.kind == Kind.NORMAL and not o.provisional
+                                and abs(o.stream_sample-onset) < FS//10 for o in receiver.observations)):
+                # A missed narrow placement leaves the full bracket to the
+                # original packet clock, before refinement of its scores.
+                end = onset+round(.810*FS)
+                if not capture(max(live.pos, end)):
+                    break
+                with receiver.scoped_clock(clock):
+                    read('read_partial', receiver.read_partial, audio, begin,
+                         deadline=end, packet_head=packet_head)
+            if late_long and not capture(max(live.pos, onset+round(3.31*FS))):
+                break
+            if late_copy is not None and not receiver.short_ready(late_copy):
+                with receiver.scoped_clock(clock):
+                    read('read_repeat_short', receiver.read_repeat_short, audio, begin, onset=late_copy)
+            if late_long:
+                with receiver.scoped_clock(clock):
+                    read('read_window', receiver.read_window, audio, begin, whole=True,
+                         long_fallback=True, reacquire=False)
+            if body_read is not None and body_read[2].stream_sample not in receiver._body_attempted:
+                samples, origin, head = body_read
+                with receiver.scoped_clock(clock):
+                    read('read_window', receiver.read_window, samples, origin, whole=True,
+                         body_head=head, reacquire=False)
             if (proposal is None or not proposal.current_slot_accepted) and machine.state != P4State.DOWN:
                 # Rule 1, K4MSU 12-10 17:28Z: a retained word's refine
                 # cannot wait through the following owned short slot.
@@ -25386,16 +25695,27 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     break
                 elapsed = max(0, max(live.pos, int(live.sample_now()))-refine_at)/FS
                 budget = .250 if proposal is not None else max(0., .250-elapsed)
+                if split_answer and delay == T[Kind.LONG]:
+                    budget = min(budget, .100)
                 read('refine', receiver.refine, deadline=time.monotonic()+budget)
             # Full observations resolve behind our carrier. Keep the old head
             # available even after note_emission has placed the next peer onset.
             # Complete the packet horizon so off-raster word acquisition can run.
-            if not capture(max(live.pos, onset + round((.28 if word_expected else .85) * FS))):
+            if not capture(max(live.pos, (turn_head.stream_sample if turn_head else onset)
+                               + round((.28 if word_expected else .85) * FS))):
                 break
             receiver.behind_key = late_read
-            with receiver.scoped_clock(clock):
+            finish_clock = (replace(clock, expects=Expect.WORD, next_due=turn_head.stream_sample)
+                            if turn_head and turn_head.word == 'V27' else clock)
+            with receiver.scoped_clock(finish_clock):
                 read('read_window', receiver.read_window, audio, begin, whole=True,
                      long_fallback=True)
+            if finish_clock is not clock and any(
+                    o.word == 'V27' and not o.provisional and not o.weak and not o.unexpected
+                    and abs(o.stream_sample-turn_head.stream_sample) < FS//20
+                    for o in receiver.observations):
+                clock.expects = Expect.WORD
+                clock.next_due = finish_clock.next_due
             if (machine.state == P4State.IRS_ANSWER
                     and receiver._close_grant_word
                     and receiver.last_emission is not None
@@ -25476,7 +25796,8 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                 # 12-10 23.508).
                 receiver.clock = clock = replace(clock, expects=Expect.PACKET, slack_s=.035)
             active_clock = receiver.clock
-            advance_clock = active_clock is clock or gateway_listened
+            # A watch can already have advanced the shared packet clock.
+            advance_clock = gateway_listened or (active_clock is clock and active_clock.next_due < live.pos)
             if (not advance_clock and active_clock is not None
                     and active_clock.expects == clock.expects
                     and active_clock.cycle_s == clock.cycle_s
@@ -27348,28 +27669,21 @@ def _run(args, *, admission=None) -> int:
                           max_key_s=max(args.max_key, getattr(args, 'tune', None) or 0))
         if getattr(args, 'id_only', False) and not cat_profile:
             args._id_only_rig = rig
-        if not getattr(args, "rx_assessment", None):
-            rig.set_freq(dial)
-        # Read the dial back and refuse to key if it did not take. A sweep QSYs
-        # between targets, and a set_freq that silently failed would spend the
-        # whole next attempt calling one gateway on another one's frequency --
-        # which looks exactly like "nobody answered".
+        raw_receiver = None
         if getattr(args, "rx_assessment", None) and not cat_profile:
             from ..core.rxreadiness import verify_assessed_receiver_startup
             assessed = verify_assessed_receiver_startup(rig, args=args, serial=args.serial,
                 expected_mode=r["mode"], model=r["model"], dial=dial, output_dir=outdir)
             got = str(assessed["actual"]["frequency_hz"])
-        else:
+        elif getattr(args, "rx_assessment", None):
             got = rig.get_freq()
+        elif not cat_profile and r["model"] == 1042:
+            got, raw_receiver = ota.tune_data(rig, dial)
+        else:
+            got = ota.tune_dial(rig, dial)
         if got and abs(int(got) - dial) > band.QSY_TOLERANCE_HZ:
             raise SystemExit(f"QSY FAILED: asked {dial} Hz, rig reports {got} Hz "
                              f"-- not keying")
-        # An empty readback is not a weaker mismatch, it is no answer at all: the
-        # frequency this would transmit on is unknown. This printed a warning and
-        # keyed anyway, which is the 2026-08-13 shape exactly -- four attempts on
-        # a stale dial, some across the PACTOR channels, caught by watching the
-        # rig rather than by anything here. besra and sabir both
-        # refuse an unreadable answer; this was the one that did not.
         if not got:
             interrupted = getattr(rig, "frequency_readback_signal", None) or ota.pending_signal()
             if interrupted is not None:
@@ -27385,17 +27699,22 @@ def _run(args, *, admission=None) -> int:
         # 80 m to 40 m can restore whatever that band was last left in.
         from ..core.rxreadiness import verify_receiver_startup
         if cat_profile:
-            if not getattr(args, "rx_assessment", None) and not rig.set_mode(r["mode"], r.get("passband_hz", 2800)):
-                raise SystemExit("NOT KEYING: CAT receiver mode command failed")
+            from ..core.dialcheck import mode
+            from ..core.rig import RigError
             try:
-                print(f"CAT receiver mode {rig.get_mode()}; passband/gain calibration provisional", flush=True)
-            except Exception as exc:
-                rig.check_alive()
-                print(f"!! CAT receiver mode read unavailable: {exc}; calibration provisional", flush=True)
+                actual = (rig.get_mode() if getattr(args, "rx_assessment", None) else
+                          mode(r["mode"], r.get("passband_hz", 2800), rig.get_mode, rig.set_mode,
+                               after=lambda: ota.hold_ota_dial(rig, dial)))
+            except RigError as exc:
+                raise SystemExit(f"NOT KEYING: CAT receiver mode command failed: {exc}") from exc
+            if actual and actual.mode != r["mode"] and args.rig != 'generic':
+                raise SystemExit(f"NOT KEYING: CAT receiver mode reads {actual.mode}")
+            print(f"CAT receiver mode {actual}; passband/gain calibration provisional", flush=True)
         elif not getattr(args, "rx_assessment", None):
             verify_receiver_startup(rig, expected_mode=r["mode"], model=r["model"],
                                     pactor1_only=args.pactor1_only, output_dir=outdir,
-                                    advisory=args.rig == "generic")
+                                    advisory=args.rig == "generic", raw_receiver=raw_receiver,
+                                    after_mode=lambda: ota.hold_ota_dial(rig, dial))
         print(f"rig dial {dial} Hz  (signal centre ~{dial + int(spec.CENTER_FREQ_HZ)} Hz)"
               f"  TX drive {args.tx_drive:.2f} peak, PTT settle "
               f"{RIGS[args.rig].get('settle', 0.10):.2f}s, "
@@ -27806,7 +28125,8 @@ def _run(args, *, admission=None) -> int:
         mail.progress = MailProgress(mail, host.arq,
                                      getattr(args, 'p3_mail_progress_seconds', 120.))
         host.app = mail
-        mail.start_screen(lambda: host.arq.payload_ledger.reached, lambda: host.arq.keyed_bytes)
+        mail.start_screen(lambda: host.arq.payload_ledger.reached, lambda: host.arq.keyed_bytes,
+                          display_confirmed=lambda: host.arq.payload_ledger.in_order)
         if getattr(args, 'mail_radiopost', False):
             print(f'RadioPost: {mail.session.operator} calls {mail.session.called}', flush=True)
         else:

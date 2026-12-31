@@ -315,9 +315,8 @@ class Radio:
 
 @pytest.mark.parametrize("ending", ["done", "stop", "error", "a contact follows", "stop before a contact"])
 def test_a_borrowed_radio_goes_back_as_it_was_found(monkeypatch, tmp_path, capsys, ending):
-    from hfmodem.station import borrowed, errand
+    from hfmodem.station import errand
     taken(monkeypatch, tmp_path)
-    monkeypatch.setattr(borrowed, "SETTLE_S", 0)
     radios, asked, open_rig = [], [], process.Station.open_rig
 
     def opened(self, **kw):
@@ -364,9 +363,8 @@ def test_a_borrowed_radio_goes_back_as_it_was_found(monkeypatch, tmp_path, capsy
 
 @pytest.mark.parametrize("signals", [1, 2])
 def test_a_second_stop_cuts_the_putting_back_short_and_the_run_still_returns(monkeypatch, tmp_path, capsys, signals):
-    from hfmodem.station import borrowed, errand
+    from hfmodem.station import errand
     taken(monkeypatch, tmp_path)
-    monkeypatch.setattr(borrowed, "SETTLE_S", 0.3 if signals == 1 else 30)
     order, stations, open_rig = [], [], process.Station.open_rig
 
     def opened(self, **kw):
@@ -698,3 +696,109 @@ def test_ohfd_has_its_own_place_in_the_band():
         for _ in range(20):
             sent = W.emission(mode, 14085000, W.anywhere(mode), 5)
             assert 2500 <= sent.audio_lo_hz and sent.audio_hi_hz <= 2700
+
+
+def test_an_ohfd_page_to_us_and_an_emergency_report_get_no_reply(bench):
+    from hfmodem.harrier import ohfd
+    from hfmodem.tests.harrier.test_ohfd import EXAMPLES
+    band = noise(np.random.default_rng(17), 115, RATE)
+    page, report = EXAMPLES["vectors"][7:9]
+    for vector, at in ((page, 3), (report, 40)):
+        tones = np.array(list(map(int, vector["symbols"])))
+        add(band, ohfd.SPEEDS[vector["speed"]].waveform(tones, 2540, RATE), at, -10, RATE)
+    b = bench(band=.05 * band, call="NT7S", dial=14085000)
+    heard = []
+    b.on(OHFD30).until(b.clock() + 114, heard.append)
+    assert [h.message for h in heard] == [page["line"], report["line"]]
+    assert heard[0].to == "NT7S" and W.spell(heard[0]).endswith(page["line"])
+    assert not b.audio.transmitted
+
+
+@pytest.mark.parametrize("occupied", [False, True])
+def test_ohfd_sounding_listens_first_and_sends_one_beacon_if_clear(bench, occupied):
+    samples = .01 * noise(np.random.default_rng(15), 80, RATE)
+    if occupied:
+        samples[:6 * RATE] += .1 * np.sin(2 * np.pi * 2600 * np.arange(6 * RATE) / RATE)
+    station = bench(band=samples, dial=14085000)
+    air = station.on(OHFD30, watts=5)
+    air.tune = lambda dial: air.moved()
+    sent, ended, whole = {}, {}, set()
+    W.sounding(air, {20: 14085000}, None, heard=lambda h: None, sent=sent, ended=ended, whole=whole)
+    if occupied:
+        assert not whole and not station.audio.transmitted and 'busy' in ended[20]
+        return
+    [(at, signal)] = station.audio.transmitted
+    assert at >= 5 * RATE and len(signal) == 1320960
+    assert whole == {20} and not ended and len(sent[20]) == 1
+    [(end, hz, message)] = air.went
+    assert hz == pytest.approx(14087575) and message == 'K1ABC FN42AB 37dBm'
+    assert station.clock() - end > 30
+
+
+def test_listening_for_ohfd_hears_a_slower_beacon_without_keying(bench):
+    band = noise(np.random.default_rng(5), 135, RATE)
+    mode = MODES["ohfd60"]
+    add(band, render(mode, pack(mode, "W9XYZ EN37AB"), 2540, RATE).audio, 35, -10, RATE)
+    station = bench(band=.05 * band, dial=14085000)
+    air = station.on(OHFD30)
+    air.tune = lambda dial: air.moved()
+    heard, began, ended = [], {}, {}
+    W.listening(air, {20: 14085000}, 130, heard=heard.append, began=began, ended=ended)
+    assert [(h.mode, h.call) for h in heard] == [("ohfd60", "W9XYZ")]
+    assert not station.audio.transmitted and not ended
+    assert 130 <= station.clock() - began[20] < 131
+
+
+@pytest.mark.parametrize("name,start", [("australia", 69600), ("local", -21360), ("weak_remote", 0)])
+def test_ft8_keeps_every_message_from_the_complete_late_window(bench, name, start):
+    from hfmodem.core import wav
+    from hfmodem.tests import evidence
+    path = evidence.CORPUS / "regress" / "fixtures" / f"neg_ft8_{name}.wav"
+    if not path.is_file():
+        pytest.skip("off-air FT8 recordings unavailable")
+    audio = wav.read(path, RATE)[:start + round(14.24 * RATE)]
+    expected = decode(FT8, audio, RATE, start=start)
+    b = bench(lead_s=start / RATE, band=audio, call="K1TST")
+    air = b.on(FT8)
+    air.wait(len(audio) / RATE - 1.1)
+    heard = air.listen()
+    air.wait(1.1)
+    heard += air.listen()
+    assert {h.bits for h in expected} <= {h.bits for h in heard}
+    assert len(heard) == len({h.bits for h in heard})
+    assert all(h.slot == EPOCH and h.dial_hz == 14074000 for h in heard)
+
+
+@pytest.mark.parametrize("mode,text", [(FT8, "CQ K1ABC FN42"), (WSPR, "K1ABC FN42 37")])
+@pytest.mark.parametrize("misses", [1, 99])
+def test_a_card_deadline_miss_delays_the_whole_transmission_or_leaves_it(bench, mode, text, misses):
+    b = bench()
+    air = b.on(mode, watts=5)
+    attempted, submit = [], b.arbiter.submit
+
+    def late(request):
+        attempted.append(request)
+        if len(attempted) <= misses:
+            raise W.MissedIndex("late", 720)
+        submit(request)
+
+    b.arbiter.submit = late
+    went = air.send(text, air.next_slot(), 1500, manual=False)
+    assert {len(r.audio) for r in attempted} == {round(mode.duration_s * RATE)}
+    assert 0 < attempted[-1].at - attempted[0].at <= RATE
+    if misses == 1:
+        assert went and "started 115 ms late" in b.said[-1]
+    else:
+        assert not went and "nothing sent" in b.said[-1] and not b.audio.transmitted
+
+
+def test_completed_results_keep_the_dial_of_the_capture_across_a_hop(bench):
+    b = bench(dial=14095600, band=np.zeros(2 * RATE, np.float32))
+    air = b.on(WSPR)
+    old = air._visit
+    b.rig.dial = lambda: 7038600
+    air.moved()
+    h = Heard("wspr", EPOCH, "W9XYZ EN37 37", 1, "W9XYZ", "", "EN37", -10, 1500, 0, dial_hz=14095600)
+    air.decoder._results.put((old, ([h], None)))
+    assert air.listen() == [h]
+    assert air.dial_hz == 7038600

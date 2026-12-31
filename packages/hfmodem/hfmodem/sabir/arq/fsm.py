@@ -844,6 +844,9 @@ class ArqFsm:
         self.stats["rounds"] += 1
         newly = set(wire.mask_indices(c.mask, len(f.chunks))) - f.acked
         f.acked |= newly
+        if report := getattr(self.io, 'receipt', None):
+            report('rx', f.offset, len(f.chunks[0]), f.chunks, f.acked,
+                   self._tx_offset if len(f.acked) == len(f.chunks) else f.offset)
         if not f.profile or wire.GEAR_ID[f.profile] < 15:
             self._update_quality(wire.parse_ack_aux(c.aux), f.rung)
         elif f.profile in GEARS:
@@ -994,6 +997,8 @@ class ArqFsm:
         self.narrow_gear = None if hdr_fast else profile.floor
         identity = (c.seq, c.offset, n_cw, c.gear & wire.GEAR_MASK)
         if identity == self._done_identity:
+            if report := getattr(self.io, 'receipt', None):
+                report('tx', c.offset, 0, (), (), self._rx_offset)
             self._send_ack(c.seq, range(n_cw), group_snr)
             return
         codec = self.profile_codec(profile.name, self.session)
@@ -1018,12 +1023,15 @@ class ArqFsm:
                     if chunk is not None:
                         rx.chunks[j] = chunk
         ok = [j for j, ch in enumerate(rx.chunks) if ch is not None]
+        report = getattr(self.io, 'receipt', None)
         if len(ok) == n_cw:
             payload = b"".join(rx.chunks)
             skip = self._rx_offset - c.offset
             if skip < len(payload):
                 self.io.deliver(payload[skip:])
                 self._rx_offset = c.offset + len(payload)
+            if report:
+                report('tx', c.offset, codec.data_bytes, rx.chunks, ok, self._rx_offset)
             self._done_seq = c.seq
             self._done_identity = identity
             self._rx = None
@@ -1039,6 +1047,8 @@ class ArqFsm:
                     aux=wire.ack_aux(group_snr))
                 self._next_frame()
                 return
+        elif report:
+            report('tx', c.offset, codec.data_bytes, rx.chunks, ok, self._rx_offset)
         self._send_ack(c.seq, ok, group_snr)
 
     def _send_ack(self, seq: int, ok, group_snr) -> None:

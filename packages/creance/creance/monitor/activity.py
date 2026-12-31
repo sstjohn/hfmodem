@@ -7,13 +7,9 @@ Every modem monitor emits normalised detections onto one timeline; this module
 merges them and renders the result two ways — a human-readable live log, and a
 structured per-protocol summary an automatic connect-targeter can read.
 
-The grading discipline is the same one ``creance.propagation`` uses for bands,
-and for the same reason: a false positive here costs a wasted transmit, which is
-the exact failure a monitor exists to prevent. So a detection is CONFIRMED only
-when it decoded to certainty — a CRC validated, a callsign resolved, a gateway
-matched — and TENTATIVE when a signal was clearly present and classified but its
-identity was never proven. A tentative detection is *never* promoted to a
-confident "gateway here"; the summary carries the two grades all the way out.
+A validated CRC, resolved callsign or matching gateway makes a detection
+CONFIRMED. A classified signal whose identity remains uncertain stays
+TENTATIVE in both the log and the summary.
 """
 
 from __future__ import annotations

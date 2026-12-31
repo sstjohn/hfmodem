@@ -42,6 +42,13 @@ test('obsolete release queries do not hide contacts; mail can complete without a
  assert.equal(publicContacts([{...contact,outcomeFacts:{...contact.outcomeFacts,close:'unconfirmed'}}])[0].outcomeFacts.close,'unconfirmed');
 });
 
+test('a refused call is a contact only while no mail moved and no close is claimed',()=>{
+ const refused={kind:'mail',complete:true,close:'unconfirmed',sent:0,received:0,delivered:0,link:'refused'};
+ assert.equal(publicContacts([{...contact,outcomeFacts:refused}])[0].outcomeFacts.link,'refused');
+ for(const change of [{link:undefined},{link:'dropped'},{link:'invalid'},{sent:1},{close:'acknowledged'}])
+  assert.throws(()=>publicContacts([{...contact,outcomeFacts:{...refused,...change}}]),/Public logbook/);
+});
+
 test('unpublished audio keeps the contact and its stable inspection and transport URLs',()=>{
   const silent=publicContacts([{...contact,audio:null}])[0];
   assert.equal(silent.audio,null);
@@ -61,6 +68,7 @@ test('compact ledger outcomes retain established counts and receipts',()=>{
   ['1 sent · destination receipt confirmed · link dropped','↑1 receipt✓ dropped'],
   ['VARA chat · text both ways','chat text↑↓'],
   ['VARA chat · text received · 2 messages received','chat text↓ ↓2'],
+  ['call refused · no mail moved','call refused no mail'],
   ['unfamiliar retained fact','unfamiliar retained fact']
  ])assert.equal(compactOutcome(full),compact);
 });

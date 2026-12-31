@@ -100,6 +100,41 @@ stopped, even if it held several frames.
 - On an encrypted link `payload_hex` is null, and the blocks hold the encrypted bytes.
 - A link joined late has no callsigns unless the stations were named earlier in the file.
 
+### MODEM73
+
+`modem73` writes one line per checked packet. `detail.format` names the
+waveform and `snr_db` gives the signal estimate. For AX.25, `frame_type`
+is the control byte and `payload_hex` holds the information bytes.
+`detail.frame_hex` holds the whole frame without the FCS. `detail.path`
+and `detail.pid` give the route and protocol ID. For other packets,
+`payload_hex` holds the packet body. Probes add `detail.probe` and
+`detail.report_db`. When a packet completes or opens Reticulum mail,
+`detail.mail` lists each message with `contact` (`open` or `plain`),
+`source`, `target`, `signed`, `title` and `text`. `signed` is true when
+the signature matches an announce or identity heard earlier.
+
+### OHF 2800
+
+`ohf2800` writes one line per burst. The start is the preamble. The sender is
+the callsign in the header. A short acknowledgement gives the session
+and sequence it answers without naming the sender. A call and its answer both give the original
+caller and target.
+
+- `detail` gives `width_hz` (2800 or 500), `tone_hz` and `evm_db`.
+  `offset_hz` is relative to 1500 Hz. A beacon adds `grid`, `dbm`, `count` and
+  `flags`. A data burst adds `gear`, `sequence`, `rv` (redundancy version) and
+  `length` in bytes.
+- `frame_type` is the numeric link frame type. `kind` names the control or the
+  contents, such as `CONNECT`, `ANSWER`, `CHAT`, `MAIL`, `FILE` or `CONTACT`.
+  `text` includes newly read chat, mail, short contacts, IDs and verified file
+  names and sizes.
+- `payload_hex` holds the datagram body or the data parts in order, still
+  compressed if sent that way. `detail.parts` lists each part's `stream`,
+  `offset` in uncompressed bytes, `flags` and `data_hex`.
+- If the burst fails its check, `check` is false and `payload_hex` is null.
+  Parts with valid checks still appear, with null for each missing part.
+  If only the header was read, `kind` is `HEADER`.
+
 ### Other modes
 
 `end_sample`, `session`, `quality` and `frame_type` are null unless listed.
@@ -114,9 +149,10 @@ stopped, even if it held several frames.
 | `aether` | Every frame that passes its check | Payload, session, stations of a connect request, end, S/N |
 | `ion` | Calls, answers, data, controls | Payload, stations of a call, end, S/N |
 | `ft8`, `wspr` | Messages; the file must start with a slot | Text, sender, target, S/N; `detail.late_s` is the start against its usual time |
-| `ohfd` | Messages; the kind is OHFD30, OHFD60 or OHFD120 | Text, sender, check, end, S/N |
+| `ohfd` | Messages; the kind is OHFD30, OHFD60 or OHFD120 | Text, sender, page target, check, end, S/N. `detail` has `schema_id`, `sub_id` for type 7, `ssid` and the 120 message bits in `frame_hex` |
 | `ale` | Calls | Sender, target, text, end, S/N |
 | `selcall`, `dsc` | Calls | Sender, target, end |
+| `flsu` | Every burst | Sender and target if its check is good, end; the 50 bits in `detail.bits` |
 | `hfdl` | Bursts that pass their checks | Burst bytes, S/N |
 | `selcal` | Codes | Text |
 

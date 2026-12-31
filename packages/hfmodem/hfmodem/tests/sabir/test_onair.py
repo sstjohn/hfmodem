@@ -118,7 +118,8 @@ def radio_answers(monkeypatch, tmp_path):
     monkeypatch.setattr(radio.Rig, "identify", lambda self: "Yaesu FT-891")
     monkeypatch.setattr(radio.Rig, "transmitting", lambda self: None)
     monkeypatch.setattr(radio.Rig, "qsy", _qsy())
-    monkeypatch.setattr(radio.Rig, "set_mode", lambda self: None)
+    monkeypatch.setattr(radio.Rig, "get_mode", lambda self: None)
+    monkeypatch.setattr(radio.Rig, "set_mode", lambda self, *args: None)
     monkeypatch.setattr(onair, "listen",
                         lambda *_a, **_k: onair.Sense("clear", -3.0))
     keyers: list[RecordingKeyer] = []
@@ -577,23 +578,16 @@ def test_an_occupied_channel_stops_the_transmission(radio_answers, monkeypatch,
     assert not radio_answers[0].events
 
 
-def test_the_operator_may_overrule_an_occupied_channel(radio_answers, monkeypatch):
-    """HF is a shared medium of robust signals and the operator's ears outrank
-    the detector."""
-    monkeypatch.setattr(onair, "listen",
-                        lambda *_a, **_k: onair.Sense("busy", 2.1))
+def test_force_transmits_without_listening(radio_answers, monkeypatch):
+    monkeypatch.setattr(onair, "listen", lambda *_a, **_k: pytest.fail("listened"))
     assert onair.main(cli("--force")) == 0
     assert "key" in radio_answers[0].events
 
 
 @pytest.mark.parametrize("verdict", ["deaf", "intermittent"])
-def test_a_receiver_that_cannot_judge_is_not_overridable(radio_answers,
-                                                         monkeypatch, verdict):
-    """Not a judgement about the band, so there is nothing for `--force` to
-    weigh: a station that cannot hear a channel may not call on it."""
-    monkeypatch.setattr(onair, "listen",
-                        lambda *_a, **_k: onair.Sense(verdict, 0.0))
-    assert onair.main(cli("--force")) == 2
+def test_a_receiver_that_cannot_judge_stops_the_transmission(radio_answers, monkeypatch, verdict):
+    monkeypatch.setattr(onair, "listen", lambda *_a, **_k: onair.Sense(verdict, 0.0))
+    assert onair.main(cli()) == 2
     assert not radio_answers[0].events
 
 
@@ -859,7 +853,8 @@ def test_a_line_that_will_not_drive_stops_the_run(monkeypatch, capsys):
     monkeypatch.setattr(radio.Rig, "identify", lambda self: "Yaesu FT-891")
     monkeypatch.setattr(radio.Rig, "transmitting", lambda self: None)
     monkeypatch.setattr(radio.Rig, "qsy", _qsy())
-    monkeypatch.setattr(radio.Rig, "set_mode", lambda self: None)
+    monkeypatch.setattr(radio.Rig, "get_mode", lambda self: None)
+    monkeypatch.setattr(radio.Rig, "set_mode", lambda self, *args: None)
     monkeypatch.setattr(onair, "listen",
                         lambda *_a, **_k: onair.Sense("clear", -3.0))
     assert onair.main(cli()) == 2

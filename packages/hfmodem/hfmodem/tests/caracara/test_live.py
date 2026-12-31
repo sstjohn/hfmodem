@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Reception as it arrives: when an over starts, when it ends, and what silence and noise do."""
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -103,3 +105,44 @@ def test_what_is_not_an_over_starts_none(what):
     elif what == 'crackle':
         signal *= np.repeat(np.random.default_rng(3).choice([.1, 1, 30], len(signal) // 400, p=[.5, .45, .05]), 400)
     assert hear(signal, block=4000)[:2] == ([], [])
+
+
+@pytest.mark.parametrize('silence', [1., 1.7, 2.2])
+def test_a_station_answering_a_lost_end_has_an_over_of_its_own(silence):
+    # Sixty samples put the second station's symbols somewhere else, as chance would.
+    first, second = over(6, end=False), over(5)
+    signal = np.concatenate([first, np.zeros(round(silence * RATE / 160) * 160 + 60), second])
+    _, heard, _, _ = hear(among(2, signal, 4))
+    a, b = (one for _, one in heard)
+    turn = 2 + len(first) / RATE
+    assert not a.ended and b.ended
+    assert a.end == pytest.approx(turn, abs=.7) and b.start == pytest.approx(turn + silence, abs=.4)
+    assert b.start >= a.end - .1
+
+
+def test_an_echo_that_takes_over_is_no_second_station():
+    signal = over(6)
+    late = np.pad(signal, (32, 0))[:len(signal)]
+    swap = np.interp(np.arange(len(signal)) / RATE, [2.5, 2.8, 4, 4.3], [1, 0, 0, 1])
+    _, heard, _, _ = hear(among(2, signal * swap + late * (1 - swap), 4))
+    assert len(heard) == 1 and heard[0][1].ended
+
+
+def test_a_strong_neighbour_does_not_hide_the_signal():
+    signal = among(2, over(8), 4)
+    t = np.arange(len(signal)) / RATE
+    beside = sum(np.exp(2j * np.pi * (hz * t + hz % 7 / 7)) for hz in range(300, 2700, 23) if not 850 < hz < 2090)
+    _, [(_, one)], reports, _ = hear(signal + beside)
+    assert one.snr_db > -6 and np.median(reports) > -6
+
+
+def test_two_names_in_one_reading_are_two_overs():
+    class Named(Words):
+        def hear(self, samples, **options):
+            parts = super().hear(samples, **options)
+            return [replace(part, text=name) for part, name in zip(parts, ('W1AW', 'K0PFX'))]
+    signal = np.concatenate([over(6, end=False), np.zeros(round(2.2 * RATE / 160) * 160), over(5)])
+    listener = Listener(Named())
+    heard = listener.feed(among(2, signal))
+    heard += listener.finish()
+    assert [one.text for one in heard] == ['W1AW', 'K0PFX']

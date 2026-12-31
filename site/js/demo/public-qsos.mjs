@@ -104,9 +104,12 @@ export function publicContacts(entries){
   const facts=entry.outcomeFacts;
   check(facts?.complete===true&&['acknowledged','unconfirmed'].includes(facts.close),'session is incomplete or close is unconfirmed');
   check(['mail','qso','text','file'].includes(facts.kind),'unknown outcome kind');
+  check(facts.link==null||['dropped','refused'].includes(facts.link),'unknown link outcome');
   if(facts.kind==='mail'){
    for(const key of ['sent','received','delivered'])check(Number.isInteger(facts[key])&&facts[key]>=0,`missing ${key} outcome`);
-   check((facts.sent+facts.received>0||facts.close==='acknowledged')&&facts.delivered<=facts.sent,'no completed mail outcome');
+   const moved=facts.sent+facts.received>0,refused=facts.link==='refused';
+   check(!refused||(!moved&&facts.close==='unconfirmed'),'a refused call cannot move mail or close');
+   check((moved||refused||facts.close==='acknowledged')&&facts.delivered<=facts.sent,'no completed mail outcome');
   }
   for(const field of ['inspectorHref','listenHref','previewHref']){
    if(field==='previewHref'&&entry[field]==null)continue;
@@ -120,7 +123,7 @@ export function publicContacts(entries){
   for(const gap of renderGaps){publicText(gap.panel,'panel');publicText(gap.why,'gap reason');}
   check(/^[.t]+\|[.sfcv]+$/.test(entry.trace),'invalid exchange trace');
   // Explicit projection prevents accidental serialization of provenance extras.
-  return Object.freeze({...Object.fromEntries(['id','local','peer','mode','feature','activity','startedUtc','band','dialHz','centreHz','durationSeconds','outcome','outcomeFacts','inspectorHref','listenHref','priority','audio','audioKind','previewHref','trace','frames','verified'].map(key=>[key,key==='outcomeFacts'?Object.freeze(Object.fromEntries(['kind','complete','close','sent','received','delivered'].filter(k=>k in facts).map(k=>[k,facts[k]]))):entry[key]])),renderState:entry.renderState||'',renderGaps:Object.freeze(renderGaps.map(gap=>Object.freeze({panel:gap.panel,why:gap.why})))});
+  return Object.freeze({...Object.fromEntries(['id','local','peer','mode','feature','activity','startedUtc','band','dialHz','centreHz','durationSeconds','outcome','outcomeFacts','inspectorHref','listenHref','priority','audio','audioKind','previewHref','trace','frames','verified'].map(key=>[key,key==='outcomeFacts'?Object.freeze(Object.fromEntries(['kind','complete','close','sent','received','delivered','link'].filter(k=>k in facts).map(k=>[k,facts[k]]))):entry[key]])),renderState:entry.renderState||'',renderGaps:Object.freeze(renderGaps.map(gap=>Object.freeze({panel:gap.panel,why:gap.why})))});
  }));
 }
 export async function loadContactCatalogue(fetcher=globalThis.fetch){return publicContacts(await readJson('../../logbook.json',fetcher));}

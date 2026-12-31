@@ -35,9 +35,9 @@ def release_metadata(root=REPO, *, tag=None):
     if any(p['requires-python'] != modem['requires-python'] for p in projects.values()):
         raise ValueError('distribution Python floors disagree')
     nets = projects['hfcaracara']
-    major = int(nets['version'].split('.')[0])
-    if modem['optional-dependencies'].get('caracara') != [f'hfcaracara>={major}.0,<{major + 1}']:
-        raise ValueError('hfmodem[caracara] must require the matching hfcaracara major version')
+    major, minor = map(int, nets['version'].split('.')[:2])
+    if modem['optional-dependencies'].get('caracara') != [f'hfcaracara>={major}.{minor},<{major + 1}']:
+        raise ValueError('hfmodem[caracara] must require the matching hfcaracara version')
     if nets.get('dependencies'):
         raise ValueError('hfcaracara must have no runtime dependencies')
     return dict(version=version, hfcaracara_version=nets['version'], requires_python=modem['requires-python'])
@@ -50,7 +50,8 @@ def check_nets(wheel, sdist):
     if wheel.name != stem + '-py3-none-any.whl' or sdist.name != stem + '.tar.gz':
         raise ValueError(f'expected {stem} pure wheel and sdist')
     with zipfile.ZipFile(wheel) as binary, tarfile.open(sdist, 'r:gz') as source:
-        for name in ('hfcaracara/caracara.npz', 'hfcaracara/train/librivox.tsv'):
+        for name in ('hfcaracara/caracara.npz', 'hfcaracara/nora.npz', 'hfcaracara/pace.npz',
+                     'hfcaracara/train/librivox.tsv'):
             expected = (package / name).read_bytes()
             if not expected or name not in binary.namelist() or binary.read(name) != expected:
                 raise ValueError(f'{wheel.name}: missing or incorrect {name}')

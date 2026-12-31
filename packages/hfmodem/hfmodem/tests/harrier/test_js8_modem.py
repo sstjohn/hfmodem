@@ -123,3 +123,43 @@ def test_only_the_frame_with_our_callsign_counts_as_identification():
     modem.station.send("W9XYZ THE NET MEETS AT NOON ON FORTY METERS TODAY")
     b.run(40)
     assert len(opening) > 2 and opening == [True] + [False] * (len(opening) - 1)
+
+
+def stalled(visit, name, begun, audio, rate, start, emit):
+    import time
+    emit(("decoding",))
+    time.sleep(120)
+
+
+def test_live_modem_keys_a_whole_frame_and_stops_with_a_stuck_reader():
+    import threading
+    from hfmodem.harrier.slot import Decoder
+
+    decoding, sent = threading.Event(), threading.Event()
+    now, bursts = [0.], []
+
+    def transmit(samples, rate, at, extent):
+        bursts.append((at, len(samples)))
+        sent.set()
+        return at + len(samples) * RATE // rate
+
+    station = Js8Station("K1ABC")
+    station.speed = js8.NORMAL
+    modem = Js8Modem(transmit, position=lambda: now[0] * RATE, clock=lambda: now[0], station=station)
+    modem.speeds = (js8.NORMAL,)
+    modem.timing = lambda line: decoding.set()
+    modem.decoder = decoder = Decoder(pytest.fail, stalled)
+    modem.start()
+    try:
+        modem.call(modem.step)
+        modem.feed(0, np.zeros(14 * RATE, np.float32))
+        now[0] = 14
+        modem.call(modem.step)
+        assert decoding.wait(10)
+        now[0] = 15
+        modem.call(station.send, "W9XYZ HELLO")
+        assert sent.wait(5)
+        assert bursts == [(round(15.5 * RATE), round(js8.NORMAL.signal.duration_s * 12000))]
+    finally:
+        assert modem.stop(5)
+    assert not decoder.process.is_alive()

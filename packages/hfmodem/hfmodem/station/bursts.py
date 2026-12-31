@@ -14,6 +14,13 @@ import numpy as np
 from hfmodem.core.rates import CARD_RATE_HZ
 
 
+def carrying(data, otherwise='control'):
+    """Source bytes in this key, before coding and padding."""
+    if data:
+        return dict(packet_kind='data', payload_bytes=len(data), payload=bytes(data))
+    return dict(packet_kind=otherwise)
+
+
 class Bursts:
     """The station's bursts as `(kind, wall time, fields)`, for one reader:
 
@@ -91,6 +98,11 @@ class Tap:
 
     def sample_now(self):
         return self._at
+
+    def recent(self, count):
+        """The newest `count` samples, on a tap nothing drains."""
+        blocks = [samples for _, samples, _ in self._blocks.copy()]
+        return np.concatenate(blocks)[-count:] if blocks else np.zeros(0, np.float32)
 
     def drain(self):
         while self._blocks:

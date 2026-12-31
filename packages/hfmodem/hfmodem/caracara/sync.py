@@ -8,7 +8,7 @@ hold the power says the rest to about one carrier, and the receiver's aligner se
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
@@ -22,6 +22,7 @@ _FLOOR = .22            # repeat strength that counts neither for nor against a 
 _GAP = 16.              # evidence lost before an over is taken to have ended
 _ENOUGH = 14.
 SPARE = 3
+_TUNED = 100            # Hz off tune, the most that is looked for
 _HELD = 900, 2040       # Hz, all that a signal within 90 Hz of its place occupies
 _EMPTY = (*range(400, 800, 100), *range(2200, 2600, 100))   # Hz, each 100 wide
 _BAND = firwin(129, 560, fs=RATE) * np.exp(2j * np.pi * 1468.75 / RATE * (np.arange(129) - 64))
@@ -47,6 +48,12 @@ def snr(samples) -> float:
     low, high = _HELD
     signal = (density(low, high) - noise) * (high - low)
     return float(10 * np.log10(np.clip(signal / (3000 * noise + 1e-30), 1e-2, 1e3)))
+
+
+def snr_from_prefix(strength: float) -> float:
+    """What the repeated prefix alone shows, in 3 kHz: too low through echoes, but blind to a signal alongside."""
+    share = np.clip(strength, .01, .99)
+    return float(10 * np.log10(share / (1 - share) * 1120 / 3000)) - 1
 
 
 def _repeats(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -91,10 +98,10 @@ def _spans(evidence: np.ndarray) -> list[tuple[int, int]]:
     return spans
 
 
-def _end(symbols: np.ndarray) -> int | None:
-    """The first of the end-of-over symbols among these, if they are there."""
+def _end(symbols: np.ndarray) -> tuple[float, int]:
+    """How like the end of an over these symbols are at their likest, and where that begins."""
     if len(symbols) < END_SYMBOLS:
-        return None
+        return 0., 0
     path = symbols / END
     near = np.exp(2j * np.pi * np.outer(np.arange(len(CARRIERS)), np.arange(-20, 21, 2)) / USEFUL)
     three = path[:-2] + path[1:-1] + path[2:]
@@ -102,7 +109,7 @@ def _end(symbols: np.ndarray) -> int | None:
     whole = 3 * np.convolve((np.abs(path) ** 2).sum(1), np.ones(3), 'valid')
     share = (held[:-3] + held[3:]) / (whole[:-3] + whole[3:] + 1e-20)
     at = int(share.argmax())
-    return at if share[at] > .4 else None
+    return float(share[at]), at
 
 
 def overs(samples) -> list[Over]:
@@ -125,7 +132,8 @@ def overs(samples) -> list[Over]:
         starts = np.round(rows * SYMBOL + walk[a:b]).astype(int) - SYMBOL
         middle = turn[a:b].sum()
         offset = (np.angle(middle) + np.angle(turn[a:b] * middle.conj())) / (2 * np.pi) * SPACING
-        found.append(_over(samples, starts, offset))
+        over = _over(samples, starts, offset)
+        found.append(replace(over, snr_db=max(over.snr_db, snr_from_prefix(np.abs(turn[a:b]).mean()))))
     return [over for over in found if len(over.symbols) >= 20]
 
 
@@ -142,14 +150,20 @@ def _over(samples: np.ndarray, starts: np.ndarray, offset: np.ndarray) -> Over:
     hz = np.interp(time, starts, offset)
     tuned = padded * np.exp(-2j * np.pi * np.cumsum(hz) / RATE)
     wide = np.arange(CARRIERS[0] - SPARE, CARRIERS[-1] + SPARE + 1)
-    held = (np.abs(demodulate(tuned, starts + pad, wide)) ** 2).sum(0)
-    shift = int(np.convolve(held, np.ones(len(CARRIERS)), 'valid').argmax()) - SPARE
+    held = np.convolve((np.abs(demodulate(tuned, starts + pad, wide)) ** 2).sum(0), np.ones(len(CARRIERS)), 'valid')
+    # Noise that slopes across the band can outweigh the carriers, so only nearby tunings are compared.
+    middle = np.median(offset)
+    near = [s for s in range(-SPARE, SPARE + 1) if abs(middle + s * SPACING) <= _TUNED]
+    shift = max(near, key=lambda s: held[s + SPARE])
     if shift:
         offset = offset + shift * SPACING
         tuned = tuned * np.exp(-2j * np.pi * shift * SPACING * time / RATE)
     symbols = demodulate(tuned, starts + pad, wide)
     tail = max(0, len(symbols) - 24)
-    end = _end(symbols[tail:, SPARE:-SPARE])
-    stop = len(symbols) - 4 if end is None else tail + end
-    return Over(starts[:stop], offset[:stop], symbols[:stop], end is not None,
+    share, end = max(_end(symbols[tail:, SPARE + s:SPARE + s + len(CARRIERS)]
+                          * np.exp(-2j * np.pi * s * SPACING * starts[tail:] / RATE)[:, None])
+                     for s in (n - shift for n in near))
+    ended = share > .4
+    stop = tail + end if ended else len(symbols) - 4
+    return Over(starts[:stop], offset[:stop], symbols[:stop], ended,
                 snr(samples[max(0, starts[0]):starts[stop - 1] + SYMBOL]))

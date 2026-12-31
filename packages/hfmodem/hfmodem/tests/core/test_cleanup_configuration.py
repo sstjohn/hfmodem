@@ -97,3 +97,38 @@ def test_normal_client_still_requires_its_station_file(tmp_path):
     from hfmodem.station.client import Client, ClientError
     with pytest.raises(ClientError, match='cannot read station file'):
         Client(tmp_path / 'missing.toml', port=18737)
+
+
+@pytest.mark.parametrize('failure', [True, False])
+def test_posix_inventory_joins_all_probes_before_proof(monkeypatch, failure):
+    import threading
+    import time
+    together = threading.Barrier(4, timeout=5)
+    checks = []
+    backend = down_posix.Posix(NS(backend='rigctld', port=1234, station_port=4567,
+                                 cat_port=None, ptt_port=None), ('', ''), None)
+
+    def probe(port):
+        together.wait()
+        if failure and port == 4567:
+            raise claim.ClaimError('station inventory failed')
+        return set()
+
+    def holders(deadline):
+        together.wait()
+        return None, set()
+
+    monkeypatch.setattr(backend, 'table', lambda deadline: {})
+    monkeypatch.setattr(backend, '_claim_holders', holders)
+    monkeypatch.setattr(down_posix, 'listeners', probe)
+    monkeypatch.setattr(down_posix, 'device_holders', lambda devices, deadline: probe(None))
+    monkeypatch.setattr(claim, 'verify_cleanup', lambda cleanup: None)
+    monkeypatch.setattr(claim, 'check_devices', lambda devices, deadline: checks.append(devices))
+    deadline = time.monotonic() + 10
+    if failure:
+        with pytest.raises(claim.ClaimError, match='station inventory failed'):
+            backend.inventory(deadline)
+        assert not checks
+    else:
+        assert backend.inventory(deadline).targets == []
+        assert len(checks) == 1

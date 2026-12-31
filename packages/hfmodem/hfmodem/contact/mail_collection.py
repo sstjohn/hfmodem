@@ -2,52 +2,20 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Parked-mail notices and operator-initiated chat collection.
 
-A VARA chat relay forwards mail when the destination connects; there is no
+A CHAT relay forwards mail when the destination connects; there is no
 separate download request. Preserve notices until the
 operator dismisses them: one received VMail does not prove the relay is empty.
 """
-import json
-import os
-from pathlib import Path
-import tempfile
-
 MAIL_WAIT_S = 90       # with nothing new from the peer this long, say that no mail came
 
 class MailCollection:
     def __init__(self, session):
         self.session = session
-        self.path = session.mailbox.root / 'relay-notices.json'
         self._came = None, 0            # link generation, VMails received on it
         self._quiet = None              # link generation, bytes received, since when; None once told
 
     def _load(self):
-        if not self.path.exists():
-            return []
-        rows = json.loads(self.path.read_text(encoding='utf-8'))
-        if not isinstance(rows, list) or any(
-                not isinstance(row, dict) or
-                not all(isinstance(row.get(key), str) for key in ('source', 'destination', 'utc')) or
-                type(row.get('dial_hz')) is not int or
-                type(row.get('urgent', False)) is not bool or
-                type(row.get('received', 0)) is not int for row in rows):
-            raise ValueError('invalid relay-notices.json; existing file preserved')
-        return rows
-
-    def _save(self, rows):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.path.parent,
-                                             prefix='.relay-notices-', delete=False) as out:
-                temporary = Path(out.name)
-                json.dump(rows, out, indent=1)
-                out.write('\n')
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(temporary, self.path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        return self.session.mailbox.notices()
 
     def notice(self, message, *, dial):
         from .vchat import canonical_call, utc
@@ -68,20 +36,17 @@ class MailCollection:
         if not s.parking.store.available:
             s.say('the VMail queue is unavailable')
         try:
-            rows = self._load()
-            rows = [row for row in rows if (row['source'], row['destination']) !=
-                    (source, destination)]
-            rows.append(dict(source=source, destination=destination,
-                             utc=utc(), dial_hz=dial, received=0, urgent=message.info == b'<SMU>',
-                             protocol=s.link.profile.protocol, profile=s.link.profile.name,
-                             channel=s.flow.channel_plan.id, channel_revision=s.flow.channel_plan.revision))
-            self._save(rows)
+            notice = dict(source=source, destination=destination,
+                          utc=utc(), dial_hz=dial, received=0, urgent=message.info == b'<SMU>',
+                          protocol=s.link.profile.protocol, profile=s.link.profile.name,
+                          channel=s.flow.channel_plan.id, channel_revision=s.flow.channel_plan.revision)
+            s.mailbox.notice_arrived(notice)
         except (OSError, ValueError) as error:
             s.say(f'Parked-mail notice could not be saved: {error}')
             return
-        s.say(f'{"Urgent mail" if rows[-1]["urgent"] else "Mail"} waiting at {message.source}; '
+        s.say(f'{"Urgent mail" if notice["urgent"] else "Mail"} waiting at {message.source}; '
               f'/vmail collect {message.source} collects it')
-        s.emit('vmail_notice', **rows[-1])
+        s.emit('vmail_notice', **notice)
 
     def arrived(self):
         generation = self.session.client.link_generation
@@ -117,13 +82,8 @@ class MailCollection:
         self.arrived()
         try:
             owner, peer = map(canonical_call, (s.client.mycall, s.peer))
-            rows = self._load()
-            for row in rows:
-                if row['destination'] == owner and row['source'] == peer:
-                    row['received'] = row.get('received', 0) + 1
-                    self._save(rows)
-                    s.semantic('mail_notices_changed')
-                    return
+            if s.mailbox.received(owner, peer):
+                s.semantic('mail_notices_changed')
         except (OSError, ValueError) as error:
             s.say(f'VMail saved, but relay notice could not be updated: {error}')
 
@@ -164,7 +124,7 @@ class MailCollection:
             if words[0] == 'dismiss':
                 if notice is None:
                     raise ValueError(f'No parked-mail notice from {peer}')
-                self._save([row for row in rows if row is not notice])
+                s.mailbox.dismiss(owner, peer)
                 s.say(f'Parked-mail notice from {peer} dismissed')
                 return
         except OSError as error:

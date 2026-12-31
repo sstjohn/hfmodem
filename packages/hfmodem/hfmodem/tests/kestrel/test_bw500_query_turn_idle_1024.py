@@ -70,8 +70,31 @@ def test_final_idle_settles_once_and_answers_with_keepalive(clock, stream, phase
     assert not any('retry DATA' in m for m in io.msgs)
 
 
+@pytest.mark.parametrize('stream', [False, True])
+@pytest.mark.parametrize('record', [1, 2, 3, 4, 5])
+def test_final_idle_settles_a_final_over_sent_at_any_record(clock, stream, record):
+    io = _IO()
+    hs = VA.VaraStationHandshake(['W9SSJ'], io, bw='500', chat=True, compression='OFF')
+    hs.role, hs.caller, hs.called = 'initiator', 'W9SSJ', 'KE8PLM'
+    hs.state, hs.step, hs.turn = VA.VaraState.CONNECTED, VA._I_CONNECTED, VA._TURN_OURS
+    hs._link_high_speed, hs._rec500 = True, record
+    hs._start_compression('OFF')
+    hs._lead = TX.VB6Rnd(VF.lead_state('W9SSJ', False, '500'))
+    hs.send(b'7104250</')
+    assert hs._tx_pending[2] == record
+    hs._delivery_keyed = 1
+    clock.now += 1.3
+    assert hs.query_intermediate_answer()
+    count = len(io.sent)
+    idle = _frame(hs, VF.SESSION_TURN_IDLE_RESPONDER)
+    (_stream(hs, clock, idle) if stream else hs.on_rx_audio(idle))
+    assert hs.turn == VA._TURN_PEER and hs._tx_pending is None, io.msgs
+    assert hs.payload_ledger.pending == 0 and len(io.sent) == count + 1
+    assert np.array_equal(io.sent[-1], MK.synth_burst(hs.called, VF.for_bw(VF.SESSION_KEEPALIVE_B,'500')))
+
+
 @pytest.mark.parametrize('negative', ['unsolicited','nonfinal','wall-age','sample-age',
-                                     'wrong-caller','truncated','not-chat','other-record'])
+                                     'wrong-caller','truncated','not-chat'])
 def test_idle_outside_measured_final_query_state_never_credits_or_keys(clock, negative):
     hs, io = (_pending(clock) if negative=='unsolicited' else
               _queried(clock,payload=b'x'*200 if negative=='nonfinal' else b'8 73<DISC>'))
@@ -81,7 +104,6 @@ def test_idle_outside_measured_final_query_state_never_credits_or_keys(clock, ne
     if negative=='sample-age': hs._intermediate_query_samples = 5*MK.FS
     if negative=='truncated': idle = idle[:int(1.0*MK.FS)]
     if negative=='not-chat': hs.chat = False
-    if negative=='other-record': hs._tx_pending = (*hs._tx_pending[:2],3)
     pending, queued, ledger, count = hs._tx_pending, list(hs._txq), hs.payload_ledger.pending, len(io.sent)
     assert not hs._peer_query_turn_idle(idle)
     if negative in ('unsolicited', 'nonfinal'):

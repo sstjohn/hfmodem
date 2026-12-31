@@ -209,8 +209,15 @@ def connect(caller, called, caps, *, turnaround_s=0., identifier_s=0.):
         caps, PROTOCOL, 0x7f, _steps(turnaround_s, .1, 15), _steps(identifier_s, .5, 255))))
 
 
-def beacon(call, width, answers):
+def beacon(call, width, answers, *, grid="", chat=False):
     body = packed(call) + bytes((0x40 | bool(answers) << 5 | BANDWIDTHS.index(width) << 1,))
+    if chat:
+        body = body[:7] + bytes((body[7] | 128,))
+    if grid:
+        a, b, c, d, e, f = grid.upper()
+        x = (ord(a) - 65) * 240 + int(c) * 24 + ord(e) - 65
+        y = (ord(b) - 65) * 240 + int(d) * 24 + ord(f) - 65
+        body += b'\x02' + (x << 13 | y).to_bytes(4, 'big')
     return data_frame('BEACON', 24, body)
 
 

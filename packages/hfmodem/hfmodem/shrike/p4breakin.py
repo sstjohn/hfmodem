@@ -24,7 +24,7 @@ def component_permutation() -> np.ndarray:
 
 
 def body_scores(
-    baseband, *, first_training_start: int, frequency_offset: float = 0.0
+    baseband, *, first_training_start: int, frequency_offset: float = 0.0, matched=None
 ) -> np.ndarray | None:
     """The 840 coded-bit LLRs a located body carries, in figure 7.2's order.
 
@@ -34,7 +34,10 @@ def body_scores(
     scale is the fit's, not a calibrated one. Incomplete or silent input
     returns None; malformed input raises ValueError.
     """
-    return _BodyInput(baseband, frequency_offset).scores(first_training_start)
+    source = _BodyInput(baseband, frequency_offset)
+    if matched is not None and (peak := np.max(abs(source.z))) > 0:
+        source.matched = matched / peak
+    return source.scores(first_training_start)
 
 
 class _BodyInput:
@@ -142,7 +145,7 @@ def decode_body(
     return decode_scores(fields)
 
 
-def decode_scores(fields):
+def decode_scores(fields, *, iterations=8):
     """Accept exactly one polarity's CRC, exploiting the free-state symmetry.
 
     Complementing input and all three state bits complements both RSC output
@@ -156,7 +159,7 @@ def decode_scores(fields):
         raise ValueError("expected 840 finite decoder-order LLRs")
     systematic, c1, c2 = np.split(fields.copy(), 3)
     c1[-8:] = c2[-8:] = 0
-    decoded = p4decode.turbo_decode(systematic, c1, c2, component_permutation())
+    decoded = p4decode.turbo_decode(systematic, c1, c2, component_permutation(), iterations=iterations)
     accepted = []
     for polarity in (1, -1):
         bits = (decoded.posterior * polarity < 0).astype(np.uint8)

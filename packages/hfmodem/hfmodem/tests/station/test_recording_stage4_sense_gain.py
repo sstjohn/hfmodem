@@ -101,7 +101,7 @@ def test_gain_probe_uses_sample_measurements_without_read_or_unlink(stage4, monk
     station = importlib.import_module('consolelib.station')
     monkeypatch.setenv('HFMODEM_RECORDING', policy)
     monkeypatch.setattr(station, 'default_selection', lambda: NS(AUDIO_DEVICE='synthetic'))
-    monkeypatch.setattr(station, 'ROOT', stage4.root)
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(stage4.root / 'data'))
     calls = []
     block = np.array([.25, -.25, .5, -.5], np.float32)
     peak = 20 * math.log10(.5)
@@ -139,13 +139,14 @@ def test_gain_report_advice_is_policy_independent(stage4, monkeypatch, capsys, p
 
 
 @pytest.mark.parametrize('policy', ('off', 'contacts', 'everything'))
-def test_gain_probe_child_retains_probe_only_in_run_root(stage4, monkeypatch, policy):
+def test_gain_probe_child_retains_probe_only_in_captures(stage4, monkeypatch, policy):
     station = importlib.import_module('consolelib.station')
     tap = importlib.import_module('txwitness')
     from hfmodem.core import devices
     monkeypatch.setenv('HFMODEM_RECORDING', policy)
     monkeypatch.setattr(station, 'default_selection', lambda: NS(AUDIO_DEVICE='synthetic'))
-    monkeypatch.setattr(station, 'ROOT', stage4.root)
+    data = stage4.root / 'data'
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(data))
     monkeypatch.setattr(tap, 'FS', 8)
     monkeypatch.setattr(tap, 'device_claim', lambda *a, **k: nullcontext())
     monkeypatch.setattr(tap, 'device_opened', lambda: None)
@@ -175,7 +176,9 @@ def test_gain_probe_child_retains_probe_only_in_run_root(stage4, monkeypatch, po
     peak, rms, *count = station.listen(.5, 'synthetic')
     assert (peak, rms) == pytest.approx((20 * math.log10(.5), 20 * math.log10(np.sqrt(.15625))))
     finish(stage4)
-    assert bool(audio_files(stage4.root)) == (policy == 'everything'), 'everything must retain probe audio instead of unlinking it'
+    files = audio_files(stage4.root)
+    assert bool(files) == (policy == 'everything'), 'everything must retain probe audio instead of unlinking it'
+    assert all(path.is_relative_to(data / 'captures') for path in files)
     rec = one_session(stage4, policy)
     assert not rec.index['contacts']
 
@@ -409,10 +412,11 @@ def test_python_sense_persistence_failure_preserves_verdict(stage4, monkeypatch,
     assert tuple(result) == (False, -3., -30., -40., -35., True)
 
 
-def test_gain_probe_default_retention_uses_persistent_log_root(stage4, monkeypatch, capsys):
+def test_gain_probe_default_retention_uses_data_directory(stage4, monkeypatch, capsys):
     station = importlib.import_module('consolelib.station')
     monkeypatch.setenv('HFMODEM_RECORDING', 'everything')
-    monkeypatch.setattr(station, 'ROOT', stage4.root)
+    data = stage4.root / 'data'
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(data))
     monkeypatch.setattr(station, 'default_selection', lambda: NS(AUDIO_DEVICE='synthetic'))
     paths = []
     def child(argv, **kwargs):
@@ -422,6 +426,6 @@ def test_gain_probe_default_retention_uses_persistent_log_root(stage4, monkeypat
     monkeypatch.setattr(station.subprocess, 'run', child)
     station.listen(.5)
     station.listen(.5)
-    assert all(path.is_relative_to(stage4.root / 'logs') for path in paths)
+    assert all(path.is_relative_to(data / 'captures') for path in paths)
     assert paths[0].parent != paths[1].parent
     assert str(paths[0].parent) in capsys.readouterr().out

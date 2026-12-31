@@ -49,7 +49,7 @@ class Tx:
         vars(self._p4_link_options).update(LINK_1125)
         self.p4_link_mail = None
         self.p4_link_host = SimpleNamespace(
-            arq=arq.PactorArq(IO()), deliver=lambda b: None, supervisor=lambda *a: None,
+            rcvd_total=0, arq=arq.PactorArq(IO()), deliver=lambda b: None, supervisor=lambda *a: None,
             service_cipher=lambda: None
         )
         self.p4_link_host.arq.state = arq.State.CONNECTED

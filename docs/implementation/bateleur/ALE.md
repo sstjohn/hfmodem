@@ -5,7 +5,8 @@
 `hfmodem.bateleur.ale` receives and generates 2G ALE words for monitoring
 and operator-directed calls and links. The operator can enable scanning to
 retune the rig through a configured channel list. Host commands and events
-are in [ALE-HOST.md](ALE-HOST.md).
+are in [ALE-HOST.md](ALE-HOST.md). The mail gateway uses
+[in-link AMD for channel and modem agreement](../../ale-mail.md#exchange-order-wire-text).
 
 ## Interoperability evidence
 

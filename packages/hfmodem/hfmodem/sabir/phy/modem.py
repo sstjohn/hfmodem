@@ -423,12 +423,12 @@ class Phy:
         ``n_symbols`` bounds the body length (the signaling field carries it
         in the full protocol); ``tx_mask``/``loading`` describe carriers the
         transmitter skipped or loaded differently; ``dd`` > 0 runs the
-        decision-directed re-estimation pass. ``blank`` > 0 enables the
-        impulse blanker (threshold in units of the local median envelope)
-        plus the robust noise estimate and LLR weight cap. ``feedback`` is
-        the decoder-aided loop: a callable LLRs -> (coded stream bits, known
-        bool mask) or None; codeword-exact cells become virtual pilots for
-        ``fb_iters`` re-estimation passes. All scattered-gear only.
+        path fit on wide grids or decision-directed re-estimation elsewhere.
+        ``blank`` > 0 enables the impulse blanker (threshold in units of
+        the local median envelope), robust noise estimate and LLR weight cap.
+        ``feedback`` is the decoder-aided loop, a callable returning
+        (coded stream bits, known bit mask) or None. Known cells become
+        virtual pilots for ``fb_iters`` re-estimation passes.
         """
         return self._receive_scattered(samples, n_symbols, tx_mask,
                                        loading, dd, blank, feedback, fb_iters)
@@ -461,13 +461,31 @@ class Phy:
         det = self.detector.detect(samples)
         if det is None:
             raise ValueError("preamble detector found no burst")
-        aligned = remove_cfo(samples, det.coarse_cfo_hz + self.mixer_hz, FS)[
-            max(0, det.frame_start):]
         sym = self.n_fft + self.cp
-        avail = aligned.size // sym
+        start = max(0, det.frame_start)
+        avail = max(0, samples.size - start) // sym
         n_syms = avail if n_symbols is None else min(n_symbols, avail)
         if n_syms == 0:
             raise ValueError("no complete OFDM symbols after alignment")
+
+        df, stag, period = self.gear.lattice
+        wide = (dd > 0 and self.gear.lattice == (6, 2, 3)
+                and self.gear.n_carriers >= 48 and n_syms >= 3 * period)
+        cfo = det.coarse_cfo_hz
+        if wide:
+            # If the two chirps lock to different echoes, their apparent
+            # offset can exceed the pilot phase tracker's capture range.
+            # Check it against the repeated, untapered part of the prefix.
+            count = min(n_syms, 2 * FS // sym)
+            rows = samples[start:start + count * sym].reshape(count, sym)
+            a = rows[:, self.cp // 2:self.cp]
+            b = rows[:, self.n_fft + self.cp // 2:]
+            corr = np.vdot(a, b) * np.exp(-2j * np.pi * (self.mixer_hz + cfo) / self.spacing)
+            error = np.angle(corr) * self.spacing / (2 * np.pi)
+            if (abs(error) > FS / (2 * period * sym)
+                    and abs(corr) > 0.1 * np.linalg.norm(a) * np.linalg.norm(b)):
+                cfo += error
+        aligned = remove_cfo(samples, cfo + self.mixer_hz, FS)[start:]
 
         def grids_of(al):
             useful = al[: n_syms * sym].reshape(n_syms, sym)[:, self.cp:]
@@ -475,7 +493,6 @@ class Phy:
 
         G = grids_of(aligned)
         mask = self.lattice_mask(n_syms)
-        df, stag, period = self.gear.lattice
         # shifts congruent to 0 mod df re-read pilot cells and tie the true
         # offset: keep the search inside the lattice's unambiguous range
         d = fading.integer_cfo(G, self._carriers, mask, self.n_fft,
@@ -486,9 +503,30 @@ class Phy:
         Y = G[:, self._bins]
 
         sigma_t, sigma_f = self.gear.est_kernel
-        est = fading.estimate(Y, mask, pilot_value=self.pilot_value,
-                              step=period, stag=stag, df=df, robust=blank > 0,
-                              sigma_t=sigma_t, sigma_f=sigma_f)
+
+        def interpolate():
+            return fading.estimate(Y, mask, pilot_value=self.pilot_value,
+                                   step=period, stag=stag, df=df, robust=blank > 0,
+                                   sigma_t=sigma_t, sigma_f=sigma_f)
+
+        paths = fading.track_paths(Y, mask, self.pilot_value, blank > 0) if wide else None
+        if paths is None:
+            est = interpolate()
+        else:
+            est = paths
+            # Clock skew and unresolved echoes leave errors that recur on
+            # the same pilots. Check that local smoothing explains them
+            # before giving up a fit on a frequency-selective channel.
+            hp = Y * np.exp(-1j * est.common_phase[:, None]) / self.pilot_value
+            residual = np.where(mask, hp - est.H, 0)
+            power = np.vdot(residual, residual).real
+            persistent = np.vdot(residual[:-period], residual[period:]).real
+            if persistent > 0.05 * power:
+                local = interpolate()
+                if np.sum(np.abs(hp[mask] - local.H[mask]) ** 2) < power:
+                    est = local
+            if est is paths:
+                dd -= 1
         s_idx, r_idx, cb, off = self.cell_map(n_syms, tx_mask, loading)
 
         def demap(est_):
@@ -561,8 +599,8 @@ class Phy:
             est = refine(z, bits, cell_known)
             z, llr, hard = demap(est)
         res = FadingResult(
-            frame_start=max(0, det.frame_start),
-            cfo_hz=det.coarse_cfo_hz + d * self.spacing,
+            frame_start=start,
+            cfo_hz=cfo + d * self.spacing,
             n_symbols=n_syms, noise_var=est.noise_var,
             carrier_snr=est.carrier_snr, masked=est.masked,
             metric=det.metric,

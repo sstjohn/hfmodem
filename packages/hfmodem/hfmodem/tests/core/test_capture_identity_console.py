@@ -219,7 +219,7 @@ def test_actual_console_fake_complete_run_ends_and_finishes_native_writers(tmp_p
     class FakeLauncher:
         pass
     monkeypatch.setattr(arm, 'spawn_launcher', lambda *a, **k: FakeLauncher())
-    def pump(launcher, sink, screen):
+    def pump(launcher, sink, screen, **bounds):
         sink.write('synthetic-console-line\n')
         return 0
     monkeypatch.setattr(arm, 'pump', pump)
@@ -235,7 +235,7 @@ def test_actual_console_primary_failure_survives_cleanup_failure(tmp_path, monke
     arm, prepared = _fake_console_environment(tmp_path, monkeypatch)
     monkeypatch.setattr(arm, 'spawn_launcher', lambda *a, **k: SimpleNamespace())
     original = OSError('synthetic pump failure')
-    def fail_pump(*args):
+    def fail_pump(*args, **bounds):
         raise original
     class FailingView(arm.view.View):
         def close(self):
@@ -257,7 +257,7 @@ def test_console_failure_drains_launcher_tail_before_closing_transcript(tmp_path
     reader = arm.start_output(launcher)
     assert reader.done.wait(5)
     monkeypatch.setattr(arm, 'spawn_launcher', lambda *a, **k: launcher)
-    def fail_pump(*args):
+    def fail_pump(*args, **bounds):
         raise RuntimeError('synthetic pump failure')
     monkeypatch.setattr(arm, 'pump', fail_pump)
     with pytest.raises(RuntimeError, match='synthetic pump failure'):

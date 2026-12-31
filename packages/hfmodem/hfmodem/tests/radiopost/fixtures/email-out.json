@@ -1,0 +1,178 @@
+{
+  "radiopost_vectors": "Email out: what a message sent by radio becomes",
+  "format": 1,
+  "specs": {
+    "RP-6": "§3.1, §3.2, §4"
+  },
+  "made_by": "tools/vectors/make.py",
+  "map_zooms": [
+    {
+      "within": null,
+      "zoom": 17
+    },
+    {
+      "within": 1,
+      "zoom": 17
+    },
+    {
+      "within": 99,
+      "zoom": 17
+    },
+    {
+      "within": 100,
+      "zoom": 15
+    },
+    {
+      "within": 999,
+      "zoom": 15
+    },
+    {
+      "within": 1000,
+      "zoom": 12
+    },
+    {
+      "within": 9999,
+      "zoom": 12
+    },
+    {
+      "within": 10000,
+      "zoom": 9
+    },
+    {
+      "within": 99999,
+      "zoom": 9
+    },
+    {
+      "within": 100000,
+      "zoom": 6
+    }
+  ],
+  "rule": "A post office given the named message (messages.json) and the `context` makes an email whose headers have the values in `headers`, compared after unfolding and RFC 2047 decoding, and whose decoded text is the message's body and the footer: for a form, its text with its template (RP-2 §8.4), a map link for each position it holds, then its body (RP-6 §3.1). `email` is one spelling of it, before DKIM signing: header order, folding and the MIME boundary are the writer's. `part_hex`, where present, is the `application/radiopost-message` part's CBOR, exact (RP-6 §4).",
+  "context": {
+    "facundo-reply": "display name Facundo; session-01 (KK4ODA via N1CALL-10, started 1794235240, gateway session ec7b31841ec47c47); #419 came as <CAF.maria.419@mail.example.com>",
+    "facundo-to-ana": "as facundo-reply; every recipient (ana@hampost.org) at a RadioPost post office, so the part is added, with session-01's proof",
+    "facundo-followup": "as facundo-reply; the post office sent facundo-reply as email, with the Message-ID <kdj2eowb2e7wqq4y5ttq@radiopost.org>",
+    "shelter3-priority": "display name Shelter 3; N3CALL via N2CALL-5, started 1794234060, gateway session 86e5b36c010212ce; eoc@radiopost.org is in the same post office, so no part",
+    "shelter3-213": "display name Shelter 3; N3CALL via N2CALL-5, started 1794233340, gateway session 221dbd553c46664d; the post office holds the published templates (forms/ics-213.json), so the email is the form's text",
+    "shelter3-storm": "display name Shelter 3; N3CALL via N2CALL-5, started 1794234240, gateway session a8fe3d366856f884; the post office holds the published templates (forms/storm-report.json): the form's text and a map link for its location",
+    "shelter3-206": "display name Shelter 3; N3CALL via N2CALL-5, started 1794234240, gateway session c6a96183ccd04c50; the post office holds the published templates (forms/ics-206.json): the form's text, a map link for the helipad in its hospital table, then the note"
+  },
+  "emails": [
+    {
+      "message": "facundo-reply",
+      "headers": {
+        "From": "Facundo <facundo@radiopost.org>",
+        "To": "maria@example.com",
+        "Date": "Mon, 09 Nov 2026 14:30:00 +0000",
+        "Subject": "Re: Are you safe?",
+        "Message-ID": "<kdj2eowb2e7wqq4y5ttq@radiopost.org>",
+        "In-Reply-To": "<CAF.maria.419@mail.example.com>",
+        "References": "<CAF.maria.419@mail.example.com>",
+        "Radio-Path": "KK4ODA via N1CALL-10; at=2026-11-09T14:40:40Z; session=ec7b31841ec47c47",
+        "MIME-Version": "1.0",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Transfer-Encoding": "7bit"
+      },
+      "email": "From: Facundo <facundo@radiopost.org>\r\nTo: maria@example.com\r\nDate: Mon, 09 Nov 2026 14:30:00 +0000\r\nSubject: Re: Are you safe?\r\nMessage-ID: <kdj2eowb2e7wqq4y5ttq@radiopost.org>\r\nIn-Reply-To: <CAF.maria.419@mail.example.com>\r\nReferences: <CAF.maria.419@mail.example.com>\r\nRadio-Path: KK4ODA via N1CALL-10; at=2026-11-09T14:40:40Z; session=ec7b31841ec47c47\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nWe are fine. Power is out, but the radio works.\r\n-- \r\nSent by amateur radio through RadioPost. Please reply in plain text, under 20 kB.\r\nAmateur radio carries no business content.\r\n",
+      "part_hex": null
+    },
+    {
+      "message": "facundo-to-ana",
+      "headers": {
+        "From": "Facundo <facundo@radiopost.org>",
+        "To": "ana@hampost.org",
+        "Date": "Mon, 09 Nov 2026 14:35:00 +0000",
+        "Subject": "Checking in",
+        "Message-ID": "<voo5eze7hjgflj4douaq@radiopost.org>",
+        "Radio-Path": "KK4ODA via N1CALL-10; at=2026-11-09T14:40:40Z; session=ec7b31841ec47c47",
+        "MIME-Version": "1.0",
+        "Content-Type": "multipart/mixed; boundary=\"radiopost-voo5eze7hjgflj4douaq\""
+      },
+      "email": "From: Facundo <facundo@radiopost.org>\r\nTo: ana@hampost.org\r\nDate: Mon, 09 Nov 2026 14:35:00 +0000\r\nSubject: Checking in\r\nMessage-ID: <voo5eze7hjgflj4douaq@radiopost.org>\r\nRadio-Path: KK4ODA via N1CALL-10; at=2026-11-09T14:40:40Z; session=ec7b31841ec47c47\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"radiopost-voo5eze7hjgflj4douaq\"\r\n\r\n--radiopost-voo5eze7hjgflj4douaq\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nAna, I am on the road near Austin until Friday. All well here. 73, Facundo\r\n-- \r\nSent by amateur radio through RadioPost. Please reply in plain text, under 20 kB.\r\nAmateur radio carries no business content.\r\n\r\n--radiopost-voo5eze7hjgflj4douaq\r\nContent-Type: application/radiopost-message\r\nContent-Transfer-Encoding: base64\r\n\r\npQFYjgCmAQECdWZhY3VuZG9AcmFkaW9wb3N0Lm9yZwOBb2FuYUBoYW1wb3N0Lm9yZwUaavHaFAZr\r\nQ2hlY2tpbmcgaW4HeEtBbmEsIEkgYW0gb24gdGhlIHJvYWQgbmVhciBBdXN0aW4gdW50aWwgRnJp\r\nZGF5LiBBbGwgd2VsbCBoZXJlLiA3MywgRmFjdW5kbwoCWKeESaIBMgRE+71fXKBYV6gBAQIZBBED\r\ndWZhY3VuZG9AcmFkaW9wb3N0Lm9yZwRmS0s0T0RBBVgg40fNEc+GmzBWaOX/j8U3i2gn9HmhjCoZ\r\nmPbU6EoZxkEGGmrmgQAHGmtdKAAJA1hA1Nxne0x6fGa+zV6ipopT7jl+p5Iv69+67gwWr0Z4zu6a\r\n4XXXJYNOWd5A0xNzMlbYnNkzqz+sFCc/VfiZ/AgHCgNYV6YBdWZhY3VuZG9AcmFkaW9wb3N0Lm9y\r\nZwJmS0s0T0RBA2lOMUNBTEwtMTAEGmrx20AFSPPkAzkb/bD9BoJMUNOiOsHRP2hDmOznTKud0mSf\r\nOkxVp4N1AQRYQJQ8EwPxowuF0s9t6+j9FKBJGXxmyS5DTurm0B0U95g9zxH7eWPNCknPTA7Yn4ZK\r\nhicy2XrMMuMEchV/+MeFTwEFGmrx22g=\r\n\r\n--radiopost-voo5eze7hjgflj4douaq--\r\n",
+      "part_hex": "a501588e00a601010275666163756e646f40726164696f706f73742e6f726703816f616e614068616d706f73742e6f7267051a6af1da14066b436865636b696e6720696e07784b416e612c204920616d206f6e2074686520726f6164206e6561722041757374696e20756e74696c204672696461792e20416c6c2077656c6c20686572652e2037332c20466163756e646f0a0258a78449a201320444fbbd5f5ca05857a80101021904110375666163756e646f40726164696f706f73742e6f726704664b4b344f4441055820e347cd11cf869b305668e5ff8fc5378b6827f479a18c2a1998f6d4e84a19c641061a6ae68100071a6b5d280009035840d4dc677b4c7a7c66becd5ea2a68a53ee397ea7922febdfbaee0c16af4678ceee9ae175d725834e59de40d313733256d89cd933ab3fac14273f55f899fc08070a035857a60175666163756e646f40726164696f706f73742e6f726702664b4b344f444103694e3143414c4c2d3130041a6af1db400548f3e403391bfdb0fd06824c50d3a23ac1d13f684398ece74cab9dd2649f3a4c55a7837501045840943c1303f1a30b85d2cf6debe8fd14a049197c66c92e434eeae6d01d14f7983dcf11fb7963cd0a49cf4c0ed89f864a862732d97acc32e30472157ff8c7854f01051a6af1db68"
+    },
+    {
+      "message": "facundo-followup",
+      "headers": {
+        "From": "Facundo <facundo@radiopost.org>",
+        "To": "maria@example.com",
+        "Date": "Mon, 09 Nov 2026 15:10:00 +0000",
+        "Subject": "Re: Are you safe?",
+        "Message-ID": "<arjwmov6ztj6hncmsfnq@radiopost.org>",
+        "In-Reply-To": "<kdj2eowb2e7wqq4y5ttq@radiopost.org>",
+        "References": "<kdj2eowb2e7wqq4y5ttq@radiopost.org>",
+        "Radio-Path": "KK4ODA via N1CALL-10; at=2026-11-09T14:40:40Z; session=ec7b31841ec47c47",
+        "MIME-Version": "1.0",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Transfer-Encoding": "7bit"
+      },
+      "email": "From: Facundo <facundo@radiopost.org>\r\nTo: maria@example.com\r\nDate: Mon, 09 Nov 2026 15:10:00 +0000\r\nSubject: Re: Are you safe?\r\nMessage-ID: <arjwmov6ztj6hncmsfnq@radiopost.org>\r\nIn-Reply-To: <kdj2eowb2e7wqq4y5ttq@radiopost.org>\r\nReferences: <kdj2eowb2e7wqq4y5ttq@radiopost.org>\r\nRadio-Path: KK4ODA via N1CALL-10; at=2026-11-09T14:40:40Z; session=ec7b31841ec47c47\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nPower is back on the north side. Still no phone.\r\n-- \r\nSent by amateur radio through RadioPost. Please reply in plain text, under 20 kB.\r\nAmateur radio carries no business content.\r\n",
+      "part_hex": null
+    },
+    {
+      "message": "shelter3-213",
+      "headers": {
+        "From": "Shelter 3 <shelter3@radiopost.org>",
+        "To": "eoc@radiopost.org",
+        "Date": "Mon, 09 Nov 2026 14:10:00 +0000",
+        "Subject": "Cots and water for tonight",
+        "Message-ID": "<sahp75tv6yd4g3r5uo4q@radiopost.org>",
+        "Radio-Path": "N3CALL via N2CALL-5; at=2026-11-09T14:09:00Z; session=221dbd553c46664d",
+        "MIME-Version": "1.0",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Transfer-Encoding": "7bit"
+      },
+      "email": "From: Shelter 3 <shelter3@radiopost.org>\r\nTo: eoc@radiopost.org\r\nDate: Mon, 09 Nov 2026 14:10:00 +0000\r\nSubject: Cots and water for tonight\r\nMessage-ID: <sahp75tv6yd4g3r5uo4q@radiopost.org>\r\nRadio-Path: N3CALL via N2CALL-5; at=2026-11-09T14:09:00Z; session=221dbd553c46664d\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nICS-213 General Message\r\n\r\nIncident name: Storm response, Atlanta\r\nTo (name and position): Duty officer, county EOC\r\nFrom (name and position): J. Park, Shelter 3 manager\r\nSubject: Cots and water for tonight\r\nDate: 2026-11-09\r\nTime: 14:10 UTC\r\nMessage:\r\n140 people tonight, 30 more expected by 20:00.\r\nNeed 40 cots and 300 litres of drinking water.\r\nGenerator fuel for 12 hours.\r\nApproved by (name and position): J. Park, Shelter 3 manager\r\n-- \r\nSent by amateur radio through RadioPost. Please reply in plain text, under 20 kB.\r\nAmateur radio carries no business content.\r\n",
+      "part_hex": null
+    },
+    {
+      "message": "shelter3-storm",
+      "headers": {
+        "From": "Shelter 3 <shelter3@radiopost.org>",
+        "To": "reports@weather.example",
+        "Date": "Mon, 09 Nov 2026 14:25:00 +0000",
+        "Subject": "Hail and wind, Atlanta",
+        "Message-ID": "<hnrhryafkhrgiqlcdvlq@radiopost.org>",
+        "Radio-Path": "N3CALL via N2CALL-5; at=2026-11-09T14:24:00Z; session=a8fe3d366856f884",
+        "MIME-Version": "1.0",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Transfer-Encoding": "quoted-printable"
+      },
+      "email": "From: Shelter 3 <shelter3@radiopost.org>\r\nTo: reports@weather.example\r\nDate: Mon, 09 Nov 2026 14:25:00 +0000\r\nSubject: Hail and wind, Atlanta\r\nMessage-ID: <hnrhryafkhrgiqlcdvlq@radiopost.org>\r\nRadio-Path: N3CALL via N2CALL-5; at=2026-11-09T14:24:00Z; session=a8fe3d366856f884\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nStorm Report\r\n\r\nLocation: 33.78123, -84.38765 (EM73ts) =C2=B125 m\r\nTime of the event: 2026-11-09 13:50 UTC\r\nEvent: Hail, Damaging wind\r\nStorm movement (toward, speed): NE at 30 mph\r\nHail size: 1.75 in\r\nWind speed: 60 mph\r\nThe wind speed was: Measured\r\nDamage:\r\nTwo large limbs down on Peachtree St.\r\nCar windows broken.\r\nSpotter number or callsign: N3CALL\r\n\r\nMaps:\r\nLocation: https://www.openstreetmap.org/?mlat=3D33.78123&mlon=3D-84.38765#m=\r\nap=3D17/33.78123/-84.38765 geo:33.78123,-84.38765;u=3D25\r\n--=20\r\nSent by amateur radio through RadioPost. Please reply in plain text, under =\r\n20 kB.\r\nAmateur radio carries no business content.\r\n",
+      "part_hex": null
+    },
+    {
+      "message": "shelter3-206",
+      "headers": {
+        "From": "Shelter 3 <shelter3@radiopost.org>",
+        "To": "eoc@radiopost.org",
+        "Date": "Mon, 09 Nov 2026 14:25:00 +0000",
+        "Subject": "Medical plan, Shelter 3",
+        "Message-ID": "<gzwk7fptjzaxzxty35qq@radiopost.org>",
+        "Radio-Path": "N3CALL via N2CALL-5; at=2026-11-09T14:24:00Z; session=c6a96183ccd04c50",
+        "MIME-Version": "1.0",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Transfer-Encoding": "7bit"
+      },
+      "email": "From: Shelter 3 <shelter3@radiopost.org>\r\nTo: eoc@radiopost.org\r\nDate: Mon, 09 Nov 2026 14:25:00 +0000\r\nSubject: Medical plan, Shelter 3\r\nMessage-ID: <gzwk7fptjzaxzxty35qq@radiopost.org>\r\nRadio-Path: N3CALL via N2CALL-5; at=2026-11-09T14:24:00Z; session=c6a96183ccd04c50\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nICS-206 Medical Plan\r\n\r\nIncident name: Storm response, Atlanta\r\nOperational period from: 2026-11-09 12:00 UTC\r\nOperational period to: 2026-11-10 00:00 UTC\r\nMedical aid stations:\r\nName | Location | Contact number(s)/frequency | Paramedics on site?\r\nFirst aid, Shelter 3 | Gym, 123 Main St | TAC 2 | Yes\r\nHospitals:\r\nHospital name | Address | Helipad position | Contact number(s)/frequency | Travel time, air | Travel time, ground | Trauma center | Trauma center level | Burn center | Helipad\r\nGrady Memorial | 80 Jesse Hill Jr Dr SE, Atlanta | 33.75216, -84.38158 (EM73ts) | 404-616-1000 |  |  | Yes | I | Yes | Yes\r\nSpecial medical emergency procedures:\r\nCall 911 first; then the EOC on TAC 2.\r\nPrepared by (Medical Unit Leader, name): J. Park\r\nDate prepared: 2026-11-09\r\nTime prepared: 14:25 UTC\r\n\r\nMaps:\r\nHospitals, row 1, Helipad position: https://www.openstreetmap.org/?mlat=33.75216&mlon=-84.38158#map=17/33.75216/-84.38158 geo:33.75216,-84.38158\r\n\r\nSent with the shelter's IAP.\r\n-- \r\nSent by amateur radio through RadioPost. Please reply in plain text, under 20 kB.\r\nAmateur radio carries no business content.\r\n",
+      "part_hex": null
+    },
+    {
+      "message": "shelter3-priority",
+      "headers": {
+        "From": "Shelter 3 <shelter3@radiopost.org>",
+        "To": "eoc@radiopost.org",
+        "Date": "Mon, 09 Nov 2026 14:20:00 +0000",
+        "Subject": "=?utf-8?b?Q2Fmw6kgY2xvc2VkOyBzZcOxYWwgZMOpYmls?=",
+        "Message-ID": "<qwk75y43mpo7cn5rp7aa@radiopost.org>",
+        "Radio-Path": "N3CALL via N2CALL-5; at=2026-11-09T14:21:00Z; session=86e5b36c010212ce",
+        "Importance": "high",
+        "MIME-Version": "1.0",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Transfer-Encoding": "quoted-printable"
+      },
+      "email": "From: Shelter 3 <shelter3@radiopost.org>\r\nTo: eoc@radiopost.org\r\nDate: Mon, 09 Nov 2026 14:20:00 +0000\r\nSubject: =?utf-8?b?Q2Fmw6kgY2xvc2VkOyBzZcOxYWwgZMOpYmls?=\r\nMessage-ID: <qwk75y43mpo7cn5rp7aa@radiopost.org>\r\nRadio-Path: N3CALL via N2CALL-5; at=2026-11-09T14:21:00Z; session=86e5b36c010212ce\r\nImportance: high\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nNeed 40 cots and water for 3 days. Se=C3=B1al d=C3=A9bil despu=C3=A9s de la=\r\ns 18:00.\r\n--=20\r\nSent by amateur radio through RadioPost. Please reply in plain text, under =\r\n20 kB.\r\nAmateur radio carries no business content.\r\n",
+      "part_hex": null
+    }
+  ]
+}

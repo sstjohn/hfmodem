@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hfmodem.core.config import ChainAudio, ProtocolConfig, Wmhi
+from hfmodem.core.config import ChainAudio, ProtocolConfig, Ptt, Wmhi
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.regulatory import Control
 from hfmodem.station import hosts
@@ -22,7 +22,8 @@ from hfmodem.tests.station.test_wmhi import Host, free_port, until
 #: Each mode, the widest it is called at, and what its station file adds.
 MODES = {'pactor': (2400, dict(host='ptc', options={'mylevel': 4})), 'vara': (2750, dict(host='vara')),
          'ardop': (2400, dict(host='ardop')), 'mercury': (2750, dict(host='vara')),
-         'data2g': (2300, dict(host='vara')), 'aether': (2300, dict(host='vara')), 'ion': (2450, dict(host='vara'))}
+         'data2g': (2300, dict(host='vara')), 'aether': (2300, dict(host='vara')), 'ion': (2450, dict(host='vara')),
+         'ohf2800': (2800, dict(host='vara')), 'modem73': (2400, dict(host='vara'))}
 
 
 def distinct_ports():
@@ -66,7 +67,7 @@ class Station:
             declared_power_w=10, protocols=protocols, profile=None, selected_rig='ft891', audio_chain='virtual',
             station=SimpleNamespace(mycall=call, id_mode='mode', recognize=False, mark=(), regulatory='unregulated'),
             control=Control.LOCAL, audio=ChainAudio(tx_latency_ms=0.), resolved_profile={}, wmhi=Wmhi(port=next(PORTS)),
-            rig=SimpleNamespace(power_w=10, max_key_s=40., ptt=SimpleNamespace(settle_s=.04)))
+            rig=SimpleNamespace(power_w=10, max_key_s=40., ptt=Ptt(settle_s=.04)))
         self.station = SimpleNamespace(audio=card, lanes={}, rig=Rig(card), cfg=self.cfg, enabled=list(modes),
                                        transmissions=[], hosts={})
         self.arbiter = self.station.arbiter = TxArbiter(card, self.station.rig, settle_s=.04, identity=Identity(call))
@@ -164,7 +165,7 @@ def contact(tmp_path, mode, width, *, size=60, noise=.002, called_modes=tuple(MO
 @pytest.mark.slow
 @pytest.mark.realtime
 @pytest.mark.posix_only('the PTC serial endpoint is a pty')
-@pytest.mark.parametrize('mode,width', [*((mode, MODES[mode][0]) for mode in MODES), ('vara', 500)])
+@pytest.mark.parametrize('mode,width', [*((mode, MODES[mode][0]) for mode in MODES), ('vara', 500), ('ohf2800', 500)])
 def test_a_caller_in_any_mode_is_answered_in_it(tmp_path, mode, width):
     caller, called, _ = contact(tmp_path, mode, width, size=60 if width > 500 else 20)
     assert {line for line in called.said if line.startswith('MODE ')} == {f'MODE {mode.upper()}'}

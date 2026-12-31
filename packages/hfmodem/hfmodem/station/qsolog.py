@@ -144,14 +144,14 @@ class QsoLog:
                 .replace('{SERIAL}', f'{self.serial:03d}'))
 
     def record(self, *, mode: str, freq_hz: int, rst_sent: str, rst_rcvd: str,
-               srx: str | None = None, their_grid: str = '') -> tuple[Qso, str]:
+               srx: str | None = None, their_grid: str = '', submode: str = '', comment: str = '') -> tuple[Qso, str]:
         """Close the QSO in progress and advance the serial; the ADIF record is for `write`."""
         qso = self.current
         if qso is None:
             raise ValueError('no QSO in progress to log')
         fields = dict(CALL=qso.call, QSO_DATE=qso.started.strftime('%Y%m%d'),
                       TIME_ON=qso.started.strftime('%H%M%S'), FREQ=f'{freq_hz / 1e6:.6f}',
-                      MODE=mode, RST_SENT=rst_sent, RST_RCVD=rst_rcvd,
+                      MODE=mode, SUBMODE=submode, COMMENT=comment, RST_SENT=rst_sent, RST_RCVD=rst_rcvd,
                       GRIDSQUARE=their_grid, STATION_CALLSIGN=self.mycall, MY_GRIDSQUARE=self.grid)
         if self.contest:
             fields.update(CONTEST_ID=self.contest, STX=str(qso.serial), SRX=srx or '')

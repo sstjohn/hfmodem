@@ -305,6 +305,10 @@ class HostLink(ModemObserver):
     def modem_object_received(self, image: dict) -> None:
         self._send({"m": M.OBJECT_RECEIVED, **image})
 
+    def modem_transmission(self, state, reason=""):
+        if state == "refused":
+            self._error(M.ERR_BAD_STATE)
+
     def modem_ptt(self, on: bool) -> None:
         self._emit({"m": M.PHYSICAL_STATE, "ptt": bool(on)})
 

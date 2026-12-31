@@ -3,7 +3,8 @@
 """usage: hfmodem console COMMAND [options]   (tools/console in a source checkout)
 
 COMMAND --help lists every option.
-MODE is pactor, vara, ardop, rpr, mercury, data2g, aether or ion.
+MODE is pactor, vara, ardop, rpr, mercury, data2g, aether, ion, ohf2800,
+modem73 or sabir.
 With --dry-run a command prints its plan and sends nothing; put --execute in its
 place to send. Chat takes --dry-run too, and sends without --execute.
 
@@ -41,9 +42,12 @@ Chat
                            for you, and --find looks for a better path
   bbs                      list the BBSes worth trying now
   bbs CALL --dry-run       call one and use it from here
-  chat --band 40           chat in every mode at once; answers callers
+  chat --band 40           answer in every mode, add --ale for mail scans
   vara chat --band 20      VARA chat alone
   pactor chat --band 40    PACTOR chat alone
+  ohf2800 chat --band 40   OHF 2800 chat alone
+  modem73 chat --band 40   MODEM73 chat alone
+  cw qso --freq 7055       type CW on 7055 kHz and listen between words
   rtty qso --freq 14080    type RTTY; nothing is sent until you key
   ft8 qso --band 40        FT8 contacts by typing; you pick whom to work
   ft8|wspr send --band 40 --dry-run
@@ -60,10 +64,12 @@ Chat
                            send it every 30 minutes until stopped
   ohfd send --band 20 --speed 60 --dry-run
                            send a slow beacon, which needs no clock
+  voice peers --waveform radev2|norav2|pacev1
+                           find stations on FreeDV Reporter or HamDV
   voice fly --dial 14.285 --cq --dry-run
                            speech or CW contact; Enter sends each over
   voice test               the same through speakers and microphone, no radio
-  voice monitor            transcribe voice or CW; never sends
+  voice monitor            receive SSB, FreeDV's RADE V2, NORA V2, PACE V1 or CW
   voice levels --wav-out FILE
                            write a spoken CQ to a WAV file
   voice channel --payload TEXT
@@ -77,8 +83,36 @@ Chat
   games                    games in the saved chats; --text shows each contact
 
 Send and receive mail
+  hflink|ale gateway --dry-run
+                           preview a scan, use --reach CALL --mail WL or RP
+  mail                     list received messages on every network
+  mail read N              read a message
+  mail reply N             reply to the sender on the same network
+  mail forward N [MAILBOX ...]
+                           forward a message with attachments where supported
+  mail save N [DIR]        save attachments
+  mail new [MAILBOX ...]   write and queue a message
+  mail out                 show each recipient and the last attempt
+  mail box list            mailboxes with board sign-in codes
+  mail box add|remove MAILBOX
+                           make or remove a mailbox and its sign-in codes
+  mail internet            send and collect Internet mail over TLS
+  mail lx                  Reticulum address, backup, mailboxes and calls
+  modem73 lx|kiss          listen for Reticulum mail or serve local KISS
+  mail plan                show routes for waiting mail, or for copy N alone
+  mail call                show the plan and ask before calling, --yes confirms
+  mail retry N             try a refused or expired copy again
+  mail withdraw N          stop offering a copy
+  mail held                list mail waiting for collection
+  mail book                list remembered mailboxes
+  mail book card NAME MAILBOX
+                           keep one person's mailboxes under a name
+  inbox [ID]               list or read mail, --save DIR saves attachments
   wl mail new              write a message and queue it
   wl mail drafts           show the drafts saved on the station page
+  wl mail heard            list heard peers or preview a call with CALL --dial N
+                           add --execute to call once
+  rp mail heard            list heard RadioPost stations or preview a call
   wl mail list             show the queue
   wl mail inbox            show received mail; --pending shows what waits
   wl mail read MID         read a message; --save DIR keeps its attachments
@@ -105,14 +139,44 @@ Send and receive mail
   plan show|run FILE       show a plan and its results, or carry it on
   rp peers                 list RadioPost gateways and their channels
   rp key|credential|trust  this station's RadioPost account
+  rp sign                  make or show a signing key, replace it with --new
+  rp contact [ADDRESS KEY [FINGERPRINT]]
+                           list contact keys or add one
+  rp forget ADDRESS FINGERPRINT
+                           remove a contact key
   rp distrust DOMAIN       stop accepting a post office's accounts
+  rp gateway setup --office URL
+                           register your call or an SSID as a gateway
+  rp gateway run           answer for the office and your account beside chat
+                           add --ale for scans or --advertise-mail on trips
+  rp gateway status        show partners, paths and queued mail
+  rp gateway hold|retry|drop ID
+                           control a queued record or transfer
+  rp office hold|retry|drop DIR ID
+                           control outgoing mail by message ID
+  rp office setup DIR DOMAIN CALL
+                           create a RadioPost post office
+  rp office run DIR        serve the office
+  rp office dns|rotate DIR
+                           show DNS records or rotate the signing key
+  rp office accounts|applications|status DIR
+                           list accounts, applications or totals
+  rp office approve|postcard DIR ID
+                           approve an application or make a code for posting
+  rp office decline DIR ID TEXT
+                           refuse an application
+  rp office code DIR ACCOUNT CALL
+                           make an enrollment code
+  rp office revoke DIR 42  revoke the device with credential 42
   rp issue ADDRESS CALL KEY
                            sign an account as a post office of your own
   rp mail new              write a RadioPost message and queue it
   rp mail list|inbox       show the queue, or received messages
   rp mail read|reply|forward|withdraw MID
                            read, answer, pass on or take back a message
-  rp mail call CALL        plan an exchange with a station; --execute calls
+  rp mail CALL             plan personal and office mail, --execute calls
+  rp mail call CALL        same exchange, --direct requires a signed peer
+  rp call CALL             short form of rp mail call
   rp mail listen --band 40
                            answer RadioPost callers, beside chat
 
@@ -168,6 +232,10 @@ import re
 import signal
 import sys
 import textwrap
+
+if __name__ == '__main__':
+    from hfmodem.core.childproc import load_single_threaded
+    load_single_threaded()         # `hfmodem console` does this before it imports us
 
 from consolelib import (arm, campaign, capability, claim, fingerprints, logbook, mailsystem, modes,
                         multimode, power, roster, station)
@@ -245,20 +313,30 @@ def unknown(argv):
     """What to type instead of a command that is not one, or not all of one."""
     from consolelib import monitor_modes
     word = argv[0]
-    if word in first_words():
+    mode = monitor_modes.canonical(word) if monitor_modes.known(word) else word
+    if mode in first_words():
         lines = [line for rows in commands().values() for command, line in rows
-                 if word in command.split()[0].split('|')]
-        if word in monitor_modes.NAMES:
-            lines.append(f'  {f"{word} monitor":<24} receive only')
-        return '\n'.join([f'console {word} needs one of these:', *lines])
-    if word in (*monitor_modes.NAMES, *monitor_modes.ALIASES):
-        return f'{word} is receive only: hfmodem console {word} monitor'
+                 if mode in command.split()[0].split('|')]
+        if mode in modes.KNOWN:
+            lines.append(f'  {mode} fly CALL --band 40 --sense --dry-run')
+        if mode in monitor_modes.NAMES:
+            lines.append(f'  {f"{mode} monitor":<24} listen')
+        return '\n'.join([f'console {mode} needs one of these:', *lines])
+    if mode in monitor_modes.NAMES:
+        send = {
+            'pchat': 'pactor chat --band 40',
+            'pactor4': 'pactor fly CALL --band 40 --sense --p4-mail --dry-run',
+            'js8': 'chat --channel js820 --modes js8',
+            'rsid': 'rtty qso --rsid',
+        }.get(mode)
+        monitor = f'hfmodem console {word} monitor'
+        return f'{monitor}\nTo send, use hfmodem console {send}' if send else monitor
     guess = nearest(word)
     said = [f'No command {word!r}.' + (f' Did you mean: {guess}?' if guess else ''), '']
     for section, rows in commands().items():
         said += textwrap.wrap(summary(rows), 80, initial_indent=f'  {section:<25}',
                               subsequent_indent=' ' * 27, break_on_hyphens=False)
-    return '\n'.join([*said, '', f'MODE is {", ".join(modes.KNOWN[:-1])} or {modes.KNOWN[-1]}.',
+    return '\n'.join([*said, *textwrap.wrap(f'MODE is {", ".join(modes.KNOWN[:-1])} or {modes.KNOWN[-1]}.', 80),
                       'All the help: hfmodem console --help'])
 
 
@@ -306,18 +384,8 @@ def fly_arguments(parser, mode, own, flight):
         flight.add_argument('--idcall', help='CW station callsign, independent of the digital caller; '
                             'default: IDCALL, [station] idcall, then digital mycall')
     mailsystem.add_choice(flight)
-    flight.add_argument('--send', metavar='FILE|delivery|long|noise[:SIZE]|outbox|again',
-                        help='a Winlink message to send; `delivery` sends a test message addressed out of Winlink, '
-                             'its subject naming this gateway and mode; `long` sends lorem text '
-                             '(about 11.6 KB raw, 4.1 KB compressed) so the link can step up; '
-                             '`noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the '
-                             "delivery test, whose body gives the file's name, size and SHA-256; SIZE is "
-                             'bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all '
-                             'queued messages, oldest first. `again` retries the last unfinished mail with '
-                             'the same IDs. Accepted messages move to sent/ only '
-                             'after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.')
-    from consolelib.mail import receive_arguments
-    receive_arguments(flight)
+    from consolelib.mail import call_arguments
+    call_arguments(flight)
     flight.add_argument('--mail-sid', dest='client_sid', default='',
                         help='Winlink client name and version to announce; defaults to [station] client_sid')
 
@@ -360,6 +428,8 @@ def parser_for(mode):
     parser = argparse.ArgumentParser(prog=f'console {mode.name}',
                                      description=f'Listen, call and look things up in {mode.name}. '
                                                  f'`console {mode.name} COMMAND --help` lists the options.')
+    if mode.name == 'sabir':
+        parser.epilog = 'For a one-way proof, use sabir prepare, sabir proof and sabir verify.'
     commands = parser.add_subparsers(dest='action', required=True)
     from consolelib import monitor_modes
     if mode.name in monitor_modes.NAMES:
@@ -676,6 +746,9 @@ def dispatch(mode, args):
         if args.refresh:
             from consolelib import gateways
             print('\n'.join(gateways.refresh([mode.name])), end='\n\n')
+        from consolelib import mailgate
+        if not any((args.level, args.near, args.open_now, args.auto_ok, args.best)):
+            mailgate.book().show(print, mode=mode.name, metres=args.band)
         for line in roster.spell_peers(mode, args):
             print(line)
         return 0
@@ -715,6 +788,10 @@ def dispatch(mode, args):
     return arm.fly(mode, plan, args.qualify)
 
 
+def reticulum_command(argv):
+    return argv[:2] in (['modem73', 'lx'], ['modem73', 'kiss'])
+
+
 def run(argv):
     argv = ending.respelled(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help', 'help'):
@@ -726,6 +803,18 @@ def run(argv):
         print(unknown(argv), file=sys.stderr)
         return 2
     try:
+        if reticulum_command(argv):
+            from contextlib import closing
+            from consolelib import mail, modem73
+            args = modem73.contact_parser(argv[1]).parse_args(argv[2:])
+            with closing(mail.room()) as room:
+                return modem73.command(room, args)
+        if argv[0] == 'mail':
+            from consolelib import mail
+            return mail.common(argv[1:])
+        if argv[0] == 'inbox':
+            from consolelib import mail
+            return mail.inbox_command(argv[1:])
         if argv[0] == 'wl':
             from consolelib import mail
             return mail.run_namespace(argv[1:])
@@ -794,6 +883,10 @@ def run(argv):
             from consolelib import packet
             capability.flight('packet', packet.parser().parse_args(argv[1:]))
             return packet.run(argv[1:])
+        if argv[:2] == ['cw', 'qso']:
+            from consolelib import cw
+            capability.flight('cw qso', cw.parser().parse_args(argv[2:]))
+            return cw.run(argv[2:])
         if argv[:2] == ['rtty', 'qso']:
             from consolelib import rtty
             capability.flight('rtty qso', rtty.parser().parse_args(argv[2:]))
@@ -810,9 +903,9 @@ def run(argv):
             from consolelib import chat
             capability.flight('pactor chat', chat.parser('pactor').parse_args(argv[2:]))
             return chat.run(argv[2:], protocol='pactor')
-        if argv[:2] == ['ion', 'chat']:
+        if argv[0] in ('ion', 'ohf2800', 'modem73') and argv[1:2] == ['chat']:
             from consolelib import chat
-            words = [*argv[2:], '--modes', 'ion']
+            words = [*argv[2:], '--modes', argv[0]]
             capability.flight('chat', chat.parser(None).parse_args(words))
             return chat.run(words, protocol=None)
         if argv[:2] == ['vara', 'txcal']:
@@ -854,7 +947,7 @@ def run(argv):
             return power.report(power_parser().parse_args(argv[1:]).action)
         if argv[0] == 'fingerprints':
             return fingerprint(fingerprint_parser().parse_args(argv[1:]))
-        if argv[0] == 'sabir':
+        if argv[0] == 'sabir' and argv[1:2] in (['prepare'], ['verify'], ['proof']):
             from consolelib import sabir
             return sabir.run(argv[1:])
         if argv[0] in ('hflink', 'ale', 'selcall'):
@@ -910,7 +1003,9 @@ def main(argv=None):
         signal.signal(signal.SIGINT, signal.default_int_handler)
     argv = list(sys.argv[1:] if argv is None else argv)
     # RadioPost reserves hardware only after it finds a gateway to tune.
-    if argv[:1] not in (['wl'], ['rp'], ['computer']) or argv[1:3] == ['mail', 'listen']:
+    deferred = (argv[:1] in (['mail'], ['inbox'], ['wl'], ['rp'], ['computer'])
+                or reticulum_command(argv))
+    if not deferred or argv[1:3] in (['mail', 'listen'], ['gateway', 'run']):
         claim.hardware.reserve()
     try:
         return run(argv)

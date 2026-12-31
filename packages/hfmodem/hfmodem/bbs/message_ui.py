@@ -12,7 +12,6 @@ def token():
 @dataclass
 class Draft:
     key: str
-    scope: str
     area: str | None
     subject: str
     parent_id: int | None = None
@@ -145,13 +144,12 @@ class MessageUI:
         if name not in areas:
             # The telegraph alphabet has no underscore, and shows a hyphen for it.
             name = next((slug for slug in areas if slug.replace('_', '-') == name), name)
-        if name != 'sysop' and name not in areas:
+        if name not in areas:
             self._display('No such area. M lists areas.')
             return False
         self._switch(name)
-        method = self.store.list_sysop if name == 'sysop' else self.store.list_public
-        args = (self.core.session.player.id,) if name == 'sysop' else (self.core.session.player.id, name)
-        return self._request('headers', method, *args, after=after, limit=10)
+        return self._request('headers', self.store.list_public, self.core.session.player.id, name,
+                             after=after, limit=10)
 
     @staticmethod
     def _subject(subject):
@@ -160,12 +158,12 @@ class MessageUI:
         except UnicodeError:
             return False
 
-    def _draft(self, subject, *, scope, area=None, parent_id=None):
+    def _draft(self, subject, *, area, parent_id=None):
         if not self._subject(subject):
             self._display('Subject: 1-72 UTF-8 bytes.')
             return False
         self.invalidate(drop_draft=True)
-        self.view.draft = Draft(token(), scope, area, subject.strip(), parent_id)
+        self.view.draft = Draft(token(), area, subject.strip(), parent_id)
         self._display('Draft: text lines; .send posts; .cancel discards; .blank adds an empty line; .preview reads draft.')
         return True
 
@@ -180,11 +178,6 @@ class MessageUI:
             return self.areas()
         if word == 'AREA':
             return self.area(arg) if arg and ' ' not in arg else False
-        if word == 'SYSOP':
-            if not arg:
-                return self.area('sysop')
-            self._switch('sysop')
-            return self._draft(arg, scope='sysop')
         if s.view != 'messages':
             return None
         if word in ('?', 'HELP'):
@@ -199,10 +192,10 @@ class MessageUI:
                 return False
             return self.area(self.view.area, after=self.view.cursor)
         if word == 'POST':
-            if self.view.area is None or self.view.area == 'sysop':
-                self._display('Select a public AREA first, or SYSOP subject.')
+            if self.view.area is None:
+                self._display('Select a public AREA first, or use MAIL.')
                 return False
-            return self._draft(arg, scope='public', area=self.view.area)
+            return self._draft(arg, area=self.view.area)
         if word in ('READ', 'REPLY'):
             first, _, subject = arg.partition(' ')
             try:
@@ -238,10 +231,9 @@ class MessageUI:
             if not draft.body.strip():
                 self._display('Draft is empty; add text or .cancel.')
                 return False
-            method = self.store.post_sysop if draft.scope == 'sysop' else self.store.post_public
-            args = (s.player.id,) if draft.scope == 'sysop' else (s.player.id, draft.area)
-            accepted = self._request('posted', method, *args, draft.subject, draft.body, draft.key,
-                                     parent_id=draft.parent_id, context=draft.key)
+            accepted = self._request('posted', self.store.post_public, s.player.id, draft.area,
+                                     draft.subject, draft.body, draft.key,
+                                     parent_id=draft.parent_id, context=draft.key, entrance=s.entrance if self.core.board else self.core.config.entrance)
             if accepted:
                 draft.attempted = draft.posting = True
             return accepted
@@ -278,20 +270,19 @@ class MessageUI:
         value = result.value
         if result.operation == 'areas':
             rows = [f'{slug} {name}: {value.get(slug, 0)} unread' for slug, name in self.core.config.message_areas.items()]
-            rows += [f'sysop: {value.get("sysop", 0)} unread', 'AREA name; Q back.']
+            rows.append('AREA name or MAIL. Q back.')
             classic = not s.prefs.get('expert', True)
             self._display(('Conferences\n--------------------\n' if classic else '') + '\n'.join(rows),
                           budget=384 if classic else 512)
         elif result.operation == 'headers':
             view.cursor = value.next_cursor
-            rows = [f'{" " if message.read else "*"}{message.id} {message.author}: {message.subject}'
+            rows = [f'{" " if message.read else "*"}{message.id} {message.byline}: {message.subject}'
                     for message in value.messages]
             footer = 'READ id; POST subject; REPLY id; Q areas.' + (' NEXT lists more.' if view.cursor is not None else '')
             self._display(view.area + '\n' + ('\n'.join(rows) or 'No messages.') + '\n' + footer,
-                          budget=384 if view.area != 'sysop' and not s.prefs.get('expert', True) else 512)
+                          budget=384 if not s.prefs.get('expert', True) else 512)
         elif result.operation in ('read', 'reply'):
-            correct = value.scope == 'sysop' if view.area == 'sysop' else value.scope == 'public' and value.area == view.area
-            if not correct:
+            if value.area != view.area:
                 self._display('Message is outside this area.')
                 return
             if result.operation == 'reply':
@@ -302,7 +293,7 @@ class MessageUI:
                 if not result.context:
                     while len(subject.encode('utf-8')) > 72:
                         subject = subject[:-1]
-                self._draft(subject, scope=value.scope, area=value.area, parent_id=value.id)
+                self._draft(subject, area=value.area, parent_id=value.id)
             else:
                 self._body(value)
         elif result.operation == 'posted' and view.draft and view.draft.key == result.context:
@@ -321,7 +312,7 @@ class MessageUI:
             receipt['total'] = total
             return dict(stamp=stamp, receipt=receipt['key'], index=index)
 
-        self.core._display(f'#{message.id} {message.author}: {message.subject}\n{message.body}',
+        self.core._display(f'#{message.id} {message.byline}: {message.subject}\n{message.body}',
                            kind='message-body', payload=payload)
 
     def delivered(self, event):

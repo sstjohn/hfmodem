@@ -374,3 +374,52 @@ def test_a_request_whose_next_copy_is_lost_too_is_still_granted_on_its_raster():
     pair.cut, pair.lost = (1, 24.2), (1, 27.9)
     pair.exchange((1, MANY[:40]))
     assert pair.cut is None and pair.lost is None
+
+
+def test_k4msu_40m_grant_to_134_bytes_with_timely_words():
+    # 12-30 57.824 V27, 60.324 X27, Z27 until 70.325 U27. Each
+    # announcing short gets both headers before stepping down at c2.
+    wire = MANY[:134]
+    turn, queue = ask(wire)
+    for reply, value, header in (
+            ('V27', 13, 'A'), ('V27', 13, 'B'), ('X27', 60, 'A'),
+            ('Z27', 60, 'B'), ('Z27', 48, 'A'), ('Z27', 48, 'B'), ('Z27', 52, 'A')):
+        p = hold(turn, reply)
+        assert (p.kind, p.value, p.header) == (Kind.SHORT, value, header)
+        assert queue.tx_acked_bytes == 0
+
+    # 70.650–126.900: a held word leaves the same bytes at the same counter.
+    for i, (reply, copies) in enumerate((('U27', 5), ('X27', 3), ('V27', 2),
+                                         ('X27', 1), ('V27', 1))):
+        for _ in range(copies):
+            p = hold(turn, reply)
+            assert (p.kind, p.status & 3, p.payload) == (
+                Kind.CHIRP, (2+i) % 4, wire[22*i:22*(i+1)])
+            assert queue.tx_acked_bytes == 22*i
+    p = hold(turn, 'T27')
+    assert (p.kind, p.level, p.status, p.payload) == (Kind.LONG, 2, 0x43, wire[110:])
+    assert queue.tx_acked_bytes == 110
+    at = p.stream_sample+round(3.425*FS)
+    turn.observe(word('Y27', at, extent=.8, responds_to=p.stream_sample), now=at+round(.25*FS))
+    idle = packet(Kind.BODY, at, b'', 0, p.stream_sample)
+    turn.observe(replace(idle, outcome=Registered.ENRICHED), now=at+round(.82*FS))
+    assert turn.decide(at+round(.925*FS)-turn.lead).word == 'V27'
+    assert queue.tx_acked_bytes == len(wire)
+
+
+def test_k4msu_idle_0x42_draws_the_request_without_queued_bytes():
+    turn, queue = machine(role='irs', data='long', normal_long=True, breakin='stock',
+                          answer_offset=.925, long_answer_offset=3.425, managed_application=True)
+    turn._open_receive_epoch(FS)
+    at = round(135.323*FS)
+    due = at+round(3.425*FS)
+    turn.observe(packet(Kind.LONG, at, b'\x1e'*69, 0x42), now=at+round(3.3*FS))
+    turn.decide(due-turn.lead)
+    p = turn.keyed()
+    for i in range(3):
+        assert (p.kind, p.status, p.payload, p.stream_sample) == (
+            Kind.BODY, 0x40, b'', due+i*round(3.75*FS))
+        if i < 2:
+            p = hold(turn, None)
+    assert hold(turn, 'V27').value == 13
+    assert queue.tx_acked_bytes == 0

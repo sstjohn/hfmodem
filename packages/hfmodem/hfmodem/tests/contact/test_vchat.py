@@ -8,6 +8,7 @@ import tempfile
 
 import pytest
 
+from hfmodem.mailroom.chat import ChatRows
 from hfmodem.contact import vchat as v
 from hfmodem.kestrel.host.protocol import VERSION_STRING
 from hfmodem.tests.evidence import RECORD, require_input
@@ -116,8 +117,9 @@ def test_literal_tags_round_trip(name, tag):
     if tag.emit:
         assert v.emit_tag(name) == tag.wire
     else:
-        with pytest.raises(ValueError, match='evidenced'):
+        with pytest.raises(ValueError) as rejected:
             v.emit_tag(name)
+        assert str(rejected.value) == f'Cannot send CHAT tag {name!r} in this form'
 
 
 def test_unknown_and_incomplete_tags_are_never_dropped():
@@ -298,6 +300,31 @@ def test_a_host_without_the_upper_limit_is_set_to_the_one_width(bw):
     host.client.initialize('w9ssj', bw)
     assert [line for line in host.sent if line.startswith('BW')] == [f'BW{bw}MAX2750', f'BW{bw}']
     assert host.client.bandwidth == bw
+
+
+@pytest.mark.parametrize('limit,expected', [(500, 500), (1200, 500), (2000, 500), (2300, 2300),
+                                            (2400, 2300), (2450, 2300), (2750, 2750)])
+def test_answer_limit_keeps_the_call_width(limit, expected):
+    from hfmodem.core.config import Listener
+    station = automatic_station()
+    station.listener = Listener(answer_bw=limit)
+    host = Host(replies={'VERSION': ['VERSION test-host'], 'BW2750MAX2300': ['OK']})
+    host.client.initialize('w9ssj', 2750, cfg=station, dial=7_102_000)
+    assert f'BW2750MAX{expected}' in host.sent
+    host.client.answer_on(7_103_000)
+    assert host.client.answer_max == 500
+    host.client.answer_on(7_102_000)
+    assert host.client.answer_max == expected and host.client.bandwidth == 2750
+
+
+def test_answer_limit_also_caps_calls_on_a_single_width_host():
+    from hfmodem.core.config import Listener
+    station = automatic_station()
+    station.listener = Listener(answer_bw=2300)
+    host = Host(replies={'BW2750MAX2300': ['WRONG']})
+    host.client.initialize('w9ssj', 2750, cfg=station, dial=7_102_000)
+    assert [s for s in host.sent if s.startswith('BW')] == ['BW2750MAX2300', 'BW2300']
+    assert host.client.bandwidth == 2300
 
 
 def automatic_station():
@@ -813,7 +840,8 @@ class Desk:
             yield from ()
         self.flow.received_retune_steps = retune
         self.flow.dial = 14_105_000
-        self.mailbox = v.Mailbox(mailbox or tempfile.mkdtemp())
+        from hfmodem.core.config import HeldMail
+        self.mailbox = ChatRows(mailbox or tempfile.mkdtemp(), held=HeldMail(calls=['anyone'], max_age_days=3650))
         self.session = v.Session(self.host.client, self.flow, say=self.said.append, mailbox=self.mailbox,
                                  emit=lambda kind, **record: self.events.append(dict(kind=kind, **record)),
                                  arm=self.armed.append, line_state=lambda: self.line,
@@ -1089,7 +1117,7 @@ def test_answer_a_heard_cq_from_monitoring_to_monitoring(monkeypatch):
         'answering N0TEST on slot 12 (14106.500 kHz) at 500 Hz',
         'connecting N0TEST on 14106.500 kHz at 500 Hz',
         'connected N0TEST; Enter sends, /bye ends',
-        'N0TEST: chat client',
+        'N0TEST: CHAT station',
         'N0TEST: de N0TEST <R+03> <S:VE>\n        Good evening',
         'N0TEST advertises: VMail, email',
         'N0TEST disconnected; keying line reads LOW',
@@ -1274,7 +1302,7 @@ def test_heard_list_keeps_numbers_and_ages_and_rejects_a_stale_answer(monkeypatc
     assert desk.legacy_said[-1].endswith('2026-10-26 00:01:34Z')
     assert desk.kinds('heard')[-1]['received_unix'] == 1792972894
     desk.do('/heard')
-    assert desk.legacy_said[-2:] == ['  1  K7QB     slot 2   14103.500 kHz   500 Hz  SN  +1.0  2 min',
+    assert desk.legacy_said[-2:] == ['  1  K7QB     slot 2   14103.500 kHz   500 Hz  SN  +1.0  1 min',
                               '  2  WX2DX    slot 4   14102.000 kHz   500 Hz  SN  +1.0  now']
     desk.host.now += v.HEARD_STALE_S
     desk.do('/answer 1')
@@ -1878,8 +1906,8 @@ def test_away_greets_a_caller_keeps_receiving_until_absolute_deadline(tmp_path):
     shown = desk.legacy_said[-1].split('\n')
     assert len(shown) == len(body.replace('\r\n', '\n').split('\n'))
     assert shown[0] == '  KL7QR» Hello Ale,' and shown[-1] == '  '
-    index, = (tmp_path / 'index.jsonl').read_text(encoding='utf-8').splitlines()
-    record = json.loads((tmp_path / (json.loads(index)['id'] + '.json')).read_text(encoding='utf-8'))
+    record = ChatRows(tmp_path).read(1)
+    assert not (tmp_path / 'index.jsonl').exists()
     assert record == {'id': record['id'], 'utc': record['utc'], 'direction': 'in', 'from': 'KB6CIO', 'to': 'W9SSJ',
                       'via': 'KB6CIO', 'subject': 'RE: Exploring New Paths - 2', 'body': body,
                       'dial_hz': 14_105_000, 'snr': -5.0}

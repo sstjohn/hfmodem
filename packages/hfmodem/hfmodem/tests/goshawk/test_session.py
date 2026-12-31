@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from hfmodem.core.contact_end import CallAnswer
 from hfmodem.goshawk.messages import NO_FRONT, Call, read_control
 from hfmodem.goshawk.modes import MODES
 from hfmodem.goshawk.receive import receive
@@ -584,6 +585,16 @@ def test_fixed_contact(monkeypatch):
     assert not a.link and not b.link
 
 
+def arriving_reply(caller, start, wave, header):
+    receiver = Receiver()
+    assert not list(receiver.feed(wave[:8000], connected=True))
+    assert receiver.start.header == header
+    assert not caller.tick(start+1, arriving=True)
+    rx, = receiver.feed(wave[8000:], connected=True)
+    assert rx.header == header
+    return rx
+
+
 @pytest.mark.parametrize('limit,snr,rec', [(1, -8, 9), (2, -5, 10), (0, -8, 30)])
 def test_bulk_wish_and_reply(limit, snr, rec):
     a,b,_ = pair(limit)
@@ -596,11 +607,15 @@ def test_bulk_wish_and_reply(limit, snr, rec):
     ctl, _ = read_control(receive(request.render()), KEY, 0)
     assert (ctl.wanted, ctl.size) == (rec, 3)
     assert (14 in ctl.ext) == (limit > 0)
-    timeout = a.due
-    reply = send(b,a)
+    start = b.due
+    reply, = b.tick(start)
     assert reply.mode.rec == rec
     assert len(reply.blocks) == (11 if limit else 8)
-    assert b.last_tx < timeout
+    assert start+1 < a.due < b.last_tx
+    wave = channel(reply.render(), 24, int(b.last_tx*100), hz=-103)
+    rx = arriving_reply(a, start, wave, reply.header)
+    assert b.last_tx < a.due
+    assert a.hear(rx, b.last_tx)
 
 
 def test_chat_wishes_stay_short():
@@ -678,6 +693,28 @@ def test_call_with_abilities_and_bytes_of_a_later_release(rec):
     value = read_control(receive(answer.render()), 0, 1)[0].ext[10]
     assert value[0] == 2 and value[5:] == bytes(3)
     assert b.link.front and b.call.abilities == 0xfffd
+
+
+@pytest.mark.parametrize('reason, detail, words', [
+    (1, 0x24, 'only supports Data2G versions 2 to 4'),
+    (1, 0x22, 'only supports Data2G version 2'),
+    (2, 0, 'heard us but is not listening for calls'),
+    (3, 0, 'is in another contact'),
+    (4, 0, 'refused the call'),
+    (5, 1, 'cannot use tones alone for Data2G'),
+    (5, 4, 'does not support Data2G demand 4'),
+    (83, 0, 'refused the call (reason 83)'),
+])
+def test_refusal_only_answers_our_own_call(reason, detail, words):
+    a, _, (events, _) = pair()
+    a.tick(a.due)
+    for call in (replace(a.call, nonce=a.call.nonce ^ 1), a.call):
+        reply = call.answer(MODES[9], 2, reason=reason, detail=detail)
+        ours = call == a.call
+        assert a.hear(receive(reply.render()), a.last_tx+2) == ours
+        assert a.active != ours
+    warning, = [event[1] for event in events if event[0] == 'warning']
+    assert isinstance(warning, CallAnswer) and warning == f'{PEER} {words}'
 
 
 def test_an_answer_with_an_unknown_demand_ends_the_call_with_a_reason():
@@ -897,6 +934,117 @@ def test_a_poll_for_our_unanswered_data_slows_the_answering_station():
     slower = send(b, a)
     assert slower.mode.rec == 21
     assert 2 in read_control(receive(slower.render()), KEY, 1)[0].ext
+
+
+@pytest.mark.parametrize('turn', [0, 10, 63])
+def test_unread_answer_after_data(turn):
+    a, b, _ = pair()
+    b.turn = turn
+    send(a, b)
+    send(b, a)
+    a.link.answer = 9
+    a.write(b'hello', a.due)
+    send(a, b)
+    start = b.due
+    reply, = b.tick(start)
+    wave = modulate(reply)
+    assert len(wave) == 15744
+    wave[-10320:] = 0
+    rx = arriving_reply(a, start, wave, reply.header)
+    assert a.due > b.last_tx+10
+    assert not a.hear(rx, b.last_tx)
+    assert a.garbled and a.action == 'timeout'
+    assert a.due == pytest.approx(max(b.last_tx, a.last_tx+turn/10)+1.)
+    assert not a.tick(a.due-.01)
+    assert a.tick(a.due) and a.silence == 1
+
+
+@pytest.mark.parametrize('limit', [0, 1, 2])
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('turn', [0, 5, 10, 63])
+def test_silent_reply_wait(limit, reverse, turn):
+    a, b, _ = pair(limit, reverse=reverse)
+    b.turn = turn
+    send(a, b)
+    send(b, a)
+    a.write(b'hello', a.due)
+    send(a, b, drop=True)
+    assert a.due-a.last_tx == pytest.approx(turn/10+2.5)
+    assert not a.tick(a.due-.01)
+    send(a, b)
+    send(b, a)
+    if a.waiting:
+        send(a, b)
+        send(b, a)
+    assert not a.waiting and not a.silence
+    assert not b.action
+
+
+@pytest.mark.parametrize('limit', [0, 1, 2])
+@pytest.mark.parametrize('front', [False, True])
+def test_unread_id_before_data(limit, front):
+    a, b, events = pair(limit)
+    send(a, b)
+    send(b, a)
+    send(a, b)
+    b.link.front = front
+    b.write(b'hello', b.due)
+    b.next_id = start = b.due
+    identification, data = b.tick(start)
+    first = modulate(identification)
+    first[6400 if limit == 0 else 5424:] = 0
+    wave = np.concatenate([first, modulate(data), np.zeros(800)])
+    receiver = Receiver()
+    heard = []
+    for pos in range(0, len(wave), 800):
+        block = wave[pos:pos+800]
+        now = start+(pos+len(block))/8000
+        for rx in receiver.feed(block, connected=True):
+            heard.append(a.hear(rx, now))
+            if len(heard) == 1:
+                assert a.due-now == pytest.approx(1.)
+        assert not a.tick(now, arriving=receiver.start is not None)
+    assert heard == [False, True]
+    assert texts(events[0]) == b'hello'
+
+
+def test_false_start_keeps_the_long_wait():
+    a, b, _ = pair(0)
+    send(a, b)
+    send(b, a)
+    send(a, b)
+    early = a.due
+    receiver = Receiver()
+    noise = np.zeros(8000)
+    noise[:2560] = b._id().render()[:2560]
+    assert not list(receiver.feed(noise[:6000], connected=True))
+    assert receiver.start and not receiver.start.header
+    assert not a.tick(early, arriving=True)
+    assert not list(receiver.feed(noise[6000:], connected=True))
+    assert not receiver.start
+    assert not a.tick(early+2)
+    assert a.due > early+8 and not a.garbled
+
+
+def test_long_data_starts_late():
+    a, b, events = pair()
+    send(a, b)
+    send(b, a)
+    a.link.wanted = 2
+    send(a, b)
+    b.write(bytes(75), b.due)
+    start = a.due-1
+    reply, = b.tick(start)
+    assert b.last_tx > a.due+20
+    receiver = Receiver()
+    wave = np.pad(modulate(reply), (0, 800))
+    for pos in range(0, len(wave), 800):
+        block = wave[pos:pos+800]
+        now = start+(pos+len(block))/8000
+        for rx in receiver.feed(block, connected=True):
+            assert a.hear(rx, now)
+        assert not a.tick(now, arriving=receiver.start is not None)
+    assert texts(events[0]) == bytes(75) and not a.silence
 
 
 def test_slow_answer_after_poll():

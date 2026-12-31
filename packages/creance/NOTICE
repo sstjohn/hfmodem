@@ -20,9 +20,9 @@ is attribution. LICENSES/ holds the text of every licence a file names.
 
 See docs/protocols/LICENSE.md for the protocol documentation's licence.
 
-The trained networks of the hfcaracara package, in the file hfcaracara/caracara.npz,
-are under the Creative Commons Attribution-ShareAlike 4.0 International licence,
-which covers that file and nothing else.
+The trained networks of the hfcaracara package, in caracara.npz, nora.npz and
+pace.npz, are under the Creative Commons Attribution-ShareAlike 4.0 International licence,
+which covers those files and nothing else.
 
 Recordings of on-air transmissions, this station's and other stations', and
 data decoded from them, are listed in REUSE.toml as NOASSERTION. The project
@@ -56,6 +56,12 @@ layouts, the command, group and letter tables and the wording of replies are fro
 program, which is under the GNU General Public License version 3. The parity checks are
 measured from JS8 transmissions. The word list is fetched and never shipped.
 docs/protocols/harrier/JS8.md lists the source of each part.
+
+The LDPC shifts in aplomado/ldpc-shifts.json are from open-hf-2800 (OHF-001).
+The code tables and the test vectors in tests/aplomado/vectors.json carry
+the MIT licence (LICENSES/MIT.txt).
+
+    Copyright (c) 2026 Jason Milldrum (NT7S) and open-hf-2800 contributors
 
 OHFD is Jason Milldrum NT7S's; harrier implements the published specification. The parity
 checks are measured from OHFD transmissions, as JS8's are.
@@ -160,7 +166,7 @@ The names identify protocols, products and interoperability targets.
               published draft and test vectors, and contains none of its code.
 
   Winlink,    Named as applications that can drive a modem here through one of
-  Pat, VarAC  the host dialects it offers. Naming them is a statement of what
+  Pat         the host dialects it offers. Naming them is a statement of what
               works with what, not a claim of association or endorsement.
 
   SCS         The developer of the PACTOR controllers whose host command set is

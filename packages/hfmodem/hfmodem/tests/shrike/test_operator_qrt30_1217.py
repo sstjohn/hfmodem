@@ -43,7 +43,7 @@ def test_ctrl_g_cbreak_keeps_isig_and_restores_terminal(ending, capsys, monkeypa
                         time.sleep(.005)
                     assert tx._operator_qrt.requested
                     first = tx._operator_qrt.wall
-                    os.write(master, b'\x07')
+                    os.write(master, b'\x07' * 20)
                     time.sleep(.08)
                     assert tx._operator_qrt.wall == first
                     if ending == 'exception':
@@ -67,7 +67,8 @@ def test_ctrl_g_cbreak_keeps_isig_and_restores_terminal(ending, capsys, monkeypa
         assert not any(t.name == 'operator-qrt-input' for t in threading.enumerate())
         out = capsys.readouterr().out
         assert out.count('Ctrl-G: close the link cleanly (30 s max)') == 1
-        assert out.count('QRT already in progress') == 1
+        assert out.count('Closing the link. This can take up to 30 s. Ctrl-C stops at once.') == 1
+        assert out.count('Still closing the link, up to 30 s left. Ctrl-C stops at once.') == 1
     finally:
         os.close(master)
         os.close(slave)

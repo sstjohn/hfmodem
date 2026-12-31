@@ -640,7 +640,7 @@ class Rig:
     # -- tuning ------------------------------------------------------------
 
     @leased
-    def tune(self, centre_hz: float) -> None:
+    def tune(self, centre_hz: float) -> int:
         """Point the radio at a published channel centre.
 
         The dial is derived, never configured. Re-read afterwards because it does
@@ -649,19 +649,20 @@ class Rig:
         if self.cat is None:
             raise RigError("no CAT configured")
         if self.asynchronous:
-            self._tune_cat(centre_hz)
-            return
+            return self._tune_cat(centre_hz)
         with self.cat.hold(), self._lock:
             if self.keyed:
                 raise RigBusy("refusing to retune while keyed")
             if self._dial_pins:
                 raise RigBusy("refusing to retune a pinned dial")
             dial = band.dial_hz(centre_hz)
-            self.cat.set_freq(dial)
-            self._cache_dial(self.cat.freq())
+            from .dialcheck import point
+            self._cache_dial(point(dial, self.cat.freq, self.cat.set_freq))
             if abs(self._dial_hz - dial) > band.QSY_TOLERANCE_HZ:
                 raise RigError(
                     f"asked for dial {dial} Hz, the radio reports {self._dial_hz}.")
+
+            return self._dial_hz
 
     def _tune_cat(self, centre_hz):
         dial = band.dial_hz(centre_hz)
@@ -671,14 +672,37 @@ class Rig:
                     raise RigBusy("refusing to retune while keyed")
                 if self._dial_pins:
                     raise RigBusy("refusing to retune a pinned dial")
+                generation = self._seq
                 self.configured_dial_hz = dial
                 if self._dial_at is None:
                     self._dial_hz = dial
                     self.dial_provenance = "configured"
-            self.cat.set_freq(dial)
-            actual = self._read_dial()
-            if self.dial_provenance == "read" and abs(actual - dial) > band.QSY_TOLERANCE_HZ:
+            from .dialcheck import point
+
+            def preempted():
+                with self._lock:
+                    return self._dial_pins or self.keyed or generation != self._seq
+
+            def read():
+                if preempted():
+                    return None
+                hz = self._read_dial()
+                return hz if self.dial_provenance == "read" else None
+
+            def write(hz):
+                if not preempted():
+                    self.cat.set_freq(hz)
+
+            actual = point(dial, read, write)
+            if actual is None:
+                with self._lock:
+                    if preempted() and self._dial_hz != dial:
+                        raise RigBusy("retune interrupted by a key or dial pin")
+                    return self._fallback_dial()
+            if abs(actual - dial) > band.QSY_TOLERANCE_HZ:
                 raise RigError(f"asked for dial {dial} Hz, the radio reports {actual}.")
+
+            return actual
 
     def _cache_dial(self, hz: int) -> None:
         self._dial_hz = audio_copy.dial_hz = hz

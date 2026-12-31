@@ -32,8 +32,12 @@ def profile(name):
                               'or ~/.winlink-pw, else asks')
 
     def arguments(air):
+        if name in ('ohf2800', 'modem73'):
+            air.add_argument('--dial', type=int, metavar='HZ', help='USB dial for a station outside the list')
         air.add_argument('--bw', type=int, choices=WIDTHS[name],
-                         help="the width to call at, in Hz; default the station's listed width")
+                         help="MODEM73 uses 2400 Hz" if name == 'modem73' else
+                              "call width in Hz (default 2800 with --dial)" if name == 'ohf2800' else
+                              "the width to call at, in Hz; default the station's listed width")
         timed(air)
 
     def campaign_arguments(many):
@@ -56,6 +60,8 @@ def profile(name):
         if password:
             words += ['--mail-password-file', password]
         width = ardop.width(args, peer)
+        if name == 'modem73' and width != 2400:
+            raise ValueError('MODEM73 takes 2400 Hz')
         if name == 'ion' and width != 2450:
             raise ValueError('Ion HF links are only 2450 Hz wide')
         return words, dict(bw_hz=width, listed_bw_hz=peer['bw_hz'],

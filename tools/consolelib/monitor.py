@@ -38,7 +38,7 @@ from creance.monitor import OURS, TRACKER, aggregate, default_specs
 from creance.monitor.activity import CONFIRMED, Detection
 from creance.monitor.switches import Switches
 from hfhost.audio import FS, SAMPLE_WIDTH, AudioError, AudioSource, KiwiSource
-from hfmodem.core import wav
+from hfmodem.core import recording_policy, wav
 import numpy as np
 
 from . import arm, claim, rigsource, station
@@ -75,12 +75,7 @@ SAME_S = 1.0
 
 
 def capture_root(cfg=None):
-    cfg = cfg or rigsource.station_config()
-    where = cfg.audio.capture_dir if cfg else ''
-    if not where:
-        raise ValueError('station.toml has no [audio] capture_dir, and a monitor keeps other '
-                         "people's traffic outside the tree. Set it.")
-    return Path(where).expanduser()
+    return recording_policy.capture_root(cfg or rigsource.station_config())
 
 
 def home():
@@ -250,6 +245,10 @@ class Lines:
             return self.frame(d)
         if d.modem == TRACKER:
             return self.track(d)
+        if d.modem == 'modem73':
+            return 'MODEM73', self.decoded(d), tentative
+        if d.modem == 'ohf2800':
+            return 'OHF 2800', self.decoded(d), tentative
         if d.text is not None or d.protocol == 'CW':
             return d.protocol.lower(), self.decoded(d), tentative
         role = d.role or ('called' if d.kind == 'CONNECT' else '')
@@ -845,8 +844,12 @@ def report(args):
             attached_provenance.update(provenance | {'capture_state': 'ongoing'})
         else:
             written.write_text(json.dumps(provenance, indent=2) + '\n')
-        print(f'# monitor {chosen or "all modes"}  {source.window.label}  dial {dial_khz(dial_hz)}  -> {directory}',
+        label = 'OHF 2800' if chosen == 'ohf2800' else chosen
+        print(f'# monitor {label or "all modes"}  {source.window.label}  dial {dial_khz(dial_hz)}  -> {directory}',
               flush=True)
+
+        from . import mailgate
+        gateways = mailgate.book()
 
         def sink(d):
             if chosen and described['kind'] == 'rig':
@@ -857,6 +860,8 @@ def report(args):
             new = against(d) if against else False
             events(d, **({'in_live_run': not new} if against and against.counts(d) else {}))
             lines(d, new)
+            mailgate.monitor(gateways, d, dial.hz if ours_live else dial_hz, described['kind'],
+                             lambda text: lines.say(d.t, lines.clock(d.t, d.wall), 'mail', text))
             if described['kind'] == 'rig' and (d.monitor or {}).get('aprs') and not d.monitor.get('repeat'):
                 from hfmodem.ax25 import heard
                 heard.read(bytes.fromhex(d.monitor['raw'])).keep(d.modem)

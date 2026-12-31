@@ -142,6 +142,20 @@ def test_only_existing_rx_decoder_logs_feed_rx_diagnostics(audio):
     assert events == [('rx_protocol', {'text': 'control burst acknowledged our confirm'})]
 
 
+def test_verbose_data_receipts_without_a_burst_meter(audio):
+    _, io, events = audio
+    desk = Desk()
+    desk.session.command('/verbose on')
+    io.log('rx DATA acknowledged ack=41/41 bytes')
+    io.log('rx DATA acknowledged ack=41/41 bytes')
+    io.log('delivered 58 payload bytes to the host over=1')
+    io.log('tx per-over response — 11-symbol control burst over=1')
+    for kind, details in events:
+        desk.session.diagnostic(kind, **details)
+    assert desk.said[-3:] == ['← acknowledged, 41 bytes, 41 so far', '← acknowledged, 0 bytes, 41 so far',
+                              '→ acknowledged, 58 bytes, 58 so far']
+
+
 def test_recovery_and_closing_reasons_reach_default_terminal_and_event_log(audio, tools):
     import chat_terminal
     _, io, _ = audio

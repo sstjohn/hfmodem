@@ -21,7 +21,10 @@
 #   ./tools/onair.sh mercury-mail GW CENTRE BW --mail-…   # Winlink exchange, Mercury
 #   ./tools/onair.sh data2g-mail GW CENTRE BW --mail-…    # Winlink exchange, Data2G
 #   ./tools/onair.sh aether-mail GW CENTRE BW --mail-…    # Winlink exchange, Aether HF
+#   ./tools/onair.sh modem73-mail GW CENTRE 2400 --mail-…  # Winlink exchange, MODEM73
+#   ./tools/onair.sh ohf2800-mail GW CENTRE BW --mail-…  # Winlink exchange, OHF 2800
 #   ./tools/onair.sh ion-mail GW CENTRE 2450 --mail-…     # Winlink exchange, Ion HF
+#   ./tools/onair.sh sabir-mail GW CENTRE BW --mail-…     # Mail exchange, Sabir
 #   ./tools/onair.sh vara-mail GW CENTRE [BW] --mail-…  # Winlink exchange, VARA
 #            # BW is 2300 (the default), 500, or 2750 — 2750 is bench-proven only
 #   ./tools/onair.sh vara-chat | pactor-chat | chat     # chat sessions
@@ -66,13 +69,9 @@
 # shows is the contact, and `ONAIR_VIEW=full ./tools/onair.sh ...` shows the rest
 # of it there too.
 #
-# --force does NOT wait. It is the operator saying the channel is clear now, so
-# the sense runs once, its reading is recorded, and the refusal is waived --
-# POUNCE_WAIT is not spent reaching a verdict that has already been overruled.
-# It waives the receive level too, which decides whether the arm can be read back
-# rather than whether it may go out, including this launcher's initial no-audio
-# check. The VARA ready caller separately checks its receiver before originating;
-# --force does not waive that final check.
+# --force calls without listening. It is the operator saying the channel is clear
+# now, so neither the channel nor the receive level is judged and POUNCE_WAIT is
+# not spent. VARA alone still hears two seconds, for its noise floor.
 #
 # POUNCE_WAIT is how long an occupied channel is waited out rather than refused,
 # in seconds. Every verb in this file honours it — pactor, vara, ardop, both
@@ -143,7 +142,7 @@ case "${RIG_GENERIC_KEY:-}:$launcher_verb:$launcher_flight" in
     # The launcher reads an address from the station file, and starts its own rigctld for it.
     case "$CAT_PORT" in *:[0-9]*) unset CAT_PORT ;; esac
     case "$launcher_verb" in
-      pactor|pactor-answer|preflight|vara|vara-mail|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|sabir|vara-chat|pactor-chat|chat|vara-txcal|rtty|pounce)
+      pactor|pactor-answer|preflight|vara|vara-mail|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|ohf2800-mail|modem73-mail|sabir-mail|sabir|vara-chat|pactor-chat|chat|vara-txcal|rtty|pounce)
         exec "${HFMODEM_PYTHON:-$VENV/python}" "$(dirname "${BASH_SOURCE[0]}")/onair.py" "$@" ;;
     esac ;;
 esac
@@ -196,7 +195,7 @@ relaunch=0
 recording_verb="${1:-}"
 [ "$relaunch" = 0 ] || recording_verb="${2:-}"
 case "$recording_verb" in
-  pactor*|vara*|ardop*|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|sabir|rtty|pounce)
+  pactor*|vara*|ardop*|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|ohf2800-mail|modem73-mail|sabir-mail|sabir|rtty|pounce)
     # The prepared pass is the first pass's re-exec: its flags were consumed
     # there and the policy it exported is the one this attempt runs under.
     if [ "$relaunch" = 1 ]; then
@@ -236,14 +235,14 @@ if [ -n "$RECORDING_DESTINATION" ]; then
 fi
 if [ "$relaunch" = 0 ]; then
 case "$identity_verb" in
-  pactor*|vara*|ardop*|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|sabir|chat)
+  pactor*|vara*|ardop*|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|ohf2800-mail|modem73-mail|sabir-mail|sabir|chat)
     MYCALL="$(station_mycall)"
     [ -n "$MYCALL" ] || die "set MYCALL or [station] mycall before calling"
     ;;
   rtty) MYCALL="$(station_mycall)" ;;
 esac
 case "$identity_verb" in
-  pactor|pactor-answer|pactor-chat|vara|vara-mail|vara-chat|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|chat)
+  pactor|pactor-answer|pactor-chat|vara|vara-mail|vara-chat|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|ohf2800-mail|modem73-mail|sabir-mail|chat)
     # Resolve final identity flags before CAT/audio setup. Freeze the fallback
     # so edits to the station file during a pounce cannot change this attempt.
     # Module launchers must validate in their actual snapshot environment.
@@ -480,7 +479,7 @@ export WINLINK_PASSWORD="${WINLINK_PASSWORD:-}"
 # avoiding, so a verb with nothing to witness says so rather than ignoring it.
 if [ -n "$WITNESS" ]; then
   case "${1:-}" in
-    pactor|vara|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|vara-mail|sabir|pounce) ;;
+    pactor|vara|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|ohf2800-mail|modem73-mail|sabir-mail|vara-mail|sabir|pounce) ;;
     *) die "--witness records a third-party receiver alongside a transmission, \
 and '${1:-}' does not key" ;;
   esac
@@ -560,7 +559,9 @@ rigctld_start() {
   [ "$1" = none ] || die "rigctld never holds the key"
   [ "${ONAIR_CAT_DELEGATED:-}" != 1 ] || [ "$CLAIM_OWNED" = 1 ] || return 0
   rigctld_stop || die "CAT cleanup failed"
-  claim_daemon_start "${TMPDIR:-/tmp}/rigctld.log" || die "rigctld startup failed"
+  local log="${TMPDIR:-/tmp}/rigctld.log"
+  [ "${HFMODEM_MULTI_RADIO:-}" != 1 ] || log="${CLAIM%/*}/rigctld.log"
+  claim_daemon_start "$log" || die "rigctld startup failed"
 }
 
 # Everything that has to be present before a modem is started. Named here rather
@@ -651,6 +652,7 @@ refuse_usage_error() {
 # 20 s budget.
 WITNESS_PLACE_S="${WITNESS_PLACE_S:-60}"
 WITNESS_PID=
+STATION_MAIL_SESSION=
 WITNESS_RECORDED=
 WITNESS_WAV=
 # HOW LONG IT RECORDS. An arm's length is not known when it starts, so this is a
@@ -760,6 +762,14 @@ witness_stop() {
   [ -n "$WITNESS_PID" ] || [ -e "$log" ] || return 0
   exec 16>&-
   [ -z "${WITNESS_CONTROL:-}" ] || rm -f "$WITNESS_CONTROL"
+  if [ -n "${STATION_MAIL_SESSION:-}" ]; then
+    local lane
+    lane="$("${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/rpr_mail.py" receive-lane "$SESSION")" || lane=
+    if [ -n "$lane" ]; then
+      WITNESS_ROOT="${lane%%|*}"
+      WITNESS_STREAM="${lane#*|}"
+    fi
+  fi
   local pid="$WITNESS_PID" stream="${WITNESS_STREAM:-$SESSION/stream.wav}"
   WITNESS_PID=
   local stop_status=0 child_status=0
@@ -834,6 +844,7 @@ unkey_and_exit() {          # <the modem's status> <dial> [<tool argparsed>]
     exit "$rc"
   fi
   [ -z "${3:-}" ] || refuse_usage_error "$rc" "$3"
+  if [ -n "${HFMODEM_REPORT_END:-}" ]; then printf 'CALL ENDED %s\n' "$rc"; fi
   if [ "${3:-}" = kestrel_connect.py ]; then
     # VARA has exited and released PTT. Release its CAT daemon before the
     # power query can fall back to opening the serial port directly.
@@ -905,10 +916,17 @@ ${BASH_SOURCE[0]##*/} says what each verb reads, and its flags come after"
     esac
   done
   before_the_gate
-  # A wait that cannot change the answer is the slot spent for nothing: --force
-  # waives the refusal below, and the operator gave the word because the channel
-  # is clear NOW. The sense still runs, prints and records; deaf is still fatal.
-  local wait_s="${POUNCE_WAIT:-0}"; [ -n "$KEY_FORCE" ] && wait_s=0
+  # --force is the operator's word that the channel is clear now.
+  local wait_s="${POUNCE_WAIT:-0}"
+  if [ -n "$KEY_FORCE" ]; then
+    claim_pending tune
+    tune "$dial"
+    # VARA opens its receive gate from the band's own noise, so it still needs two
+    # seconds of it: without them it can miss the answer to its first request.
+    [ "$modem" != vara ] || KEY_ARGS+=(--pounce-wait 0 --listen-first 2)
+    echo "  --force: calling now, without listening first"
+    return 0
+  fi
   if [ "$modem" = vara ]; then
     # Kestrel opens and warms the codec before judging fresh RX windows. A
     # shell clear decision followed by startup and another eight-second sense
@@ -923,17 +941,13 @@ ${BASH_SOURCE[0]##*/} says what each verb reads, and its flags come after"
     printf '  occupancy check delegated to ready VARA caller (wait budget %ss)\n' "$wait_s"
     return 0
   fi
-  case "$KEY_FORCE:$modem" in
-    --force:mercury|--force:data2g|--force:aether|--force:ion)
-      tune "$dial"
-      echo "  --force: calling now, without listening first"
-      return 0 ;;
-  esac
-  sense_channel "$dial" "$modem" "$bw" "$wait_s" || rc=$?
-  # Deaf is answered ahead of --force and is fatal: the flag is the operator's
-  # ears overruling the detector, and a station with no receiver gives them
-  # nothing to weigh. The two shared an exit code once, and --force then keyed
-  # over an occupant nobody here could have heard.
+  local level_file= level=
+  if [ "${HFMODEM_RF_GAIN:-off}" = off ]; then level_file=$(mktemp) || level_file=; fi
+  SENSE_LEVEL_FILE="$level_file" sense_channel "$dial" "$modem" "$bw" "$wait_s" || rc=$?
+  if [ -n "$level_file" ]; then
+    IFS= read -r level < "$level_file" || level=
+    rm -f "$level_file"
+  fi
   case "$rc" in
     0) ;;
     2) die "no '$AUDIO' input — this station cannot hear the channel, so it may not call on it" ;;
@@ -941,19 +955,15 @@ ${BASH_SOURCE[0]##*/} says what each verb reads, and its flags come after"
     # A HOST SAYING IT IS FREE IS A GO-AHEAD, NOT A WAIVER. Nothing was
     # overruled here: the sense read an ident out of the channel and the station
     # that owns it has no link in progress, so the wait budget has nothing left
-    # to buy and is not spent. `--force` never came into it.
+    # to buy and is not spent.
     5) read -r free_ident free_kind free_at <<<"$(host_free)"
        printf '  host %s free on %s — %s, calling now\n' \
               "$free_ident" "$dial" "$free_kind"
        export HOST_FREE_IDENT="$free_ident" HOST_FREE_AT="$free_at" ;;
-    *) [ -n "$KEY_FORCE" ] || refuse_busy "channel in use, and the ${wait_s}s wait budget is \
-spent — listen first, or pass --force to override"
-       # The operator listening to the channel is a better instrument than a
-       # window, and is the only thing that should ever override it — never a
-       # threshold edited to let a run through.
-       echo "  --force: calling anyway over an occupant" ;;
+    *) refuse_busy "channel in use, and the ${wait_s}s wait budget is \
+spent — listen first, or pass --force to override" ;;
   esac
-  gate_rx_level
+  gate_rx_level "$level"
 }
 
 # WHAT THE RECEIVER IS DELIVERING, ASKED WHILE NOTHING IS KEYED -- and the policy
@@ -965,24 +975,22 @@ spent — listen first, or pass --force to override"
 # is the channel this arm gets rather than the last one's. A refusal is the
 # operator's to waive, because what the level decides is whether the arm can be
 # read afterwards and not whether it may go out. The modem's readiness checks
-# remain separate: the final VARA receiver check cannot be waived with --force.
+# remain separate.
 #
 # IT REFUSES WITH 1 RATHER THAN CHANNEL_BUSY, so `pounce` does not go round
 # again: another window is what a taken channel needs, and no number of them
 # turns a gain up.
 gate_rx_level() {
   claim_pending rx-level
-  local rc=0
-  rx_level || rc=$?
+  local rc="${1:-}"
+  if [ -z "$rc" ]; then rc=0; rx_level || rc=$?; fi
   case "$rc" in
     0) ;;
-    2) [ -n "$KEY_FORCE" ] || die "no audio from '$AUDIO' -- this station cannot hear the channel it is
-   about to key on; pass --force to key anyway"
-       echo "  --force: calling anyway on a codec delivering nothing" ;;
+    2) die "no audio from '$AUDIO' -- this station cannot hear the channel it is
+   about to key on; pass --force to key anyway" ;;
     3) echo "  quiet but live: calling anyway; nothing keyed from here may read back" ;;
-    *) [ -n "$KEY_FORCE" ] || die "the receive level cannot carry this arm -- set the
-   gain the line above names and call again, or pass --force to key anyway"
-       echo "  --force: calling anyway on a receiver at that level" ;;
+    *) die "the receive level cannot carry this arm -- set the
+   gain the line above names and call again, or pass --force to key anyway" ;;
   esac
 }
 
@@ -1040,7 +1048,7 @@ def admission_failed():
 atexit.register(admission_failed)
 import math
 import numpy as np, sounddevice as sd
-from hfmodem.core.levels import NO_AUDIO_CAUSE, is_digital_silence
+from hfmodem.core.levels import NO_AUDIO_CAUSE, QUIET_RECEIVER, is_digital_silence
 ins = [i for i, x in enumerate(sd.query_devices())
        if "$AUDIO" in x["name"] and x["max_input_channels"] > 0]
 if not ins:
@@ -1064,9 +1072,7 @@ r = float(np.sqrt(np.mean(a.astype(float) ** 2)))
 if r > 0.01:
     print(f"  receiver rms {r:.5f} -> LIVE, not transmitting")
 elif not is_digital_silence(a):
-    print(f"  receiver rms {r:.5f} ({20 * math.log10(r):.1f} dBFS) -> QUIET: the codec is delivering audio and "
-          "the band is not. Check the radio's AF gain, its VFO and its mode "
-          "before suspecting the keying line.")
+    print(f"  receiver rms {r:.5f} ({20 * math.log10(r):.1f} dBFS) -> QUIET: {QUIET_RECEIVER}")
 else:
     print(f"  receiver rms {r:.5f} -> NO AUDIO: {NO_AUDIO_CAUSE}")
 raise SystemExit(0 if r > 0.01 else 1)
@@ -1320,7 +1326,8 @@ nothing after -- '${KEY_ARGS[0]}' would go nowhere"
   # A pounce passes Ctrl-C on as USR2, being the shell that can trap it. Until the
   # client calls there is no link to close.
   trap 'exit 130' USR2
-  claim_start "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.besra.host.run_server \
+  ardop_port=$("${HFMODEM_PYTHON:-$VENV/python}" -c 'from hfmodem.core.radio_slots import ardop_port; print(ardop_port())') || exit 1
+  claim_start "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.besra.host.run_server --control-port "$ardop_port" \
       --radio "$RIG_NAME" --rigctld "127.0.0.1:$RIGCTLD_PORT" \
       --audio-in "$AUDIO_IN" --audio-out "$AUDIO_OUT" \
       --channel "$centre" --bandwidth "$bw" \
@@ -1333,10 +1340,10 @@ nothing after -- '${KEY_ARGS[0]}' would go nowhere"
   # the sleep as well as a sooner one.
   serving=
   for _ in $(seq 40); do
-    if nc -z 127.0.0.1 8515 2>/dev/null; then serving=1; break; fi
+    if radio_serving "$modem" "$ardop_port" "$((ardop_port + 1))" && nc -z 127.0.0.1 "$ardop_port" 2>/dev/null; then serving=1; break; fi
     sleep 0.25
   done
-  [ -n "$serving" ] || die "besra did not serve on 8515 within 10 s"
+  [ -n "$serving" ] || die "besra did not serve on $ardop_port within 10 s"
   # THE BANDWIDTH GOES TO BOTH ENDS. `ARQBW` from the host governs the next
   # ConReq, so besra started at 200 and called through a client holding its own
   # default went out at 2000: the line above announced BW200 and the session came
@@ -1355,11 +1362,10 @@ nothing after -- '${KEY_ARGS[0]}' would go nowhere"
     trap '' USR1 USR2
     wait "$CLAIM_PID"
   }
-  rc=0; goodbye_client "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/ardop_call.py" "$gw" 90 --bandwidth "$bw" || rc=$?
+  rc=0; goodbye_client "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/ardop_call.py" "$gw" 90 --cmd-port "$ardop_port" --bandwidth "$bw" || rc=$?
   claim_processes end "$modem" || exit 1
   claim_wait || true
   trap 'claim_exit $?' EXIT
-  sleep 2
   unkey_and_exit "$rc" "$((centre - 1500))" ardop_call.py
   ;;
 
@@ -1390,7 +1396,7 @@ ardop-mail)  # A whole Winlink exchange over one held ARDOP link: run_server own
   unkey_and_exit "$rc" "$((centre - 1500))" "besra run_server"
   ;;
 
-rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail)
+rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|ohf2800-mail|modem73-mail|sabir-mail)
   gw="${2:?gateway callsign}"; centre="${3:?channel centre Hz}"
   positional centre "$centre"
   station_mode="${1%-mail}"; bw=500; rest=4
@@ -1399,7 +1405,7 @@ rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail)
     positional bandwidth "$bw"
     rest=5
   fi
-  case "$station_mode" in rpr) title=RPR ;; mercury) title=Mercury ;; data2g) title=Data2G ;; aether) title='Aether HF' ;; ion) title='Ion HF' ;; esac
+  case "$station_mode" in rpr) title=RPR ;; mercury) title=Mercury ;; data2g) title=Data2G ;; aether) title='Aether HF' ;; ion) title='Ion HF' ;; ohf2800) title='OHF 2800' ;; modem73) title=MODEM73 ;; sabir) title=Sabir ;; esac
   require_hardware
   say "$title mail $MYCALL <-> $gw, centre $centre (dial $((centre - 1500))), BW$bw"
   rigctld_start none
@@ -1409,7 +1415,6 @@ rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail)
   SESSION="$(mktemp -d "$SESSION/$station_mode-XXXXXX")"
   witness_start "$((centre - 1500))" "$gw"
   mail_args=()
-  bound_args=()
   while [ ${#KEY_ARGS[@]} -gt 0 ]; do
     mail_word_count "${KEY_ARGS[@]}"
     if [ "$MAIL_VALUE" = 1 ]; then
@@ -1419,16 +1424,13 @@ rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail)
     case "${KEY_ARGS[0]}" in
       --mycall|--idcall) KEY_ARGS=("${KEY_ARGS[@]:2}") ;;
       --mycall=*|--idcall=*) KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
-      --cwid-optional) bound_args+=("${KEY_ARGS[0]}"); mail_args+=("${KEY_ARGS[0]}"); KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
-      --mail-fetch|--mail-radiopost) mail_args+=("${KEY_ARGS[0]}"); KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
+      --cwid-optional|--mail-fetch|--mail-radiopost) mail_args+=("${KEY_ARGS[0]}"); KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
       *) die "unknown $1 flag ${KEY_ARGS[0]}" ;;
     esac
   done
-  "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/rpr_mail.py" prepare \
-    "${HFMODEM_STATION:-$REPO/station.toml}" "$centre" "$SESSION" --rigctld-port "$RIGCTLD_PORT" --mode "$station_mode" ${mail_args[@]+"${mail_args[@]}"}
+  mail_stop_bound=$("${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/rpr_mail.py" prepare \
+    "${HFMODEM_STATION:-$REPO/station.toml}" "$centre" "$SESSION" --rigctld-port "$RIGCTLD_PORT" --mode "$station_mode" ${mail_args[@]+"${mail_args[@]}"})
   echo "  captures: $SESSION (station.toml, capture-*/, mail/)"
-  mail_stop_bound=$("${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/rpr_mail.py" stop-bound \
-    "$SESSION/station.toml" ${bound_args[@]+"${bound_args[@]}"})
   # A stop goes to the station once, as SIGUSR1: a terminal gives it the Ctrl-C as
   # well, and the generic cleanup's SIGTERM would read as a second signal and panic
   # before the closing ID. Any later signal here is a real second one.
@@ -1488,11 +1490,7 @@ rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail)
   trap '' USR1 USR2
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  lane="$("${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/rpr_mail.py" receive-lane "$SESSION")" || lane=
-  if [ -n "$lane" ]; then
-    WITNESS_ROOT="${lane%%|*}"
-    WITNESS_STREAM="${lane#*|}"
-  fi
+  STATION_MAIL_SESSION=1
   unkey_and_exit "$rc" "$((centre - 1500))" "$title mail"
   ;;
 
@@ -1750,7 +1748,7 @@ pounce)  # ./tools/onair.sh pounce <verb> <gw> <centre> [more…]
   claim_rig pounce || exit $?
   run=claim_run
   case "$verb" in
-    vara|vara-mail|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail)
+    vara|vara-mail|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|ion-mail|ohf2800-mail|modem73-mail|sabir-mail)
       run=goodbye_run
       # One daemon serves every attempt and the CAT readback after the last.
       cat_settings=$(claim_processes settings) || die "CAT settings failed"

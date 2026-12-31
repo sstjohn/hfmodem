@@ -18,7 +18,7 @@ from hfmodem.core.contactlog import atomic_json
 from hfmodem.lanner import page
 
 PREFIX = '/live'
-MODES = {'rtty': page.RTTY}
+MODES = {'rtty': page.RTTY, 'cw': page.CW}
 ANSWER_S = 2.0
 STOP_S = 1.5
 

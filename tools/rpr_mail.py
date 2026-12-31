@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""One mail exchange on a private station: Robust Packet, Mercury, Data2G, Aether HF or Ion HF."""
+"""One mail exchange on a private station: Robust Packet, Mercury, Data2G, Aether HF, Ion HF, OHF 2800, MODEM73 or Sabir."""
 import argparse
 from contextlib import nullcontext
 from dataclasses import replace
@@ -68,7 +68,7 @@ def free_port():
 
 
 #: Each mode and its host dialect; only Robust Packet's mail host is started.
-MODES = {'rpr': 'mail', 'mercury': 'mercury', 'data2g': 'vara', 'aether': 'vara', 'ion': 'vara'}
+MODES = {'rpr': 'mail', 'mercury': 'mercury', 'data2g': 'vara', 'aether': 'vara', 'ion': 'vara', 'ohf2800': 'vara', 'modem73': 'vara', 'sabir': 'hostapi'}
 
 
 def derive_station(source, centre, directory, *, port=None, mode='rpr'):
@@ -160,7 +160,7 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
     from hfmodem.core.rig import RigError
     from hfmodem.station.process import Station
     from hfmodem.station.service import Service
-    from hfmodem.winlink import B2FSession, load_outbound
+    from hfmodem.winlink import load_outbound
     from hfmodem.winlink.client import progress_to_stdout
     cfg = config.load(path)
     mode = flown(cfg)
@@ -170,20 +170,20 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
         winproc.declare_grace(bound)
     outbox = [load_outbound(p, cfg.station.mycall, to=mail_to, subject=mail_subject)
               for p in mail_send or []]
-    from hfmodem.winlink.receive import session_options
+    from hfmodem.winlink.receive import session_options, station_session
     from types import SimpleNamespace
     mail_out = Path(mail_out) if mail_out else Path(path).resolve().parent/'mail'
     held, receive = None, {}
     if mail_radiopost:
-        from hfmodem.radiopost.session import gateway as post_gateway
+        from hfmodem.mailroom.doors import gateway as post_gateway
         session = post_gateway(cfg.station.mycall, gateway, mail_receive)
         if mode != 'rpr':
             held = session.store
     else:
         receive = session_options(SimpleNamespace(mail_receive=mail_receive, mail_timeout=mail_timeout,
                                                   mail_out=mail_out))
-        session = B2FSession(cfg.station.mycall, target=gateway, password=config.mail_password(),
-                             outbox=outbox, client_sid=config.client_sid(mail_sid, path=path), **receive)
+        session = station_session(cfg.station.mycall, target=gateway, password=config.mail_password(),
+                                  outbox=outbox, client_sid=config.client_sid(mail_sid, path=path), **receive)
     result = 1
 
     def on_dial(station):
@@ -237,12 +237,7 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
         choosing = getattr(receive.get('receive'), 'choose', False)
         print(goodbye.announcement(bound, ctrl_g=not choosing), flush=True)
 
-        def press():
-            # SIGUSR1 asks once. The station takes any signal after that as a second stop.
-            os.kill(os.getpid(), signal.SIGINT if station._signals else signal.SIGUSR1)
-
-        # The launcher owns the keys, or the message chooser needs whole lines.
-        keys = nullcontext() if launcher_control or choosing else goodbye.keys(press)
+        keys = nullcontext() if launcher_control else station_keys(station, bound, choosing)
         try:
             with progress_to_stdout(), keys:
                 code = station.run(on_ready=exchange)
@@ -254,6 +249,16 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
         service.close()
         if held is not None:
             held.close()
+
+
+def station_keys(station, bound, choosing=False):
+    from hfmodem.core import goodbye
+    station.graceful_close = goodbye.Goodbye(bound)
+
+    def press():
+        station.graceful_close.press(lambda: os.kill(os.getpid(), signal.SIGUSR1))
+
+    return nullcontext() if choosing else goodbye.keys(press)
 
 
 class StationControl(Reader):
@@ -333,8 +338,9 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
     if args.action == 'prepare':
-        prepare(args.source, args.centre, args.directory, port=args.rigctld_port, send=args.mail_send,
-                to=args.mail_to, subject=args.mail_subject, mode=args.mode)
+        path = prepare(args.source, args.centre, args.directory, port=args.rigctld_port, send=args.mail_send,
+                       to=args.mail_to, subject=args.mail_subject, mode=args.mode)
+        print(stop_bound(path, cwid_optional=args.cwid_optional))
     elif args.action == 'stop-bound':
         print(stop_bound(args.path, cwid_optional=args.cwid_optional))
     elif args.action == 'receive-lane':

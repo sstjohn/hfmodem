@@ -9,6 +9,7 @@ from struct import pack
 from .profile import LADDERS, MODES
 
 WIDTHS = (0, *LADDERS)
+REVISION = 0
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
 QUARTER = 1 << 30
 
@@ -96,10 +97,14 @@ def snr_byte(db, offset=128):
     return max(1, min(255, value)) if offset == 128 else max(0, min(62, value))
 
 
+def _connect(width, tones):
+    return 192 | tones << 4 | REVISION << 2 | WIDTHS.index(width)
+
+
 def call(src, dst, session, width, tones=False):
     if not 0 < session < 128:
         raise ValueError("invalid session number")
-    return _fixed(bytes([192+16*tones+WIDTHS.index(width), session])+address(dst)+encode_call(src))
+    return _fixed(bytes([_connect(width, tones), session])+address(dst)+encode_call(src))
 
 
 def cq(src, width):
@@ -107,7 +112,7 @@ def cq(src, width):
 
 
 def accept(src, dst, session, width, nonce, rung, snr, deaf=False, tones=False):
-    return _fixed(bytes([192+16*tones+WIDTHS.index(width), 128+session])+address(src)+address(dst)
+    return _fixed(bytes([_connect(width, tones), 128+session])+address(src)+address(dst)
                   + pack("<HBB", nonce, rung+8*deaf, snr_byte(snr)))
 
 

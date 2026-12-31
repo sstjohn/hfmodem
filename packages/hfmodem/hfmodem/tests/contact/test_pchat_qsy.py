@@ -349,3 +349,138 @@ def test_follower_numeric_offset_beyond_followed_range_uses_qsyj(tmp_path):
     receive(d, PROFILE.frame('<Q:1500>'))
     assert d.host.data.sent[-1] == b'8 <QSYJ>~#'
     assert not d.tunes
+
+
+class Ear:
+    """The receiver on both dials: silence, unless a test says otherwise."""
+
+    def __init__(self, d):
+        self.d, self.quiet, self.free, self.data, self.said = d, 60., True, False, []
+
+    def quiet_s(self):
+        return self.quiet
+
+    def clear(self):
+        return self.free
+
+    def data_within(self, seconds):
+        return self.data
+
+    def hush(self):
+        self.said.append(('hush', self.d.flow.dial))
+
+    def speak(self):
+        self.said.append(('speak', self.d.flow.dial))
+
+
+def unanswered(tmp_path):
+    """NC3Z on 2026-12-29 at 16:35:50Z: its <QSYD> arrives, and none of our packets do."""
+    d = linked(tmp_path)
+    d.flow.ear = Ear(d)
+    d.host.data.respond = lambda data: None
+    receive(d, b'8 <QSYD>~#')
+    return d
+
+
+def after(d, seconds):
+    d.host.now += seconds
+    d.tick()
+    d.tick()
+
+
+def test_follows_a_peer_that_moved_before_our_acceptance_reached_it(tmp_path):
+    d = unanswered(tmp_path)
+    after(d, v.QSY_COUNTDOWN_S - 1)
+    assert not d.tunes
+    after(d, 1)
+    assert d.tunes == [CF - 2500] and d.flow.ear.said == [('hush', CF)]
+    assert d.host.data.sent[-1] == b'8 <QSYR>~#'
+    after(d, v.QSY_LISTEN_S)
+    assert d.flow.ear.said[1:] == [('speak', CF - 2500)]
+    assert d.host.data.sent[-1] == b'6 <TL>~#'
+    d.host.data.respond = lambda data: d.host.lines('BUFFER 0')
+    receive(d, b'6 <TL>~#')
+    d.hear('BUFFER 0')
+    d.drive()
+    assert d.flow.state is v.State.CONNECTED and d.flow.dial == CF - 2500
+    assert not d.kinds('error')
+
+
+def test_stays_while_the_peer_is_still_heard_on_the_old_dial(tmp_path):
+    d = unanswered(tmp_path)
+    d.flow.ear.quiet = 2.
+    after(d, 60)
+    assert not d.tunes and not d.flow.ear.said
+    d.hear('BUFFER 0')
+    move(d)
+    assert d.tunes == [CF - 2500] and not d.flow.ear.said
+
+
+def test_a_followed_peer_not_found_in_25_seconds_ends_the_link(tmp_path):
+    d = unanswered(tmp_path)
+    after(d, v.QSY_COUNTDOWN_S)
+    after(d, v.QSY_LISTEN_S)
+    after(d, 24)
+    assert 'ABORT' not in d.sent
+    after(d, 1)
+    d.drive()
+    assert 'ABORT' in d.sent and 'DISCONNECT' not in d.sent
+    assert 'nothing heard from the peer on 14117.500 kHz; ending the link' in d.kinds('error')[-1]['text']
+    d.hear('DISCONNECTED')
+    d.drive()
+    d.tick()
+    assert d.flow.dial == CF
+
+
+def test_nothing_is_keyed_on_a_new_dial_in_use(tmp_path):
+    d = unanswered(tmp_path)
+    d.flow.ear.free = False
+    after(d, v.QSY_COUNTDOWN_S)
+    after(d, v.QSY_LISTEN_S)
+    assert d.flow.ear.said == [('hush', CF)]
+    after(d, v.QSY_HUSH_S)
+    d.drive()
+    assert b'6 <TL>~#' not in d.host.data.sent
+    assert d.tunes[:2] == [CF - 2500, CF] and d.flow.ear.said == [('hush', CF), ('speak', CF)]
+    assert '14117.500 kHz is in use; returned to calling dial' in d.kinds('error')[-1]['text']
+    assert 'ABORT' in d.sent
+
+
+def test_a_busy_new_dial_is_the_peers_own_when_its_data_reads(tmp_path):
+    d = unanswered(tmp_path)
+    d.flow.ear.free = False
+    after(d, v.QSY_COUNTDOWN_S)
+    d.flow.ear.data = True
+    after(d, 1)
+    d.drive()
+    assert d.flow.dial == CF - 2500 and b'6 <TL>~#' in d.host.data.sent
+    assert 'ABORT' not in d.sent
+
+
+RUP = '8c7c7376bec407addb099620'
+
+
+def beacon(raw=RUP):
+    return dict(monitor=dict(unproto=True, event='rup', raw=raw, first_sample=221318, end_sample=879238,
+                             frequency_offset=3.1, snr_db=8., fs=48000, source='calling', epoch=0))
+
+
+@pytest.mark.parametrize('age, dial, ends', [(31, CF, True), (20, CF, False), (31, CF - 2500, False)])
+def test_a_linked_peer_heard_beaconing_has_left(tmp_path, age, dial, ends):
+    # NC3Z's beacon of 16:37:04Z, 63 s into our unanswered acknowledgements to it.
+    d = linked(tmp_path)
+    d.drive()
+    d.host.now += age
+    d.session.ingest_monitor(beacon(), channel='pchat20', band=20, dial_hz=dial)
+    assert ('ABORT' in d.sent) == ends
+    assert any('NC3Z was heard beaconing' in line for line in d.said) == ends
+
+
+def test_another_stations_beacon_leaves_the_link_alone(tmp_path):
+    d = linked(tmp_path)
+    d.drive()
+    d.host.now += 60
+    d.session.contact['peer'] = 'KJ5XF'
+    d.session.peer = 'KJ5XF'
+    d.session.ingest_monitor(beacon(), channel='pchat20', band=20, dial_hz=CF)
+    assert 'ABORT' not in d.sent

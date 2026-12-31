@@ -9,7 +9,8 @@ import pytest
 from hfmodem.bbs.config import BBSConfig
 from hfmodem.bbs.core import BBSCore
 from hfmodem.bbs.store import Store
-from hfmodem.contact.vchat import Flow, Mailbox, Operator, Session, QSY_COUNTDOWN_S
+from hfmodem.contact.vchat import Flow, Operator, Session, QSY_COUNTDOWN_S
+from hfmodem.mailroom.chat import ChatRows
 from hfmodem.contact.chat_roam import builtin
 from hfmodem.contact.wire_profile import ArdopWireProfile, PchatWireProfile, SitorWireProfile, VaraWireProfile
 from hfmodem.station.listener import ANSWER_WAIT_S, MODES, Service
@@ -34,7 +35,7 @@ class Chat(Desk):
             self.tunes.append(target)
             yield from ()
         self.flow.received_retune_steps = retune
-        self.session = Session(host.client, self.flow, say=self.said.append, mailbox=Mailbox(root / 'mail'),
+        self.session = Session(host.client, self.flow, say=self.said.append, mailbox=ChatRows(root / 'mail'),
             bbs_core=core, line_state=lambda: False, id_interval_s=0, closing_cwid=False,
             emit=lambda kind, **fields: self.events.append(dict(kind=kind, **fields)))
         host.client.event = self.session.handle
@@ -109,6 +110,22 @@ def test_bbs_menu_game_and_turn_round_trip_off_calling_frequency(board, working_
         assert chat.flow.wire_profile.frame('PLAY zork') == b'11 PLAY zork~#'
     else:
         assert chat.flow.wire_profile.frame('look') == b'4 look'
+
+
+@pytest.mark.parametrize('board', [SitorWireProfile()], indirect=True, ids=['sitor'])
+def test_sitor_board_composes_mail_with_figures_and_letters(board, tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path / 'data'))
+    monkeypatch.setenv('HFMODEM_STATION', str(tmp_path / 'station.toml'))
+    chat, core, games = board
+    chat.host.client.introduce = lambda call: SitorWireProfile().peer(call, False)
+    chat.flow.dial += 2500
+    chat.hear('CONNECTED K1ABC W9SSJ 500')
+    drive_writer(chat)
+    for line in ('BBS', 'MAIL', 'SEND', '5', 'W2XYZ', 'WX', 'CLEAR', '/EX', 'Y', 'STATUS'):
+        terminal(chat, line + '\r')
+        drive(chat, core)
+    assert 'FILED 1' in plain_output(chat) and 'BBS:W2XYZ WAITING' in plain_output(chat)
 
 
 @pytest.mark.parametrize('board', [SitorWireProfile()], indirect=True, ids=['sitor'])
@@ -239,7 +256,7 @@ def test_peer_classification_upgrades_once_and_resets_per_link(board, evidence):
     terminal(chat, 'hello again\r')
     assert chat.host.client.peer_grammar
     assert chat.said.count('K1ABC: plain terminal') == 1
-    assert chat.said.count('K1ABC: chat client') == 1
+    assert chat.said.count('K1ABC: CHAT station') == 1
     chat.hear('DISCONNECTED')
     chat.hear('CONNECTED K2ABC W9SSJ 500')
     terminal(chat, 'hello\r')
@@ -613,7 +630,7 @@ def answering(listener, mode, tmp_path):
     flow.dial = 14_110_000
     store = Store(tmp_path / 'state')
     core = BBSCore(BBSConfig(state_root=tmp_path / 'state'), store, clock=client.clock)
-    session = bridge.session = Session(client, flow, say=lambda line: None, mailbox=Mailbox(tmp_path / 'mail'),
+    session = bridge.session = Session(client, flow, say=lambda line: None, mailbox=ChatRows(tmp_path / 'mail'),
                                        bbs_core=core, line_state=lambda: False, id_interval_s=0)
     session.board_entry = lambda: bridge.board
     client.event = session.handle
@@ -637,6 +654,18 @@ def answering(listener, mode, tmp_path):
         core._executor.shutdown()
         core.tick()
         store.close()
+
+
+@pytest.mark.parametrize('mode', ['mercury'])
+def test_mail_waits_for_chat_after_a_shared_greeting(answering, mode):
+    session, link, sent, deliver = answering
+    session.mailbox.accept(owner='W9SSJ', sender='W9SSJ', recipient='K1ABC',
+                           via='W9SSJ', subject='Private', body='hello', origin='local')
+    wait = ANSWER_WAIT_S[mode]
+    deliver(wait)
+    assert link.greeted and b'<SM>' not in b''.join(sent)
+    deliver(wait + 1, session.client.wire_profile.frame('de K1ABC <R+27>'))
+    assert b''.join(sent).count(b'<SM>') == 1
 
 
 @pytest.mark.parametrize('mode', COUNTED)
@@ -717,3 +746,148 @@ def test_a_greeted_typist_is_read_again_after_a_line_that_was_refused(answering,
     deliver(wait + 2, b'BB\x08BS\r\n')
     deliver(wait + 3, b'BBS\r\n')
     assert [text for _, text in session.client.messages] == ['hello', 'BBS']
+
+
+@pytest.mark.parametrize('outgoing', [False, True])
+def test_new_carrier_runs_chat_and_a_board(tmp_path, monkeypatch, outgoing, listener):
+    from collections import deque
+    import numpy as np
+    from hfmodem.contact.chat_channels import MODES, Mode
+    from hfmodem.contact.chat_geometry import TransmitForm
+    from hfmodem.contact.chat_link import CallingRecord
+    from hfmodem.contact.mail_carriers import Announcement, Transmission
+    from hfmodem.contact.mailgate import Notice
+    from contextlib import ExitStack
+    from hfmodem.core.config import Rig, StationConfig
+    from hfmodem.station.listener import Host as Port
+    from hfmodem.station.process import Station
+
+    class Radio:
+        active = False
+
+        @staticmethod
+        def validate_options(options):
+            assert not options
+
+        def __init__(self, station):
+            self.lane = self
+            self.commands = []
+            self.events, self.calls, self.sent = deque(), [], []
+
+        def ready(self, timeout):
+            return bool(self.events)
+
+        def read(self):
+            while self.events:
+                yield self.events.popleft()
+
+        def call(self, peer):
+            self.events.append(('peer', ('W9SSJ', peer)))
+
+        def write(self, data):
+            self.sent.append(data)
+            self.events.append(('progress', 0))
+
+        def cq(self, call):
+            self.calls.append(call)
+            self.events.extend([('pending', True), ('keyed', 0), ('pending', False)])
+
+        def beacon(self, text):
+            self.cq(text.rstrip())
+
+        def clear(self):
+            self.events.append(('progress', 0))
+
+        def close(self, *, abort=False):
+            self.events.append(('down', None))
+
+    def render(form, call, data):
+        return Transmission(form, data, 8000, (np.zeros(800),))
+
+    report = Announcement(TransmitForm('test', 'test', 500, (-200, 200)), 64, Notice.binary, render)
+    def mount(bridge, radio, authority, fence, own):
+        bridge.host = Port(radio.commands.append, bridge.receive, write=radio.write)
+        return radio
+
+    carrier = Mode('Test', lambda: VaraWireProfile(protocol='test'), 500, 750, report.form, ((report.form, 'BW500'),),
+                   mount=mount, lane=Radio,
+                   announcements=(report,), broadcasts=False)
+    monkeypatch.setitem(MODES, 'test', carrier)
+    station = listener.station
+    cfg = replace(station.cfg.station, control='local', regulatory='part97', regulatory_settings={'licence': 'extra'})
+    station.cfg = StationConfig(cfg, Rig(), station.audio, {})
+    station._build_lane = Station._build_lane.__get__(station)
+    listener.enter(builtin('vchat20'))
+    existing = dict(station.lanes)
+    Station.add_lane(station, 'test')
+    assert all(station.lanes[m] is lane for m, lane in existing.items())
+    bridge = Bridge('test', 'W9SSJ')
+    own = ExitStack()
+    bridge.mount(station, None, lambda: True, own)
+    bridge.listener = listener
+    listener.add('test', bridge.host)
+    radio = station.lanes['test']
+    own.callback(station.audio.unsubscribe, radio.lane)
+    own.callback(listener.drop, 'test')
+    assert 'BW500' in radio.commands
+    client = bridge.factory(direct=radio)
+    client.initialize('W9SSJ')
+    store = Store(tmp_path / 'state')
+    core = BBSCore(BBSConfig(state_root=tmp_path / 'state', title='Test Board'), store, games={'zork': Game})
+    flow = Flow(client, lambda dial: None, channel=plan(builtin('vchat20'), 'test'), wire_profile=carrier.records())
+    flow.dial = flow.calling_hz
+    session = Session(client, flow, say=lambda text: None, mailbox=ChatRows(tmp_path / 'mail'),
+                      bbs_core=core, line_state=lambda: False, id_interval_s=0, closing_cwid=False)
+    bridge.session = session
+    listener.register(Service('chat', bridge.connected))
+    client.event = session.handle
+    link = session.link
+
+    def wait(condition):
+        for _ in range(500):
+            session.tick(0)
+            if condition():
+                return
+            time.sleep(.002)
+        pytest.fail('missing carrier event')
+
+    def received(text):
+        messages = link.profile.parser().feed(b''.join(radio.sent))
+        return any(text in message for message in messages)
+
+    try:
+        session.monitor()
+        assert link.carrier is carrier and client.listening
+        assert link.capabilities.gateway and link.capabilities.unconnected_kinds == ('cq', 'beacon')
+        for kind, text in [('beacon', '20AEN51AAW9SSJ'), ('cq', 'W9SSJ-1')]:
+            op = link.send_unconnected(link.scope, CallingRecord(kind, text))
+            wait(lambda: link.operation(op))
+            assert link.operation(op).outcome == 'complete', link.operation(op).detail
+        assert radio.calls == ['20AEN51AAW9SSJ', 'W9SSJ-1']
+        notice = Notice('W9SSJ', ('WL',), (14105000,), ('VARA/500',), '24')
+        tx = link.carrier.announcements[0].prepare(notice)
+        assert tx.payload == bytes.fromhex('3212001000d739a89127d4') and tx.seconds == .1
+        flow.dial -= 750
+        if outgoing:
+            op = link.connect(link.scope, 'K1ABC')
+            wait(lambda: link.operation(op))
+            assert link.operation(op).outcome == 'complete'
+        else:
+            radio.events.append(('peer', ('K1ABC', 'W9SSJ')))
+            wait(lambda: client.connected)
+        assert link.capabilities.connected and link.capabilities.width_hz == 500
+        session.command('Hello')
+        wait(lambda: received(b'Hello\n'))
+        for command, response in [('BBS', b'Test Board'), ('PLAY zork', b'A room.')]:
+            radio.events.append(('data', link.profile.frame(command)))
+            wait(lambda: received(response))
+        assert core.session.state == 'playing'
+    finally:
+        session.quit()
+        retire_client(client, deadline=time.monotonic() + 2)
+        session.parking.store.close()
+        core.shutdown()
+        settle(core)
+        core.shutdown()
+        store.close()
+        own.close()

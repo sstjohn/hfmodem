@@ -114,7 +114,7 @@ def test_success_records_requested_actual_and_unknown_calibration(tmp_path):
     rig = StartupRig()
     proof = rx.verify_receiver_startup(rig, expected_mode="PKTUSB", model=1036,
                                        pactor1_only=False, output_dir=tmp_path)
-    assert rig.calls == [("set", "PKTUSB", 3000), ("read",)] and rig.keys == 0
+    assert rig.calls == [("read",), ("set", "PKTUSB", 3000), ("read",)] and rig.keys == 0
     assert proof["actual"]["passband_hz"] == 2400
     assert proof["requested"]["passband_hz"] == 3000
     assert all(value is None for value in proof["calibration"].values())
@@ -220,3 +220,25 @@ def test_raw_receiver_getter_observes_selected_vfo(monkeypatch):
         stdout='VS1; MD01; MD1C; SH0021; RF06;', stderr='', returncode=0))
     actual, roof = rig.get_receiver_filters()
     assert actual.mode == 'PKTUSB' and actual.passband_hz == 4000 and roof == 12000
+
+
+def test_direct_data_setup_reuses_verified_state_without_touching_levels(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from hfmodem.shrike import ota
+    replies = dict(VS='0', FA='007100000', MD0='C', SH0='021', RF0='6', NA0='0', IS0='0+0500')
+    calls = []
+
+    def run(*words):
+        calls.append(words)
+        assert all(word == 'w' for word in words[::2])
+        raw = ' '.join(key + replies[key] + ';' for key in (q[:-1] for q in words[1::2]))
+        return SimpleNamespace(stdout=raw, returncode=0, stderr='')
+
+    monkeypatch.setattr(ota, 'cat_line_argv', lambda: ['--set-conf=rts_state=OFF'])
+    rig = SimpleNamespace(_once=run, parse_filters=ota.Rig.parse_filters, _close=lambda: None)
+    dial, raw = ota.tune_data(rig, 7100000)
+    assert dial == 7100000
+    proof = rx.verify_receiver_startup(rig, expected_mode='PKTUSB', model=1042,
+                                       output_dir=tmp_path, raw_receiver=raw)
+    assert proof['actual']['passband_hz'] == 4000 and proof['roofing_hz'] == 12000
+    assert len(calls) == 1 and set(calls[0][1::2]) == {key + ';' for key in replies}

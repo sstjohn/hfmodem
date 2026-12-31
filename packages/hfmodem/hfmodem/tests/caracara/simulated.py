@@ -19,7 +19,7 @@ from hfmodem.caracara.sender import confine
 from hfmodem.caracara.waveform import FRAME_VALUES, RATE as IQ_RATE, modulate
 from hfmodem.contact import autotest, runtime, terminal
 from hfmodem.contact.audio import BLOCK, RATE
-from hfmodem.contact.freedv import ReceiveChain
+from hfmodem.contact.digital_voice import ReceiveChain
 from hfmodem.contact.frame import literal_fields
 from hfmodem.contact.simulation import says_goodbye
 from hfmodem.core import config
@@ -106,7 +106,7 @@ class Station:
                               selected_rig='ftdx10', voice=voice, models=config.Models(), declared_power_w=10.)
         directory.mkdir(parents=True)
         self.air, self.call, self.name, self.stream = air, call, name, None
-        self.session = session = runtime.Session(cfg, directory, output_device=0, dial_hz=7177000, waveform='freedv')
+        self.session = session = runtime.Session(cfg, directory, output_device=0, dial_hz=7177000, waveform='radev2')
         session.waveform, session.speech, session.language, session.rig = waveform, speech, language, Radio()
         session.executor.shutdown()
         session.executor = SimpleNamespace(submit=self._submit, shutdown=lambda **k: None)

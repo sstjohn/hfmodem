@@ -301,7 +301,7 @@ class RefusingPeer(SimPeer):
     """Refuses every job as the station's rig does on a 3610 kHz dial, above the
     general licence's 80 m data segment."""
 
-    def send_unproto(self, data, baud, copies):
+    def send_unproto(self, data, baud, copies, *, robust=True):
         try:
             part97_permit(3_610_000)(centred(3_610_000, 500))
         except RigError as exc:

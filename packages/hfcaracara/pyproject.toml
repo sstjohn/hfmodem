@@ -7,8 +7,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hfcaracara"
 # Its own, not hfmodem's: the nets change rarely.
-version = "1.0.0"
-description = "The trained nets of caracara, hfmodem's FreeDV voice mode"
+version = "1.1.0"
+description = "The trained nets of caracara for RADE V2, NORA V2 and PACE V1"
 readme = "README.md"
 license = "AGPL-3.0-only AND CC-BY-SA-4.0"
 license-files = ["LICENSE", "NOTICE", "LICENSES/*.txt"]
@@ -31,4 +31,4 @@ Issues = "https://github.com/sstjohn/hfmodem/issues"
 include = ["hfcaracara*"]
 
 [tool.setuptools.package-data]
-hfcaracara = ["caracara.npz", "train/librivox.tsv"]
+hfcaracara = ["caracara.npz", "nora.npz", "pace.npz", "train/librivox.tsv"]

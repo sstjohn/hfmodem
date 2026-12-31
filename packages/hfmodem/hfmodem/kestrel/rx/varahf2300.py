@@ -401,10 +401,46 @@ def _band_mag(audio: np.ndarray, level: int, ncol: int) -> np.ndarray:
     missed *into* those four bins, the frame scored 18 of 24 and would not decode,
     and equalised it scores 20 and decodes to a clean CRC.
     """
+    return _equalised(np.abs(_band(audio, level, ncol)))
+
+
+def _band(audio: np.ndarray, level: int, ncol: int) -> np.ndarray:
     r = RECORDS[level]
     blocks = np.asarray(audio[:ncol * r.dw50], float).reshape(ncol, r.dw50)
-    mag = np.abs(np.fft.rfft(blocks, axis=1)[:, r.first_bin:r.first_bin + r.span])
+    return np.fft.rfft(blocks, axis=1)[:, r.first_bin:r.first_bin + r.span]
+
+
+def _equalised(mag: np.ndarray) -> np.ndarray:
     return mag / np.maximum(np.median(mag, axis=0), _BIN_FLOOR * mag.max() + 1e-12)
+
+
+#: Onsets a column's transform is carried across before it is taken afresh.
+_CARRIED = 16
+
+
+def _onset_mags(seg: np.ndarray, level: int) -> Iterator[tuple[int, np.ndarray]]:
+    """``(onset, _band_mag(seg[onset:]))`` at every searched onset that holds a frame.
+
+    A column moved on a few samples keeps all but those samples, so its band
+    is the last onset's with the samples that left taken out, the ones that
+    arrived put in, and the bins turned by the move."""
+    r = RECORDS[level]
+    seg = np.asarray(seg, float)
+    bins = r.first_bin + np.arange(r.span)
+    leaving = np.exp(-2j * np.pi * np.outer(np.arange(_ONSET_STEP), bins) / r.dw50)
+    moved = np.exp(2j * np.pi * bins * _ONSET_STEP / r.dw50)
+    band = None
+    for i, onset in enumerate(range(0, r.dw50, _ONSET_STEP)):
+        ncol = (len(seg) - onset) // r.dw50
+        if ncol < r.ncols:
+            return
+        if i % _CARRIED == 0:
+            band = _band(seg[onset:], level, ncol)
+        else:
+            head = seg[onset - _ONSET_STEP + r.dw50 * np.arange(ncol + 1)[:, None]
+                       + np.arange(_ONSET_STEP)]
+            band = (band[:ncol] + (head[1:] - head[:-1]) @ leaving) * moved
+        yield onset, _equalised(np.abs(band))
 
 
 #: Onsets the reference-column searches score per column: every 16 samples of
@@ -786,11 +822,7 @@ def _alignments(seg: np.ndarray, tries: int, level: int = BASE_LEVEL) -> Iterato
     the same frame are collapsed so every entry costs a distinct turbo decode."""
     r = RECORDS[level]
     ranked, magmap = [], {}
-    for onset in range(0, r.dw50, _ONSET_STEP):
-        ncol = (len(seg) - onset) // r.dw50
-        if ncol < r.ncols:
-            continue
-        mag = _band_mag(seg[onset:], level, ncol)
+    for onset, mag in _onset_mags(seg, level):
         hits, share, _ = _guard_scores(mag, level)
         magmap[onset] = mag
         for g in np.lexsort((-share, -hits))[:tries]:

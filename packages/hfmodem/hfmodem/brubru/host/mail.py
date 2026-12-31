@@ -7,6 +7,7 @@ import time
 from hfmodem.ax25.connected import DISC, DM, FRMR, REJ, RNR, RR, SABM, UA, State, callsign
 from hfmodem.ax25.frame import parse
 from hfmodem.core import console, goodbye
+from hfmodem.core.contact_end import CallAnswer, mail_end
 from hfmodem.winlink import B2FSession, MAIL_LIMIT_S, MailClient, MailLimit, MailMeter
 
 
@@ -20,7 +21,7 @@ UNNUMBERED = {SABM: 'call', UA: 'confirms', DM: 'refuses the call', DISC: 'disco
 SUPERVISORY = {RR: 'acknowledged', RNR: 'acknowledged, busy', REJ: 'asks for a repeat'}
 
 
-def packet_line(way, raw):
+def packet_line(way, raw, position=None):
     """One line for a packet sent or heard."""
     try:
         frame = parse(raw)
@@ -30,6 +31,8 @@ def packet_line(way, raw):
     what = (f'data #{control >> 1 & 7}, {len(frame.info)} bytes' if not control & 1 else
             SUPERVISORY.get(control & 0x0F, 'control') if not control & 2 else
             UNNUMBERED.get(control & 0xEF, 'control'))
+    if position is not None and control & 3 != 3:
+        what += f' ack={position}'
     return f'  rpr {way} {callsign(frame.addresses[way == "rx"])} {what}\n'
 
 
@@ -40,14 +43,16 @@ class MailHost:
         self.closing = self.connected = self.down = False
         self.alive = True
         self.reason = ''                # why the link went down
+        self.answer = None
         self.client = MailClient(session, self.send, self.clear)
         engine.state_changed = self._state
         engine.receive = self.client.on_link_data
         engine.can_accept = lambda: self.alive
         engine.listen = False
 
-    def packet(self, way, raw):
-        console.defer(packet_line, way, raw)
+    def packet(self, way, raw, answering):
+        position = self.engine.delivered if way == 'rx' else self.client.delivered
+        console.defer(packet_line, way, raw, position if answering else None)
 
     def send(self, data):
         self.pending.append(bytes(data))
@@ -63,6 +68,13 @@ class MailHost:
             self.client.link_up()
         elif state is State.DISCONNECTED:
             self.down, self.reason = True, reason
+            if not self.connected:
+                if reason == 'peer refused or reset connection':
+                    self.answer = CallAnswer(f'{remote} refused the call')
+                elif reason == 'peer disconnect':
+                    self.answer = CallAnswer(f'{remote} ended the call before the link came up')
+                if self.answer:
+                    self.answer.report()
             print('  link down', flush=True)
 
     def disconnect(self):
@@ -103,7 +115,6 @@ def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lam
     attachment = runtime.attach('mail', session=session)
     host = attachment.host
     winlink = isinstance(session, B2FSession)
-    outbound = len(session._out) if winlink else 0
     limit = MailLimit(MailMeter(host.client, lambda: runtime.engine.delivered), timeout,
                       heard=lambda: runtime.engine.frames_heard)
     ended = 'the run was cut short before the link was decided'
@@ -114,7 +125,7 @@ def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lam
 
     def status():
         return runtime._call(lambda: (host.connected, host.down, session.done,
-                                      session.failure, len(session.sent_mids) if winlink else 0))
+                                      session.failure, session.unsent if winlink and session.done else ''))
 
     try:
         if winlink:
@@ -124,7 +135,7 @@ def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lam
         ready()
         runtime._call(lambda: runtime.engine.connect(gateway.upper()))
         while True:
-            connected, down, done, failure, sent = status()
+            connected, down, done, failure, unsent = status()
             if connected and not linked:
                 linked = True
                 limit.restart()
@@ -136,15 +147,14 @@ def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lam
         if stopping:
             ended = 'the run was stopped and the link was closed'
         elif not connected:
-            ended = 'no link — nothing answered the connect request'
+            ended = host.answer or 'no link — nothing answered the connect request'
             print('mail: NO LINK', flush=True)
         elif failure or attachment.failure:
             ended = 'the exchange failed and the link was closed'
             print('mail: exchange failed — closing the link', flush=True)
         elif done:
-            ok = sent == outbound
-            ended = ('the exchange finished and the link was closed' if ok else
-                     'not every outbound message was sent')
+            ok = not unsent
+            ended = unsent or 'the exchange finished and the link was closed'
         elif down:
             ended = 'the link went down mid-exchange'
         else:
@@ -169,7 +179,7 @@ def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lam
                     if settled or time.monotonic() >= end:
                         break
                     time.sleep(.05)
-                _, down, done, failure, sent = status()
+                _, down, done, failure, unsent = status()
                 drained = runtime._call(lambda: not host.pending and not runtime.engine.discarded
                                          and runtime.engine.pending_bytes == 0)
                 if not attachment.alive or attachment.failure:
@@ -183,7 +193,7 @@ def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lam
                     ended = 'the exchange failed and the link was closed'
                 elif stopped():
                     ended = 'the run was stopped and the link was closed'
-                ok = (ok and settled and down and done and not failure and sent == outbound and drained
+                ok = (ok and settled and down and done and not failure and not unsent and drained
                       and attachment.alive and not attachment.failure and not stopped())
             else:
                 ok = False
@@ -201,9 +211,7 @@ def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lam
                 ended = 'packet RF work did not retire successfully'
                 raise
             finally:
-                print('mail: exchange complete — closing' if ok else
-                      'mail: exchange failed — ' + ended, flush=True)
-                print(f'session ended: {ended}', flush=True)
+                mail_end(ended, complete=ok)
                 if left:
                     print(goodbye.NOT_LINKED if not linked else goodbye.CLOSED
                           if host.reason in ('peer confirmed disconnect', 'peer disconnect')

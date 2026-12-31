@@ -75,7 +75,7 @@ class CallIdentity:
 
     def closing_required(self, mode: str, *, optional: bool, linked: bool = False) -> bool:
         """Keep each mode's legacy suppression only for the same identity."""
-        if mode not in ("pactor", "vara", "ardop", "mercury", "data2g", "aether", "ion", "rpr", "packet"):
+        if mode not in ("pactor", "vara", "ardop", "mercury", "data2g", "aether", "ion", "ohf2800", "modem73", "sabir", "rpr", "packet"):
             raise ValueError(f"unknown closing identification mode {mode!r}")
         return self.separate or not optional or (mode == "pactor" and not linked)
 

@@ -422,6 +422,20 @@ def test_recorded_sl5_under_noise(index, crc):
     assert exhaustive.state == 'unique' and exhaustive.frame == result.frame
 
 
+def test_cpu_slice_spans_searches_when_the_sample_clock_stands_still(monkeypatch):
+    g, _, coded, frame = encoded(2)
+    member = engine.LongMember(g, 8*(1-2.0*coded))
+    clock = [0.]
+    monkeypatch.setattr(engine.time, 'thread_time', lambda: clock[0])
+    monkeypatch.setattr(engine.time, 'monotonic', lambda: 0.)
+    job = engine.LongSearch([member])
+    with engine.cpu_slice(.1):
+        assert engine.LongSearch([member]).advance(deadline=.25).frame == frame
+        clock[0] += .101
+        assert job.advance(deadline=.25).state == 'incomplete'
+    assert job.advance(deadline=.25).frame == frame
+
+
 def test_deadline_never_publishes_half_a_tier(monkeypatch):
     g, _, a, _ = encoded(2)
     _, _, b, _ = encoded(2, 1112)

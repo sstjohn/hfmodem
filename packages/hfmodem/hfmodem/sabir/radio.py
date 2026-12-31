@@ -62,11 +62,10 @@ import numpy as np
 
 from hfmodem.core import keying, levels
 from hfmodem.core.audio import WARM_S, play_drained
-from hfmodem.core.occupied import FILTER_HZ
 from hfmodem.core.ptt import CAT_DEVICE, VOX_DEVICE
 from hfmodem.core.regulatory import Control, Emission, NotPermitted, Profile
 from hfmodem.core.config import cat_line_argv
-from hfmodem.core.rigs import RIGS, mode_passband
+from hfmodem.core.rigs import RIGS
 from hfhost.waits import sleep_until
 from hfmodem.sabir.phy.rate import FS
 
@@ -236,9 +235,13 @@ class Rig:
         got = out.split()
         return int(got[-1]) if rc == 0 and got and got[-1].isdigit() else None
 
-    def set_mode(self, passband: int = FILTER_HZ) -> None:
-        passband = mode_passband(RIGS[self.radio], passband)
-        self._run("M", self.mode, str(int(passband)))
+    def get_mode(self):
+        from hfmodem.core.dialcheck import rigctl_mode
+        rc, reply = self._run("m")
+        return rigctl_mode(reply, rc)
+
+    def set_mode(self, mode, passband):
+        return self._run("M", mode, str(int(passband)))[0] == 0
 
     # -- the key -----------------------------------------------------------
 

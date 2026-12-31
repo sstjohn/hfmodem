@@ -1048,6 +1048,11 @@ resolve whether unacknowledged application bytes arrived.
   advertised capability bitmap so a listener learns a peer without a
   session (`HOST-API.md` §3).
 
+- **Mail announcement** uses type 50 on the floor waveform. The
+  [binary report](../../mailgate.md#binary-version-1) occupies all 22 bytes
+  including the embedded sender, zero fill and final check. It requests
+  no reply.
+
 - **Narrow-tone beacon** — a *different object* from the presence beacon above,
   and the two must not be conflated. A narrow-tone sub-mode carrying a **9-byte**
   payload (6-character callsign base-38, 4-character Maidenhead locator, 8-bit

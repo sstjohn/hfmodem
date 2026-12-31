@@ -303,7 +303,7 @@ class Speed:
             if data < EVIDENCE or data + sync < IN_ALL:
                 continue
             try:
-                return info, unpack(info)
+                return info, unpack(info, display=True)
             except Impossible:
                 continue
         return None

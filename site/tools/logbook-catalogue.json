@@ -3,6 +3,1884 @@
   "scope": "W9SSJ station contacts",
   "entries": [
     {
+      "id": "2026-12-30-154733-ku0hn-10-mercury",
+      "priority": 413,
+      "local": "W9SSJ",
+      "peer": "KU0HN-10",
+      "mode": "Mercury",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-30T15:47:33Z",
+      "band": "40 m",
+      "dial_hz": 7101300,
+      "centre_hz": 7102800,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-30-154733-ku0hn-10-mercury",
+      "evidence": [
+        "data/evidence/14968847bd891275324e4817294be7fd882b27b3c98e96fa0a78c64fa4a3eb54/arm.log",
+        "data/evidence/bca61f84aced3155bda1dc8b505240fb4f6f39bd96672aac7baa75f6ab3fe301/provenance.json",
+        "data/evidence/277819099e4ea8ae882882ef5f15e9ccb533a9b6d13b34e80afdb86d7a5923ba/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/14968847bd891275324e4817294be7fd882b27b3c98e96fa0a78c64fa4a3eb54/arm.log",
+          "sha256": "be81b988f7545e125c2d4d28f5380c7223649a33adcbc7818fe135d4e661e3e2"
+        },
+        {
+          "path": "data/evidence/bca61f84aced3155bda1dc8b505240fb4f6f39bd96672aac7baa75f6ab3fe301/provenance.json",
+          "sha256": "973a974bf3cd8bd30fd929663610ed9f67556d716615f8fb46008579e195124f"
+        },
+        {
+          "path": "data/evidence/277819099e4ea8ae882882ef5f15e9ccb533a9b6d13b34e80afdb86d7a5923ba/recording.json",
+          "sha256": "5173834c69f80858ed402d0c0eb83c48c4e04ccd9d9685686e90940ade40e331"
+        }
+      ],
+      "transcript_sha256": "be81b988f7545e125c2d4d28f5380c7223649a33adcbc7818fe135d4e661e3e2",
+      "transcript_facts": {
+        "sent": [
+          "3NDMZR6PTPVY"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-30-154733-ku0hn-10-mercury/listen-5db6830fd3e58819a2126717175ef643449538cd04c8fade64cd11d21afc927f.mp3",
+          "store": "audio",
+          "bytes": 1891629,
+          "sha256": "5db6830fd3e58819a2126717175ef643449538cd04c8fade64cd11d21afc927f"
+        }
+      ],
+      "audio_bytes": 1891629,
+      "route_bytes": 0,
+      "duration_s": 236.389333,
+      "source_recording": {
+        "path": "data/evidence/cddb182712dc9e0c574ddd6c7b1bf58050309bbb46d74a293d3db009329ee105/receive-l7278-20261230T1547Z-s00000000000000000000.flac",
+        "sha256": "6222d1d9ec5f9495c8da1e3df70cc17d0244a37955a40fe42f0415beab3e02a7",
+        "duration_s": 236.389333
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 160,
+          "text": "Mercury 500 Hz connection to KU0HN-10 on 40 m, dial 7101.3 kHz (centre 7102.8 kHz), at EN43BX, with an FTDX10 at 43 W."
+        },
+        {
+          "line": 430,
+          "text": "3NDMZR6PTPVY: 196 message bytes, 176 bytes in 1 block on the air, proposed with FC."
+        },
+        {
+          "line": 206,
+          "text": "KU0HN-10 accepted the message with FS Y at 15:48:38Z."
+        },
+        {
+          "line": 292,
+          "text": "KU0HN-10 confirmed the message with FF, 211 bytes on the link, 70.6 seconds later: 24 bit/s."
+        },
+        {
+          "line": 294,
+          "text": "We sent FQ at 15:49:48Z to end the mail session."
+        },
+        {
+          "line": 380,
+          "text": "KU0HN-10 did not confirm our FQ, so we asked to close the link without it."
+        },
+        {
+          "line": 396,
+          "text": "KU0HN-10 confirmed the close."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 11346688,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/277819099e4ea8ae882882ef5f15e9ccb533a9b6d13b34e80afdb86d7a5923ba/recording.json",
+        "recording_index_sha256": "5173834c69f80858ed402d0c0eb83c48c4e04ccd9d9685686e90940ade40e331",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 500,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-30-154300-ku0hn-10-data2g",
+      "priority": 412,
+      "local": "W9SSJ",
+      "peer": "KU0HN-10",
+      "mode": "Data2G",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-30T15:43:00Z",
+      "band": "40 m",
+      "dial_hz": 7101300,
+      "centre_hz": 7102800,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-30-154300-ku0hn-10-data2g",
+      "evidence": [
+        "data/evidence/3fdc06b6f141e27692c2cfcf9a19e75ef5d226bb03082afc991ef8e4921f8799/arm.log",
+        "data/evidence/f9d864841ea721a5bdfd0a23569f29a3646660a6c2506b6372bd73f014c0688b/provenance.json",
+        "data/evidence/95d800ba9d170cd3a979632c2c9cafa4a9a097dbd4a8ac2de97086d49fab7527/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/3fdc06b6f141e27692c2cfcf9a19e75ef5d226bb03082afc991ef8e4921f8799/arm.log",
+          "sha256": "dcd7609679ebc73773f07af6ba2859de8e0e28505d21515b47b790aad783c716"
+        },
+        {
+          "path": "data/evidence/f9d864841ea721a5bdfd0a23569f29a3646660a6c2506b6372bd73f014c0688b/provenance.json",
+          "sha256": "9a82f93c9cee8961bec0a60fca289c41c1f6bebab16736c63d56cfed3836de90"
+        },
+        {
+          "path": "data/evidence/95d800ba9d170cd3a979632c2c9cafa4a9a097dbd4a8ac2de97086d49fab7527/recording.json",
+          "sha256": "4f771d20d003122f1b19e9fbf772d79e3921ab3bbecf9161e31067977600f47d"
+        }
+      ],
+      "transcript_sha256": "dcd7609679ebc73773f07af6ba2859de8e0e28505d21515b47b790aad783c716",
+      "transcript_facts": {
+        "sent": [
+          "V6SRTRTTC8LO"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-30-154300-ku0hn-10-data2g/listen-336d4b38e8562f83d99d5c36c3a6263e07e1d63602419023febf0374559280b5.mp3",
+          "store": "audio",
+          "bytes": 1357677,
+          "sha256": "336d4b38e8562f83d99d5c36c3a6263e07e1d63602419023febf0374559280b5"
+        }
+      ],
+      "audio_bytes": 1357677,
+      "route_bytes": 0,
+      "duration_s": 169.653333,
+      "source_recording": {
+        "path": "data/evidence/5f191906032265d0a5794c4dface503853df28190d943a2b082ae2f44fc2ebf0/receive-l7278-20261230T1543Z-s00000000000000000000.flac",
+        "sha256": "01f3341bace417c51042bdb9b449c4e7d3071d3fbcb827e02663edebface304e",
+        "duration_s": 169.653333
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 150,
+          "text": "Data2G 500 Hz connection to KU0HN-10 on 40 m, dial 7101.3 kHz (centre 7102.8 kHz), at EN43BX, with an FTDX10 at 43 W."
+        },
+        {
+          "line": 390,
+          "text": "V6SRTRTTC8LO: 195 message bytes, 174 bytes in 1 block on the air, proposed with FC."
+        },
+        {
+          "line": 268,
+          "text": "KU0HN-10 accepted the message with FS Y at 15:44:42Z."
+        },
+        {
+          "line": 298,
+          "text": "KU0HN-10 confirmed the message with FF, 209 bytes on the link, 6.7 seconds later: 248 bit/s."
+        },
+        {
+          "line": 300,
+          "text": "We sent FQ at 15:44:49Z to end the mail session."
+        },
+        {
+          "line": 348,
+          "text": "KU0HN-10 closed the link, and we confirmed it."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 8143360,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/95d800ba9d170cd3a979632c2c9cafa4a9a097dbd4a8ac2de97086d49fab7527/recording.json",
+        "recording_index_sha256": "4f771d20d003122f1b19e9fbf772d79e3921ab3bbecf9161e31067977600f47d",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 500,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-30-152243-ns0a-vara",
+      "priority": 411,
+      "local": "W9SSJ",
+      "peer": "NS0A",
+      "mode": "VARA",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-30T15:22:43Z",
+      "band": "40 m",
+      "dial_hz": 7100500,
+      "centre_hz": 7102000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-30-152243-ns0a-vara",
+      "evidence": [
+        "data/evidence/409e72f7ac13dfdf79e337da8c21cd372aa2077c738b5fddcff0974922f17c89/arm.log",
+        "data/evidence/a5fec8d90263992c9ff90659646ee6f512a596bec5d0c43231a1c4aaf4c968a2/provenance.json",
+        "data/evidence/0d84f7cbed1e06916fda13712dc4e8705aaf1fd753e02e6dd9c61717af43b714/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/409e72f7ac13dfdf79e337da8c21cd372aa2077c738b5fddcff0974922f17c89/arm.log",
+          "sha256": "07d906d2c5d597e98334deaa54d7db89b64ac5faa15720c06e6efff3c7ef6ac8"
+        },
+        {
+          "path": "data/evidence/a5fec8d90263992c9ff90659646ee6f512a596bec5d0c43231a1c4aaf4c968a2/provenance.json",
+          "sha256": "bc1b0e5d5ebecfd2d8c9a72bb5d4e3ec06f741cb2919a83d11ade3212a51631b"
+        },
+        {
+          "path": "data/evidence/0d84f7cbed1e06916fda13712dc4e8705aaf1fd753e02e6dd9c61717af43b714/recording.json",
+          "sha256": "4fe6fc6583bcff73367172de03b76ca7bb35dcd31f70015a21b3ec5167d3245f"
+        }
+      ],
+      "transcript_sha256": "07d906d2c5d597e98334deaa54d7db89b64ac5faa15720c06e6efff3c7ef6ac8",
+      "transcript_facts": {
+        "sent": [
+          "VAHV82XN7E7R"
+        ],
+        "received": [],
+        "close": false
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": false,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-30-152243-ns0a-vara/listen-ad0ce4982e1a48f379a03739d90c2cef33c77a87e4cacfc407b6af5537ed0800.mp3",
+          "store": "audio",
+          "bytes": 1730925,
+          "sha256": "ad0ce4982e1a48f379a03739d90c2cef33c77a87e4cacfc407b6af5537ed0800"
+        }
+      ],
+      "audio_bytes": 1730925,
+      "route_bytes": 0,
+      "duration_s": 216.302,
+      "source_recording": {
+        "path": "data/evidence/6df3c56facc198d7aaad8a74a18996ec81f19bd08ad8455bccf16721862c3ecb/receive-l7278-20261230T1522Z-s00000000000000000000.flac",
+        "sha256": "c967d16bcfc2e5914bbe03683fff019b76474ed48b10d08ddfd23832a1b9a738",
+        "duration_s": 216.302
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 490,
+          "text": "VARA 2750 Hz link to NS0A on 40 m, dial 7100.5 kHz (centre 7102.0 kHz), at EN41WK, with an FTDX10 at 43 W."
+        },
+        {
+          "line": 1692,
+          "text": "VAHV82XN7E7R: 193 message bytes, 172 bytes in 1 block on the air, proposed with FC."
+        },
+        {
+          "line": 780,
+          "text": "NS0A accepted the message with FS Y at 15:24:39Z."
+        },
+        {
+          "line": 1462,
+          "text": "NS0A confirmed the message with FF, 207 bytes on the link, 93.9 seconds later: 18 bit/s."
+        },
+        {
+          "line": 1464,
+          "text": "We sent FQ at 15:26:13Z to end the mail session."
+        },
+        {
+          "line": 1668,
+          "text": "The local session ended and a close was sent to NS0A; the radio close receipt remains unconfirmed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 10382496,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/0d84f7cbed1e06916fda13712dc4e8705aaf1fd753e02e6dd9c61717af43b714/recording.json",
+        "recording_index_sha256": "4fe6fc6583bcff73367172de03b76ca7bb35dcd31f70015a21b3ec5167d3245f",
+        "tx_lane": "submitted-tx"
+      },
+      "label": "1 sent"
+    },
+    {
+      "id": "2026-12-30-151947-ns0a-ardop-burst",
+      "priority": 410,
+      "local": "W9SSJ",
+      "peer": "NS0A",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-30T15:19:47Z",
+      "band": "40 m",
+      "dial_hz": 7100500,
+      "centre_hz": 7102000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-30-151947-ns0a-ardop-burst",
+      "evidence": [
+        "data/evidence/dfe986e37c8f62bc3876723eb5678b623eecf9f231e65537e8eb74c94fb96b30/arm.log",
+        "data/evidence/26942d1288171cd96d33d59143281197840d74407fd153a039d727c4cc7ddb75/provenance.json",
+        "data/evidence/12dd911d20cb7c247fbfd27e7ce84e269919a219e828c07244446464b7b29e0e/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/dfe986e37c8f62bc3876723eb5678b623eecf9f231e65537e8eb74c94fb96b30/arm.log",
+          "sha256": "73cf5b3c2626b11be35e2bdd1f3a3af5969e0ecff8f4f1192228c7bb0e0661d3"
+        },
+        {
+          "path": "data/evidence/26942d1288171cd96d33d59143281197840d74407fd153a039d727c4cc7ddb75/provenance.json",
+          "sha256": "c1248358a69193edde52511b61f42fb0349ac1f7c3f450277656e4b7c54271c7"
+        },
+        {
+          "path": "data/evidence/12dd911d20cb7c247fbfd27e7ce84e269919a219e828c07244446464b7b29e0e/recording.json",
+          "sha256": "284510118395ac650274c6e7d1079ebd3070c2ca1bad13ebeaf3ae34015cbb5a"
+        }
+      ],
+      "transcript_sha256": "73cf5b3c2626b11be35e2bdd1f3a3af5969e0ecff8f4f1192228c7bb0e0661d3",
+      "transcript_facts": {
+        "sent": [
+          "ATK8D32YT0R3"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-30-151947-ns0a-ardop-burst/listen-3ca1f16b9e852c59c04dfa3995accd40ce3132890ccbaafb69ce5ccd7b34bd85.mp3",
+          "store": "audio",
+          "bytes": 481389,
+          "sha256": "3ca1f16b9e852c59c04dfa3995accd40ce3132890ccbaafb69ce5ccd7b34bd85"
+        }
+      ],
+      "audio_bytes": 481389,
+      "route_bytes": 0,
+      "duration_s": 60.1,
+      "source_recording": {
+        "path": "data/evidence/7914b4e795d1f392f34701403729a5b187b03653f8d826c663a5380340096ccb/receive-l7278-20261230T1519Z-s00000000000000000000.flac",
+        "sha256": "b68a5d61d528d0fdca852f1addd804c2ef4555508c26a60c69de501203097241",
+        "duration_s": 60.1
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 160,
+          "text": "ARDOP 2000 Hz connection to NS0A on 40 m, dial 7100.5 kHz (centre 7102.0 kHz), at EN41WK, with an FTDX10 at 43 W."
+        },
+        {
+          "line": 172,
+          "text": "NS0A accepted our Burst offer, and the rest of the contact ran over ARDOP Burst at 2000 Hz in the clear."
+        },
+        {
+          "line": 352,
+          "text": "ATK8D32YT0R3: 194 message bytes, 173 bytes in 1 block on the air, proposed with FC."
+        },
+        {
+          "line": 246,
+          "text": "NS0A accepted the message with FS Y at 15:20:44Z."
+        },
+        {
+          "line": 266,
+          "text": "NS0A acknowledged the whole message, 208 bytes on the link, 2.5 seconds after we started sending it: 657 bit/s."
+        },
+        {
+          "line": 256,
+          "text": "We sent it in 1 transmission of 16QAM on 85 carriers, in Burst format 56."
+        },
+        {
+          "line": 194,
+          "text": "We read NS0A at 5 to 8 dB SNR, and NS0A reported our signal at 11 to 12 dB."
+        },
+        {
+          "line": 278,
+          "text": "NS0A answered FF after the message body."
+        },
+        {
+          "line": 280,
+          "text": "We sent FQ at 15:20:49Z to end the mail session."
+        },
+        {
+          "line": 312,
+          "text": "The Burst link closed with all 306 bytes we sent acknowledged and 202 bytes received."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 2884800,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/12dd911d20cb7c247fbfd27e7ce84e269919a219e828c07244446464b7b29e0e/recording.json",
+        "recording_index_sha256": "284510118395ac650274c6e7d1079ebd3070c2ca1bad13ebeaf3ae34015cbb5a",
+        "tx_lane": "submitted-tx"
+      },
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-30-151109-ve3kpg-pactor-4",
+      "priority": 409,
+      "local": "W9SSJ",
+      "peer": "VE3KPG",
+      "mode": "PACTOR-4",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-30T15:11:09Z",
+      "band": "40 m",
+      "dial_hz": 7089500,
+      "centre_hz": 7091000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "7186c634-ac74-40a0-a935-fa2eb2178c77",
+      "evidence": [
+        "data/evidence/53a410c60b455ced538ceea751ab900956871d2003f75af356eae5cab02f446f/arm.log",
+        "data/evidence/ebac1df7d9bd0f10d21ea4206672fcedb1e25ec25c7a0e718ea096acd6faf235/capture-identity.json",
+        "data/evidence/634b16a356525dfd11ae8d02d8c3e030869707ff52f55d6bf78aaef261ec68a3/provenance.json",
+        "data/evidence/558d44faa0dcfa0fa5ce969e07fd4a2d372be64efa84cbd74357c82bed020a03/recording.json",
+        "data/evidence/73727b6c0e64a02371ca0b1f8d6bd15629147dc1e181d53215f1bb4c2d66b748/stream.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/53a410c60b455ced538ceea751ab900956871d2003f75af356eae5cab02f446f/arm.log",
+          "sha256": "0be1d91f57bcd32f8864d524c0941d0b8ef3c426e26ed0188ffbf8d4a841c295"
+        },
+        {
+          "path": "data/evidence/ebac1df7d9bd0f10d21ea4206672fcedb1e25ec25c7a0e718ea096acd6faf235/capture-identity.json",
+          "sha256": "fe549ae9b1a6b0fd8f0776019a5eda4be11ee2acbffe58515c72c6d700a42e8b"
+        },
+        {
+          "path": "data/evidence/634b16a356525dfd11ae8d02d8c3e030869707ff52f55d6bf78aaef261ec68a3/provenance.json",
+          "sha256": "d50ae9e7e992d078647ff9d7308d14756966d9a773fca00460636380971c7888"
+        },
+        {
+          "path": "data/evidence/558d44faa0dcfa0fa5ce969e07fd4a2d372be64efa84cbd74357c82bed020a03/recording.json",
+          "sha256": "76a804fb3c62f11cbb1de2ed272a174e33ea74842f46c948da5bbf178a14dcf5"
+        },
+        {
+          "path": "data/evidence/73727b6c0e64a02371ca0b1f8d6bd15629147dc1e181d53215f1bb4c2d66b748/stream.json",
+          "sha256": "19af88b23bb105840d3d30c39c417d54aad44002ee4aa5545d22ee9a949804af"
+        }
+      ],
+      "transcript_sha256": "0be1d91f57bcd32f8864d524c0941d0b8ef3c426e26ed0188ffbf8d4a841c295",
+      "transcript_facts": {
+        "sent": [
+          "5TUDTW8Q0MKK"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-30-151109-ve3kpg-pactor-4/listen-67ed9a5f9dab2e75a931504932a32dcd6d59a0947e2f2318084ac6dd9847a903.mp3",
+          "store": "audio",
+          "bytes": 1128621,
+          "sha256": "67ed9a5f9dab2e75a931504932a32dcd6d59a0947e2f2318084ac6dd9847a903"
+        }
+      ],
+      "audio_bytes": 1128621,
+      "route_bytes": 0,
+      "duration_s": 141.013333,
+      "source_recording": {
+        "path": "data/evidence/4a6c11cbbed61be1245e26376baf5bee1aa2f9bbec57a33b2834db514314cc6e/82629c996c98f6369630bf77b99771f5aff687c4cb78a026347ee5a85722aa8f.wav",
+        "sha256": "1eb903aaaa3a1742c16367df6b1ecfb4ac067f65456f5058088c171ce9bbd0a3",
+        "duration_s": 141.013333
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 64,
+          "text": "PACTOR-1 connect to VE3KPG on 40 m, dial 7089.5 kHz (centre 7091.0 kHz), at FN04VE, with an FTDX10 at 43 W, then a robust opening into PACTOR-4."
+        },
+        {
+          "line": 3318,
+          "text": "5TUDTW8Q0MKK: 197 message bytes, 176 bytes in 1 block on the air, proposed over the PACTOR-4 link."
+        },
+        {
+          "line": 2162,
+          "text": "VE3KPG accepted the message with FS Y at 15:13:12Z."
+        },
+        {
+          "line": 2616,
+          "text": "VE3KPG confirmed the message with FF, 211 bytes on the link, 17.7 seconds later: 95 bit/s."
+        },
+        {
+          "line": 2618,
+          "text": "We sent FQ at 15:13:29Z to end the mail session."
+        },
+        {
+          "line": 3132,
+          "text": "VE3KPG acknowledged the close of the link."
+        }
+      ],
+      "audio_selection": {
+        "source": "data/evidence/4a6c11cbbed61be1245e26376baf5bee1aa2f9bbec57a33b2834db514314cc6e/82629c996c98f6369630bf77b99771f5aff687c4cb78a026347ee5a85722aa8f.wav",
+        "sha256": "1eb903aaaa3a1742c16367df6b1ecfb4ac067f65456f5058088c171ce9bbd0a3",
+        "first_sample": 0,
+        "last_sample": 6768640,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Finalized receive lane, sample zero through the recorded end; the staged copy holds the same samples.",
+        "tx_lane": "submitted-tx"
+      },
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-30-150138-ws8eoc-pactor-4",
+      "priority": 408,
+      "local": "W9SSJ",
+      "peer": "WS8EOC",
+      "mode": "PACTOR-4",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-30T15:01:38Z",
+      "band": "40 m",
+      "dial_hz": 7100000,
+      "centre_hz": 7101500,
+      "decision": "admit",
+      "reason": "Destination receipt confirms the completed send.",
+      "session_id": "274a50b1-9465-480d-8181-a68743cf70ac",
+      "evidence": [
+        "data/evidence/d9a7718a0c18f9f5f6d5cf019dbbb45a35864563f7e9db248dd608a24d6fd578/arm.log",
+        "data/evidence/f8d1f34ec7c3f303fa5f676ee3f15e1e1e93c3b9df2a02e4634d759fa7029e77/capture-identity.json",
+        "data/evidence/21857cef39ba969d130d36f6ce76d920353d058281079771b126099254dd5d2c/provenance.json",
+        "data/evidence/b7e2d05259ee5ce2ea960a0368028bb38e56a11f1a504c5c364e0bd847e47c1d/recording.json",
+        "data/evidence/2b0f1c38b21750cb9e282a66df556066f1c4f626d1653891f99441a56274338f/stream.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/d9a7718a0c18f9f5f6d5cf019dbbb45a35864563f7e9db248dd608a24d6fd578/arm.log",
+          "sha256": "f00ce988f9dcdca0846ee53f595cce204cf216b704cee403c7144e2558e698f4"
+        },
+        {
+          "path": "data/evidence/f8d1f34ec7c3f303fa5f676ee3f15e1e1e93c3b9df2a02e4634d759fa7029e77/capture-identity.json",
+          "sha256": "d08026f24ddfbe166e163b4c0ba39179e02db5ae2cdc4a18c081fc95ae791f9c"
+        },
+        {
+          "path": "data/evidence/21857cef39ba969d130d36f6ce76d920353d058281079771b126099254dd5d2c/provenance.json",
+          "sha256": "9a10011f6511b0874f23279c39cafb09df452194ba4516d041582051db64cae7"
+        },
+        {
+          "path": "data/evidence/b7e2d05259ee5ce2ea960a0368028bb38e56a11f1a504c5c364e0bd847e47c1d/recording.json",
+          "sha256": "c77aa0609b640d223a5cb95943a33936f50f25e57c0af255a443242a984d2118"
+        },
+        {
+          "path": "data/evidence/2b0f1c38b21750cb9e282a66df556066f1c4f626d1653891f99441a56274338f/stream.json",
+          "sha256": "2e4c7e9ac45bb5d559855eae9349a32bd835faffa656ac575cbab61a453ca9ef"
+        }
+      ],
+      "transcript_sha256": "f00ce988f9dcdca0846ee53f595cce204cf216b704cee403c7144e2558e698f4",
+      "transcript_facts": {
+        "sent": [
+          "BVV8CKVVFWBD"
+        ],
+        "received": [],
+        "close": false
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": false,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 1
+      },
+      "assets": [
+        {
+          "path": "2026-12-30-150138-ws8eoc-pactor-4/listen-aeca18dc8c35b6c37a04d0d975ff7344fccff4dd79bd764fc3c58934ed6423e1.mp3",
+          "store": "audio",
+          "bytes": 1460397,
+          "sha256": "aeca18dc8c35b6c37a04d0d975ff7344fccff4dd79bd764fc3c58934ed6423e1"
+        }
+      ],
+      "audio_bytes": 1460397,
+      "route_bytes": 0,
+      "duration_s": 182.474667,
+      "source_recording": {
+        "path": "data/evidence/e6505fb4f57148b8402f2354050c206c162021c822ff86681d6a12150f8c6093/6a1d8401e07b400b1384f8f194bd46a066d2268aa17a0917145d0b0ae0a5aa99.wav",
+        "sha256": "e0f47e4e984d5ba21f6e6fc827645eb04b17633deb3bb3637735874b498da63c",
+        "duration_s": 182.474667
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 64,
+          "text": "PACTOR-1 connect to WS8EOC on 40 m, dial 7100.0 kHz (centre 7101.5 kHz), at EN72QQ, with an FTDX10 at 43 W, then a robust opening into PACTOR-4."
+        },
+        {
+          "line": 1654,
+          "text": "BVV8CKVVFWBD: 575 message bytes, 427 bytes in 2 blocks on the air, proposed over the PACTOR-4 link."
+        },
+        {
+          "line": 1654,
+          "text": "WS8EOC accepted the message with FS Y at 15:03:13Z."
+        },
+        {
+          "line": 1956,
+          "text": "WS8EOC acknowledged every data packet, 483 bytes on the link, and took the turn after the last one, 96.6 seconds into the recording."
+        },
+        {
+          "line": 3210,
+          "text": "It then repeated its packets while many of our acknowledgements came too late to key. We stopped at 15:05:02Z. No FF from the gateway and no close receipt were recorded."
+        },
+        {
+          "line": 1654,
+          "text": "The destination receipt confirms delivery of BVV8CKVVFWBD."
+        }
+      ],
+      "audio_selection": {
+        "source": "data/evidence/e6505fb4f57148b8402f2354050c206c162021c822ff86681d6a12150f8c6093/6a1d8401e07b400b1384f8f194bd46a066d2268aa17a0917145d0b0ae0a5aa99.wav",
+        "sha256": "e0f47e4e984d5ba21f6e6fc827645eb04b17633deb3bb3637735874b498da63c",
+        "first_sample": 0,
+        "last_sample": 8758784,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Finalized receive lane, sample zero through the recorded end; the staged copy holds the same samples.",
+        "tx_lane": "submitted-tx"
+      },
+      "completion_evidence": {
+        "source": "destination-mail",
+        "message_ids": [
+          "BVV8CKVVFWBD"
+        ],
+        "gateway": "WS8EOC",
+        "session_utc": "2026-12-30T15:01:38Z"
+      },
+      "label": "1 sent \u00b7 destination receipt confirmed"
+    },
+    {
+      "id": "2026-12-30-145852-ws8eoc-pactor-3",
+      "priority": 407,
+      "local": "W9SSJ",
+      "peer": "WS8EOC",
+      "mode": "PACTOR-3",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-30T14:58:52Z",
+      "band": "40 m",
+      "dial_hz": 7100000,
+      "centre_hz": 7101500,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "9d5d4fa9-ea05-463e-9ac0-d6489af594f9",
+      "evidence": [
+        "data/evidence/ad3fd0ee668ee7a69030f7075a6523864b286f94409dbf91006c9dc7d0e816cb/arm.log",
+        "data/evidence/599d8a47430f312b1c405ebf5aeb878d877d610078bbc35aa883ae3560d3a7f4/capture-identity.json",
+        "data/evidence/53ba20287798c31cc95d15b4b4ecad1d11988daa642d33a09fbf4a83acaf055a/provenance.json",
+        "data/evidence/274721e78993fa4b7c9ce03ad3ea306320a8d2de23c57eb2b89f372f4e10b656/recording.json",
+        "data/evidence/29216862f5ec91df55c6dbe7f3480be7074c457417a9f20fd3f4047656bb4608/stream.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/ad3fd0ee668ee7a69030f7075a6523864b286f94409dbf91006c9dc7d0e816cb/arm.log",
+          "sha256": "347f098cd219f7781a07107aa2082859d668c3f7611fe9f6af0657d4151e5a34"
+        },
+        {
+          "path": "data/evidence/599d8a47430f312b1c405ebf5aeb878d877d610078bbc35aa883ae3560d3a7f4/capture-identity.json",
+          "sha256": "2f79710f4035fb154486079f245ca1ee0ca8c876192abce24895a3c33e4c9313"
+        },
+        {
+          "path": "data/evidence/53ba20287798c31cc95d15b4b4ecad1d11988daa642d33a09fbf4a83acaf055a/provenance.json",
+          "sha256": "16820cb43811aac4516ea65f62ca0c8e6c0b10d4056a79d71f5a43b061ed3e4d"
+        },
+        {
+          "path": "data/evidence/274721e78993fa4b7c9ce03ad3ea306320a8d2de23c57eb2b89f372f4e10b656/recording.json",
+          "sha256": "0fee072b0e5bdd43777da3ec05e24958e99abefa38747175783433e4ffc6635e"
+        },
+        {
+          "path": "data/evidence/29216862f5ec91df55c6dbe7f3480be7074c457417a9f20fd3f4047656bb4608/stream.json",
+          "sha256": "605805e9a8d14a216d9df02233fcee3c899f7fa935622926c763f2c6c22d1e69"
+        }
+      ],
+      "transcript_sha256": "347f098cd219f7781a07107aa2082859d668c3f7611fe9f6af0657d4151e5a34",
+      "transcript_facts": {
+        "sent": [
+          "LW2OJV64BPXU"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-30-145852-ws8eoc-pactor-3/listen-a4c74879060b066e9765a987362012b1f915cd3447f0682ad107115947e3cae1.mp3",
+          "store": "audio",
+          "bytes": 614445,
+          "sha256": "a4c74879060b066e9765a987362012b1f915cd3447f0682ad107115947e3cae1"
+        }
+      ],
+      "audio_bytes": 614445,
+      "route_bytes": 0,
+      "duration_s": 76.730667,
+      "source_recording": {
+        "path": "data/evidence/d7275001d476c7c22cb3fbb15158de89981e354d9937814b11deaab2962fd3c7/23fac204a68eb58d3b154a2b27092238b07a44335f83d2bd9a4099d4f83c8cec.wav",
+        "sha256": "2e6c4f90c027efdd95bb868976c1017a42f46d2f7832b6c52afcaa1f9280b891",
+        "duration_s": 76.730667
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 60,
+          "text": "Robust call to WS8EOC bridged through PACTOR-2 into PACTOR-3 on 40 m, dial 7100.0 kHz (centre 7101.5 kHz), at EN72QQ, with an FTDX10 at 36 W."
+        },
+        {
+          "line": 2164,
+          "text": "LW2OJV64BPXU: 575 message bytes, 428 bytes in 2 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 1104,
+          "text": "WS8EOC accepted the message with FS Y at 14:59:52Z."
+        },
+        {
+          "line": 1668,
+          "text": "WS8EOC confirmed the message with FF, 484 bytes on the link, 24.3 seconds later: 159 bit/s."
+        },
+        {
+          "line": 1670,
+          "text": "We sent FQ at 15:00:16Z to end the mail session."
+        },
+        {
+          "line": 2076,
+          "text": "WS8EOC acknowledged the close of the link."
+        }
+      ],
+      "audio_selection": {
+        "source": "data/evidence/d7275001d476c7c22cb3fbb15158de89981e354d9937814b11deaab2962fd3c7/23fac204a68eb58d3b154a2b27092238b07a44335f83d2bd9a4099d4f83c8cec.wav",
+        "sha256": "2e6c4f90c027efdd95bb868976c1017a42f46d2f7832b6c52afcaa1f9280b891",
+        "first_sample": 0,
+        "last_sample": 3683072,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Finalized receive lane, sample zero through the recorded end; the staged copy holds the same samples.",
+        "tx_lane": "submitted-tx"
+      },
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-30-013526-ko0ooo-data2g",
+      "priority": 406,
+      "local": "W9SSJ",
+      "peer": "KO0OOO",
+      "mode": "Data2G",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-30T01:35:26Z",
+      "band": "40 m",
+      "dial_hz": 7100000,
+      "centre_hz": 7101500,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-30-013526-ko0ooo-data2g",
+      "evidence": [
+        "data/evidence/0a32dba5c3213c5ff4048d058948c755dd4dd1cd7b56e275486f68fddcc0a660/arm.log",
+        "data/evidence/5467a46a5b1421f97afb2fd1f1caa948f1392659f59d52efe3f9eb58b6f372e5/provenance.json",
+        "data/evidence/c8414f36746dacec2f49ab196e6269387e9a593e3a54d1b036043164b7656128/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/0a32dba5c3213c5ff4048d058948c755dd4dd1cd7b56e275486f68fddcc0a660/arm.log",
+          "sha256": "868301fd28cdc95ea7f263999a46f75818a09436cb168dd49393e67b3f46ca6a"
+        },
+        {
+          "path": "data/evidence/5467a46a5b1421f97afb2fd1f1caa948f1392659f59d52efe3f9eb58b6f372e5/provenance.json",
+          "sha256": "354ba3c1cbc2fb7adec215b900ff424555862bb3c05f05d0fd85043e2bbe6e54"
+        },
+        {
+          "path": "data/evidence/c8414f36746dacec2f49ab196e6269387e9a593e3a54d1b036043164b7656128/recording.json",
+          "sha256": "d1d6e6b351b87cf0008000b9b788c463fcd04ab0293a41aa38389eab266aa6e5"
+        }
+      ],
+      "transcript_sha256": "868301fd28cdc95ea7f263999a46f75818a09436cb168dd49393e67b3f46ca6a",
+      "transcript_facts": {
+        "sent": [
+          "9FE0NC5UTOS3"
+        ],
+        "received": [],
+        "close": false
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": false,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-30-013526-ko0ooo-data2g/listen-c08e0c32fcce2914130a08a6a9bf5bfa071e8989fbaf591b90a6b315f4d8c0dd.mp3",
+          "store": "audio",
+          "bytes": 3509229,
+          "sha256": "c08e0c32fcce2914130a08a6a9bf5bfa071e8989fbaf591b90a6b315f4d8c0dd"
+        }
+      ],
+      "audio_bytes": 3509229,
+      "route_bytes": 0,
+      "duration_s": 438.581333,
+      "source_recording": {
+        "path": "data/evidence/eebd0b78bc90094625d6bc89d4266f8d7aeb130bd97ee0528708395c9ca572fb/receive-l7278-20261230T0135Z-s00000000000000000000.flac",
+        "sha256": "f75655197c2269ef937a45c26fa41c852900e711287dc56c71ff267fd4856143",
+        "duration_s": 438.581333
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 182,
+          "text": "Data2G 2300 Hz connection to KO0OOO on 40 m, dial 7100.0 kHz (centre 7101.5 kHz), at DM26JG, with an FTDX10 at 50 W."
+        },
+        {
+          "line": 812,
+          "text": "9FE0NC5UTOS3: 1,766 message bytes, 1,635 bytes in 7 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 454,
+          "text": "KO0OOO accepted the message with FS Y at 01:39:02Z."
+        },
+        {
+          "line": 678,
+          "text": "KO0OOO confirmed the message with FF, 1,707 bytes on the link, 3 minutes 21 seconds later: 68 bit/s."
+        },
+        {
+          "line": 680,
+          "text": "We sent FQ at 01:42:22Z to end the mail session."
+        },
+        {
+          "line": 710,
+          "text": "KO0OOO confirmed our FQ. It did not answer our three disconnect calls, so the close is unconfirmed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 21051904,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/c8414f36746dacec2f49ab196e6269387e9a593e3a54d1b036043164b7656128/recording.json",
+        "recording_index_sha256": "d1d6e6b351b87cf0008000b9b788c463fcd04ab0293a41aa38389eab266aa6e5",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 2300,
+      "label": "1 sent"
+    },
+    {
+      "id": "2026-12-29-183918-ko0ooo-data2g",
+      "priority": 405,
+      "local": "W9SSJ",
+      "peer": "KO0OOO",
+      "mode": "Data2G",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-29T18:39:18Z",
+      "band": "20 m",
+      "dial_hz": 14108500,
+      "centre_hz": 14110000,
+      "decision": "admit",
+      "reason": "The original transcripts show both calls refused by the called station, and the recording holds its two replies.",
+      "session_id": "2026-12-29-183918-ko0ooo-data2g",
+      "evidence": [
+        "data/evidence/57cbcfb6ec73a78edfa6937485af669baacfcad9865b6473938be781a9009087/arm.log",
+        "data/evidence/1b658cff4a35e63531658d78a4183404161fb28290d9b50ae521d44d35ad1ada/recording.json",
+        "data/evidence/c1b9362ee33218ea18eef72b369b1fdad2942ad94e1c5ce1d00b7921b451c103/arm.log",
+        "data/evidence/e8ca4f57237a4df593815ec0d960e5e94aac7d053de3b2712e733696714d5c0b/provenance.json",
+        "data/evidence/e87dcf75421a1126795f1efa2400c7b46f988ce883a646fa3d1e085745d98d82/arm.log",
+        "data/evidence/3c48a5a861bf323f70f208ce2e94ba61713f3f7bc10fb00a021106f733fadc14/provenance.json",
+        "data/evidence/8d60e89614ecf66c2c2e6e4f9e014058bd7730fdde25b4544ef459d98da8961b/recording.json",
+        "data/evidence/3ce5dc4ea976b77e5edf482db9f4a9c48cb3eb41649d947f167158e37079439d/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/57cbcfb6ec73a78edfa6937485af669baacfcad9865b6473938be781a9009087/arm.log",
+          "sha256": "0b21f984c28f0c5c9c4ad8b26d26f975bf85b1cd308d58aec4c557163f59d6b0"
+        },
+        {
+          "path": "data/evidence/1b658cff4a35e63531658d78a4183404161fb28290d9b50ae521d44d35ad1ada/recording.json",
+          "sha256": "4e69863f7090b6c6e945562837193ad7fd73d5de1113d0b11267c797e78d224a"
+        },
+        {
+          "path": "data/evidence/c1b9362ee33218ea18eef72b369b1fdad2942ad94e1c5ce1d00b7921b451c103/arm.log",
+          "sha256": "c3b1f249788e30c51566fe0dd416b8f3c4046be24f6dafe8828a236b5b304628"
+        },
+        {
+          "path": "data/evidence/e8ca4f57237a4df593815ec0d960e5e94aac7d053de3b2712e733696714d5c0b/provenance.json",
+          "sha256": "78a05de0b087975bfe1fc02d19b4e41c6b347a6969b45bbc9731d60667c4380c"
+        },
+        {
+          "path": "data/evidence/e87dcf75421a1126795f1efa2400c7b46f988ce883a646fa3d1e085745d98d82/arm.log",
+          "sha256": "9890ecb8923882dd626c82b6cc7f9e866089ce8846001d5927283e10783b215a"
+        },
+        {
+          "path": "data/evidence/3c48a5a861bf323f70f208ce2e94ba61713f3f7bc10fb00a021106f733fadc14/provenance.json",
+          "sha256": "0b0e83c510a601554b26d8029cb6396c1abe629006f4345d9823d0bc07b627d0"
+        },
+        {
+          "path": "data/evidence/8d60e89614ecf66c2c2e6e4f9e014058bd7730fdde25b4544ef459d98da8961b/recording.json",
+          "sha256": "042446a7c6fb4d7a992b38ac4868c73da2e6e232c70b034ce1152dbe0630fb83"
+        },
+        {
+          "path": "data/evidence/3ce5dc4ea976b77e5edf482db9f4a9c48cb3eb41649d947f167158e37079439d/recording.json",
+          "sha256": "7afd8154c060bda0f93497d0819a8cde61e150b119f53b81a2c926d692a7a580"
+        }
+      ],
+      "transcript_sha256": "0b21f984c28f0c5c9c4ad8b26d26f975bf85b1cd308d58aec4c557163f59d6b0",
+      "transcript_facts": {
+        "sent": [],
+        "received": [],
+        "close": false
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": false,
+        "partial": false,
+        "synthetic": false,
+        "sent": 0,
+        "received": 0,
+        "delivered": 0,
+        "link": "refused"
+      },
+      "assets": [
+        {
+          "path": "2026-12-29-183918-ko0ooo-data2g/listen-da4af014f3a56a9126f7ff44b4f08386ed1438e4a8f9ac03e02af230968e3be6.mp3",
+          "store": "audio",
+          "bytes": 328173,
+          "sha256": "da4af014f3a56a9126f7ff44b4f08386ed1438e4a8f9ac03e02af230968e3be6"
+        }
+      ],
+      "audio_bytes": 328173,
+      "route_bytes": 0,
+      "duration_s": 40.965333,
+      "source_recording": {
+        "path": "data/evidence/6a6f976095d23c6588b7f7f67a37386a5a45cefe197f5f742d4e5593c5c9b6f5/receive-l7278-20261229T1840Z-s00000000000000000000.flac",
+        "sha256": "f21ce865b519efdc035d5a400df1593f7e9fd260881cd972bdc7421af46bd5c3",
+        "duration_s": 40.965333
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 147,
+          "text": "Data2G call to KO0OOO on 20 m, dial 14108.5 kHz (centre 14110.0 kHz), at DM26JG, with an FTDX10 at 50 W: about 1,520 miles."
+        },
+        {
+          "line": 157,
+          "text": "KO0OOO heard our first call, 2300 Hz wide, and refused it at 18:40:17Z. The reason it gave: not listening."
+        },
+        {
+          "line": 281,
+          "text": "We moved to dial 14094.0 kHz (centre 14095.5 kHz) and called again, 500 Hz wide."
+        },
+        {
+          "line": 393,
+          "text": "Our first call there had no answer. The second did, at 18:43:03Z: still not listening. We read that refusal at 12 dB."
+        },
+        {
+          "line": 395,
+          "text": "For a station that was not listening, it answers very promptly. We count it as a contact."
+        },
+        {
+          "line": 171,
+          "text": "There was no link, and no mail moved either way."
+        },
+        {
+          "line": 473,
+          "text": "The recording joins the two calls end to end. The 2 minutes 15 seconds between them are left out."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 1966336,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Two closed receive lanes joined end to end on one sample clock; the time between the calls is left out.",
+        "recording_index": "data/evidence/1b658cff4a35e63531658d78a4183404161fb28290d9b50ae521d44d35ad1ada/recording.json",
+        "recording_index_sha256": "4e69863f7090b6c6e945562837193ad7fd73d5de1113d0b11267c797e78d224a",
+        "tx_lane": "submitted-tx"
+      },
+      "feature": "The shortest contact in the logbook. KO0OOO answered to say it was not listening.",
+      "bandwidth_hz": 2300,
+      "label": "call refused \u00b7 no mail moved"
+    },
+    {
+      "id": "2026-12-29-180542-n5tw-ardop-burst",
+      "priority": 404,
+      "local": "W9SSJ",
+      "peer": "N5TW",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-29T18:05:42Z",
+      "band": "20 m",
+      "dial_hz": 14108500,
+      "centre_hz": 14110000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send, with every byte acknowledged before the gateway offered its own message, and the completed receive.",
+      "session_id": "2026-12-29-180542-n5tw-ardop-burst",
+      "evidence": [
+        "data/evidence/4f3f39874a7a7ff12aecb34b09ec123a66753c68bba257e5cbcabb89286fdaba/arm.log",
+        "data/evidence/d5bdd1eb69761c97bd601101d8105b3e3082752850b95cae376abd5e05473038/recording.json",
+        "data/evidence/91df7fbfa1db01873eee3786c7cfb75e6a88913a00ba5323a61ede16c13be52f/provenance.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/4f3f39874a7a7ff12aecb34b09ec123a66753c68bba257e5cbcabb89286fdaba/arm.log",
+          "sha256": "0b4062fd14aa71230cc92a3425e6f24e7dabecdf4140c87617deaa9eecac4722"
+        },
+        {
+          "path": "data/evidence/d5bdd1eb69761c97bd601101d8105b3e3082752850b95cae376abd5e05473038/recording.json",
+          "sha256": "a146868bb69ed514e907e31be1840ecbb60a122a3a86251527c55a276a88e668"
+        },
+        {
+          "path": "data/evidence/91df7fbfa1db01873eee3786c7cfb75e6a88913a00ba5323a61ede16c13be52f/provenance.json",
+          "sha256": "d9d128517c50b04317c207e657dabe82d71fd5a7f13825db4a63d2f34b9d95d2"
+        }
+      ],
+      "transcript_sha256": "0b4062fd14aa71230cc92a3425e6f24e7dabecdf4140c87617deaa9eecac4722",
+      "transcript_facts": {
+        "sent": [
+          "LMHJEXU2HGYG"
+        ],
+        "received": [
+          "ZDN6LECOZW1H"
+        ],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 1,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-29-180542-n5tw-ardop-burst/listen-7ac125f354f2cfcae439e46017f4651350944374e16a5983569574fd8d65ad71.mp3",
+          "store": "audio",
+          "bytes": 7297389,
+          "sha256": "7ac125f354f2cfcae439e46017f4651350944374e16a5983569574fd8d65ad71"
+        }
+      ],
+      "audio_bytes": 7297389,
+      "route_bytes": 0,
+      "duration_s": 912.1,
+      "source_recording": {
+        "path": "data/evidence/42f44aa06cc7d1c51e952449a2a46d9d931a672c1f1b248f13fc768c7448c424/receive-l7278-20261229T1806Z-s00000000000000000000.flac",
+        "sha256": "591976782ef6211547170d478058e620d057205a347f3e76e997751fcdf96881",
+        "duration_s": 912.1
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 182,
+          "text": "ARDOP 2000 Hz connection to N5TW on 20 m, dial 14108.5 kHz (centre 14110.0 kHz), at EM10CP, with an FTDX10 at 50 W."
+        },
+        {
+          "line": 194,
+          "text": "N5TW accepted our Burst offer, and the rest of the contact ran over ARDOP Burst at 2400 Hz in the clear."
+        },
+        {
+          "line": 1278,
+          "text": "LMHJEXU2HGYG: 33,509 message bytes, 33,538 bytes in 135 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 266,
+          "text": "N5TW accepted the message with FS Y at 18:07:22Z."
+        },
+        {
+          "line": 530,
+          "text": "N5TW acknowledged the last of the message, 33,863 bytes on the link, 7 minutes 48 seconds after we started sending it: 579 bit/s."
+        },
+        {
+          "line": 278,
+          "text": "We sent it in 19 transmissions of QPSK on 101 carriers, in Burst formats 0, 1, 2, 14, 51 and 52. 16 of them repeated 25,487 bytes in all."
+        },
+        {
+          "line": 210,
+          "text": "We read N5TW at \u22124 to 8 dB SNR, and N5TW reported our signal at 0 to 8 dB."
+        },
+        {
+          "line": 542,
+          "text": "With every byte acknowledged, N5TW went straight on to its own message instead of answering FF. No other receipt for LMHJEXU2HGYG is on record."
+        },
+        {
+          "line": 544,
+          "text": "N5TW offered ZDN6LECOZW1H: 33,907 message bytes, 33,747 bytes on the air. We accepted it with FS +."
+        },
+        {
+          "line": 1078,
+          "text": "The link went quiet at 18:19:26Z. In the gap our recording holds KM4BA2's ALE sounding, from 18:19:27Z to 18:19:34Z."
+        },
+        {
+          "line": 1078,
+          "text": "We polled at 18:20:30Z. N5TW answered and sent the rest."
+        },
+        {
+          "line": 1178,
+          "text": "The whole message, 34,069 bytes on the link, had arrived at 18:21:12Z, 6 minutes after we accepted it: 757 bit/s."
+        },
+        {
+          "line": 1190,
+          "text": "It carried a file of 32,768 bytes of noise. The file we received is identical to the original, byte for byte."
+        },
+        {
+          "line": 1212,
+          "text": "N5TW sent FQ to end the mail session."
+        },
+        {
+          "line": 1238,
+          "text": "The Burst link closed with all 33,970 bytes we sent acknowledged and 34,344 bytes received."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 43780800,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/d5bdd1eb69761c97bd601101d8105b3e3082752850b95cae376abd5e05473038/recording.json",
+        "recording_index_sha256": "a146868bb69ed514e907e31be1840ecbb60a122a3a86251527c55a276a88e668",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 2400,
+      "label": "1 sent \u00b7 1 received \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-29-180010-n5tw-ardop-burst",
+      "priority": 403,
+      "local": "W9SSJ",
+      "peer": "N5TW",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-29T18:00:10Z",
+      "band": "20 m",
+      "dial_hz": 14108500,
+      "centre_hz": 14110000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-29-180010-n5tw-ardop-burst",
+      "evidence": [
+        "data/evidence/3e58407505ced3c35f93d8251a9cd4bae101c0bbc2b1eaedf51b73ac345f3e2e/arm.log",
+        "data/evidence/9b69490ade5accc725f3be10e3f14126dc677a84ecc5d774bf824b20a8cc2f44/recording.json",
+        "data/evidence/119a88abc972193e36bf063e8870b879255960521eb65e26a7fd8c3844cbdbf1/provenance.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/3e58407505ced3c35f93d8251a9cd4bae101c0bbc2b1eaedf51b73ac345f3e2e/arm.log",
+          "sha256": "067e7256501545902e99c5e4a4d46d43365b4380883fa56df2dfb5cc98376029"
+        },
+        {
+          "path": "data/evidence/9b69490ade5accc725f3be10e3f14126dc677a84ecc5d774bf824b20a8cc2f44/recording.json",
+          "sha256": "257caeed781896d518a0f215d3f0bd1d70349fa18dc025f2ac4da5fe505a900b"
+        },
+        {
+          "path": "data/evidence/119a88abc972193e36bf063e8870b879255960521eb65e26a7fd8c3844cbdbf1/provenance.json",
+          "sha256": "899932d459cdf35b4f79b1dbb96633556566569ad6b94fa79442245a51bbd0a6"
+        }
+      ],
+      "transcript_sha256": "067e7256501545902e99c5e4a4d46d43365b4380883fa56df2dfb5cc98376029",
+      "transcript_facts": {
+        "sent": [
+          "0H5H06CUW6IV"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-29-180010-n5tw-ardop-burst/listen-68f514916f7818e104425e5ed4d1bbb6f945921501f96692a376391901b4388a.mp3",
+          "store": "audio",
+          "bytes": 1158957,
+          "sha256": "68f514916f7818e104425e5ed4d1bbb6f945921501f96692a376391901b4388a"
+        }
+      ],
+      "audio_bytes": 1158957,
+      "route_bytes": 0,
+      "duration_s": 144.8,
+      "source_recording": {
+        "path": "data/evidence/233baaa465b565b6cb24ca15fbc9602513ace8d544c2536110a6624be1f5f74b/receive-l7278-20261229T1800Z-s00000000000000000000.flac",
+        "sha256": "4871beefacea4f9fceaaa094e89ac678d57fd043e9d938daa1ab6611b1a63159",
+        "duration_s": 144.8
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 170,
+          "text": "ARDOP 2000 Hz connection to N5TW on 20 m, dial 14108.5 kHz (centre 14110.0 kHz), at EM10CP, with an FTDX10 at 50 W."
+        },
+        {
+          "line": 182,
+          "text": "N5TW accepted our Burst offer, and the rest of the contact ran over ARDOP Burst at 2400 Hz in the clear."
+        },
+        {
+          "line": 422,
+          "text": "0H5H06CUW6IV: 8,928 message bytes, 8,925 bytes in 36 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 256,
+          "text": "N5TW accepted the message with FS Y at 18:01:37Z."
+        },
+        {
+          "line": 326,
+          "text": "N5TW acknowledged the last of the message, 9,052 bytes on the link, 71.6 seconds after we started sending it: 1,011 bit/s."
+        },
+        {
+          "line": 268,
+          "text": "We sent it in 5 transmissions of 16QAM on 101 carriers, in Burst formats 4 and 6. Four of them repeated 12,896 bytes in all."
+        },
+        {
+          "line": 198,
+          "text": "We read N5TW at \u22122 to 8 dB SNR, and N5TW reported our signal at \u22121 to 8 dB."
+        },
+        {
+          "line": 344,
+          "text": "N5TW answered FF after the message body."
+        },
+        {
+          "line": 346,
+          "text": "We sent FQ at 18:03:03Z to end the mail session."
+        },
+        {
+          "line": 384,
+          "text": "The Burst link closed with all 9,152 bytes we sent acknowledged and 138 bytes received."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 6950400,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/9b69490ade5accc725f3be10e3f14126dc677a84ecc5d774bf824b20a8cc2f44/recording.json",
+        "recording_index_sha256": "257caeed781896d518a0f215d3f0bd1d70349fa18dc025f2ac4da5fe505a900b",
+        "tx_lane": "submitted-tx"
+      },
+      "feature": "Our first mail over ARDOP Burst at 2400 Hz: 9,052 bytes to N5TW.",
+      "bandwidth_hz": 2400,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-29-155456-ku0hn-10-data2g",
+      "priority": 402,
+      "local": "W9SSJ",
+      "peer": "KU0HN-10",
+      "mode": "Data2G",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-29T15:54:56Z",
+      "band": "40 m",
+      "dial_hz": 7101300,
+      "centre_hz": 7102800,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-29-155456-ku0hn-10-data2g",
+      "evidence": [
+        "data/evidence/4bcc55a062da9b4f4f56a7773e2bf2080dc0129570f45fc3dc41c8698175db16/arm.log",
+        "data/evidence/5c77354561420ad70c8867fbe5f88b9df95af0096398ec1befaa0f7a82af3648/recording.json",
+        "data/evidence/ed588f6a5bb6c3c1c77617eb09275c7f5501794c69a804fa388e9696f243fcc7/provenance.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/4bcc55a062da9b4f4f56a7773e2bf2080dc0129570f45fc3dc41c8698175db16/arm.log",
+          "sha256": "ef962928b347ded576483828ff678183c859c8eb99fb824137471e5411f4dd08"
+        },
+        {
+          "path": "data/evidence/5c77354561420ad70c8867fbe5f88b9df95af0096398ec1befaa0f7a82af3648/recording.json",
+          "sha256": "2b2239d795df448b8af79aad3bb6b2c423d82e300fe934eed60fff6de4c18e2a"
+        },
+        {
+          "path": "data/evidence/ed588f6a5bb6c3c1c77617eb09275c7f5501794c69a804fa388e9696f243fcc7/provenance.json",
+          "sha256": "0c079ac2bec1ed1a36b55c5b22ab7dd12caa2488b0d7a8f9accdf0bf17eeef5f"
+        }
+      ],
+      "transcript_sha256": "ef962928b347ded576483828ff678183c859c8eb99fb824137471e5411f4dd08",
+      "transcript_facts": {
+        "sent": [
+          "B5CCNIEZ1KVT"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-29-155456-ku0hn-10-data2g/listen-3abbf37e38b360c8cab84715b08f98728e5f5c1f29caa3162cc72411e0cb5250.mp3",
+          "store": "audio",
+          "bytes": 1251885,
+          "sha256": "3abbf37e38b360c8cab84715b08f98728e5f5c1f29caa3162cc72411e0cb5250"
+        }
+      ],
+      "audio_bytes": 1251885,
+      "route_bytes": 0,
+      "duration_s": 156.416,
+      "source_recording": {
+        "path": "data/evidence/3810822c0cd1b5df0c0378b3e1378598a32f6e22ed05204659c283ecf1c948b9/receive-l7278-20261229T1555Z-s00000000000000000000.flac",
+        "sha256": "9a8d0bc521509e062ddc5daa298238a8790ccf4e7904560a6c8bc67a334d9624",
+        "duration_s": 156.416
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 138,
+          "text": "Data2G 2300 Hz connection to KU0HN-10 on 40 m, dial 7101.3 kHz (centre 7102.8 kHz), at EN43BX, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 446,
+          "text": "B5CCNIEZ1KVT: 2,826 message bytes, 2,726 bytes in 11 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 182,
+          "text": "KU0HN-10 accepted the message with FS Y at 15:55:49Z."
+        },
+        {
+          "line": 368,
+          "text": "KU0HN-10 confirmed the message with FF, 2,808 bytes on the link, 85.2 seconds later: 264 bit/s."
+        },
+        {
+          "line": 370,
+          "text": "We sent FQ at 15:57:14Z to end the mail session."
+        },
+        {
+          "line": 400,
+          "text": "KU0HN-10 confirmed our FQ, and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 7507968,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/5c77354561420ad70c8867fbe5f88b9df95af0096398ec1befaa0f7a82af3648/recording.json",
+        "recording_index_sha256": "2b2239d795df448b8af79aad3bb6b2c423d82e300fe934eed60fff6de4c18e2a",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 2300,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-29-155138-ku0hn-10-data2g",
+      "priority": 401,
+      "local": "W9SSJ",
+      "peer": "KU0HN-10",
+      "mode": "Data2G",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-29T15:51:38Z",
+      "band": "40 m",
+      "dial_hz": 7101300,
+      "centre_hz": 7102800,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-29-155138-ku0hn-10-data2g",
+      "evidence": [
+        "data/evidence/6096f0dbf48743b6e4a24b74e1a727806bce0e76a1689fd41d4eb3af8f3dbbb5/arm.log",
+        "data/evidence/b918a10da1120aaef714f0e3e095c0cbbf160ed7c4811b1894e7eb7820a627a6/recording.json",
+        "data/evidence/eec9b9e3ec2c025b23bb3ff281ac5e4558cc1ec43e5c2f8ccae94ca3bec79fe2/provenance.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/6096f0dbf48743b6e4a24b74e1a727806bce0e76a1689fd41d4eb3af8f3dbbb5/arm.log",
+          "sha256": "535fc73d4c7c4fe8525e4ae1564064cfd754472763af8120602e57785f22b365"
+        },
+        {
+          "path": "data/evidence/b918a10da1120aaef714f0e3e095c0cbbf160ed7c4811b1894e7eb7820a627a6/recording.json",
+          "sha256": "0047be87e8e9a5ca346dd7323c484041a1ca795e8891e11466017d0206c12626"
+        },
+        {
+          "path": "data/evidence/eec9b9e3ec2c025b23bb3ff281ac5e4558cc1ec43e5c2f8ccae94ca3bec79fe2/provenance.json",
+          "sha256": "d745aa300d12bf1a3c609d11e86843fca7df8fda73ff4d830a77a3fd4466825e"
+        }
+      ],
+      "transcript_sha256": "535fc73d4c7c4fe8525e4ae1564064cfd754472763af8120602e57785f22b365",
+      "transcript_facts": {
+        "sent": [
+          "YOH6TWJ6LNIQ"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-29-155138-ku0hn-10-data2g/listen-27fe500a4be1464d65af263543768262b225879ef9e772b562bb3d1292ef1b00.mp3",
+          "store": "audio",
+          "bytes": 1143981,
+          "sha256": "27fe500a4be1464d65af263543768262b225879ef9e772b562bb3d1292ef1b00"
+        }
+      ],
+      "audio_bytes": 1143981,
+      "route_bytes": 0,
+      "duration_s": 142.922667,
+      "source_recording": {
+        "path": "data/evidence/2e91734780bbeb1c7a069084ac55d26bbf6ea4b0969189bf43dc977e7e69d1f0/receive-l7278-20261229T1552Z-s00000000000000000000.flac",
+        "sha256": "b33c251c4f8a017e76924b53da4daa936fa670951e78bbc993de7aad4b1f2ffc",
+        "duration_s": 142.922667
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 162,
+          "text": "Data2G 2300 Hz connection to KU0HN-10 on 40 m, dial 7101.3 kHz (centre 7102.8 kHz), at EN43BX, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 370,
+          "text": "YOH6TWJ6LNIQ: 610 message bytes, 453 bytes in 2 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 236,
+          "text": "KU0HN-10 accepted the message with FS Y at 15:53:14Z."
+        },
+        {
+          "line": 290,
+          "text": "KU0HN-10 confirmed the message with FF, 511 bytes on the link, 20.7 seconds later: 198 bit/s."
+        },
+        {
+          "line": 292,
+          "text": "We sent FQ at 15:53:34Z to end the mail session."
+        },
+        {
+          "line": 324,
+          "text": "KU0HN-10 confirmed our FQ, and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 6860288,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/b918a10da1120aaef714f0e3e095c0cbbf160ed7c4811b1894e7eb7820a627a6/recording.json",
+        "recording_index_sha256": "0047be87e8e9a5ca346dd7323c484041a1ca795e8891e11466017d0206c12626",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 2300,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-29-154427-ku0hn-10-mercury",
+      "priority": 400,
+      "local": "W9SSJ",
+      "peer": "KU0HN-10",
+      "mode": "Mercury",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-29T15:44:27Z",
+      "band": "40 m",
+      "dial_hz": 7101300,
+      "centre_hz": 7102800,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-29-154427-ku0hn-10-mercury",
+      "evidence": [
+        "data/evidence/cac3f32ca1b3a9d887a48bf43e200eb8c0fdbd17bf6762de9829186617fb043b/arm.log",
+        "data/evidence/cf634185cf8ae2b6aaeea94cc8236ff681b0465eee619c6eb4f402452b6945d0/recording.json",
+        "data/evidence/d0f948444456f690bc011820729d2b5d2b026432a0a13f423fd98cf9a5ddf083/provenance.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/cac3f32ca1b3a9d887a48bf43e200eb8c0fdbd17bf6762de9829186617fb043b/arm.log",
+          "sha256": "f9224849023fa092ed2a560ce7038a2158cd67962cf045850c9ce2ffecf5f4a5"
+        },
+        {
+          "path": "data/evidence/cf634185cf8ae2b6aaeea94cc8236ff681b0465eee619c6eb4f402452b6945d0/recording.json",
+          "sha256": "acaa94405f14e8af3c2d59dccb1b7856449ce8bb133ee612dcfda796c5e45207"
+        },
+        {
+          "path": "data/evidence/d0f948444456f690bc011820729d2b5d2b026432a0a13f423fd98cf9a5ddf083/provenance.json",
+          "sha256": "13f561310bf1b7a3c988a8b78ba55f6fb350b00e719ba8776c6cc52b46e2771f"
+        }
+      ],
+      "transcript_sha256": "f9224849023fa092ed2a560ce7038a2158cd67962cf045850c9ce2ffecf5f4a5",
+      "transcript_facts": {
+        "sent": [
+          "B9MXJG9PN1FI"
+        ],
+        "received": [],
+        "close": false
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": false,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-29-154427-ku0hn-10-mercury/listen-940156fb5757c010609bdf89678b4074e2bfa6ae4531a25dd253d694d723277b.mp3",
+          "store": "audio",
+          "bytes": 2428077,
+          "sha256": "940156fb5757c010609bdf89678b4074e2bfa6ae4531a25dd253d694d723277b"
+        }
+      ],
+      "audio_bytes": 2428077,
+      "route_bytes": 0,
+      "duration_s": 303.434667,
+      "source_recording": {
+        "path": "data/evidence/25b3623536012006830aee60437f7447762f636a0381ac5b45159fc5a21d3671/receive-l7278-20261229T1545Z-s00000000000000000000.wav",
+        "sha256": "1ca2c6094a8ea9d2c0963a7ea83339f66e8ac223b309e6a8f80da45ab01851a9",
+        "duration_s": 303.434667
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 186,
+          "text": "Mercury 500 Hz connection to KU0HN-10 on 40 m, dial 7101.3 kHz (centre 7102.8 kHz), at EN43BX, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 232,
+          "text": "B9MXJG9PN1FI: 1,814 message bytes, 1,674 bytes in 7 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 232,
+          "text": "KU0HN-10 accepted the message with FS Y at 15:46:16Z."
+        },
+        {
+          "line": 296,
+          "text": "KU0HN-10 confirmed the message with FF, 1,749 bytes on the link, 47.0 seconds later: 298 bit/s."
+        },
+        {
+          "line": 298,
+          "text": "We sent FQ at 15:47:03Z to end the mail session."
+        },
+        {
+          "line": 450,
+          "text": "The FQ did not get through in five tries. We stopped at 15:50:04Z without a confirmed close."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 14564864,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/cf634185cf8ae2b6aaeea94cc8236ff681b0465eee619c6eb4f402452b6945d0/recording.json",
+        "recording_index_sha256": "acaa94405f14e8af3c2d59dccb1b7856449ce8bb133ee612dcfda796c5e45207",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 500,
+      "label": "1 sent"
+    },
+    {
+      "id": "2026-12-29-153746-ku0hn-10-mercury",
+      "priority": 399,
+      "local": "W9SSJ",
+      "peer": "KU0HN-10",
+      "mode": "Mercury",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-29T15:37:46Z",
+      "band": "40 m",
+      "dial_hz": 7101300,
+      "centre_hz": 7102800,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-29-153746-ku0hn-10-mercury",
+      "evidence": [
+        "data/evidence/4fddc2aaeee86b95823408aaf825b837b9346fbbfc0a32ccfdd5c1f69e33244f/arm.log",
+        "data/evidence/6acc5876da4c20ee0b3014370412ebd33307d794b3ad863a1a4dee766e5e7c36/recording.json",
+        "data/evidence/14800652cb2b7f9a652f6efafcc1aabc44afea088ffca69618d21248ca52f860/provenance.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/4fddc2aaeee86b95823408aaf825b837b9346fbbfc0a32ccfdd5c1f69e33244f/arm.log",
+          "sha256": "e978eaff746fc862de2af6d4987d951981e1eea2a0dc1a4e8c804aec63e2e556"
+        },
+        {
+          "path": "data/evidence/6acc5876da4c20ee0b3014370412ebd33307d794b3ad863a1a4dee766e5e7c36/recording.json",
+          "sha256": "36b3649a54ab77163d302ffb072b0f5aa095e427c8b1de7d65a0769296fe2c25"
+        },
+        {
+          "path": "data/evidence/14800652cb2b7f9a652f6efafcc1aabc44afea088ffca69618d21248ca52f860/provenance.json",
+          "sha256": "20e7bf7770d8da9de4e327b96904d0ee01abad524767ab6f79a23f7861d9f859"
+        }
+      ],
+      "transcript_sha256": "e978eaff746fc862de2af6d4987d951981e1eea2a0dc1a4e8c804aec63e2e556",
+      "transcript_facts": {
+        "sent": [
+          "A2H5HKF6JXOL"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-29-153746-ku0hn-10-mercury/listen-fcfec32c4eacc2087436c56d5cbbdfd602a2c431426d41ee89ee768a4fff8054.mp3",
+          "store": "audio",
+          "bytes": 2255085,
+          "sha256": "fcfec32c4eacc2087436c56d5cbbdfd602a2c431426d41ee89ee768a4fff8054"
+        }
+      ],
+      "audio_bytes": 2255085,
+      "route_bytes": 0,
+      "duration_s": 281.813333,
+      "source_recording": {
+        "path": "data/evidence/68dc0c8c34ecaca3f021e2ec3f176caeb90ec87b270db3373f4cf16144c37338/receive-l7278-20261229T1538Z-s00000000000000000000.flac",
+        "sha256": "cddc4232c383524b4f4de5e82bc6c383573649c8d603f5d2688c5eb11ade9bf9",
+        "duration_s": 281.813333
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 196,
+          "text": "Mercury 500 Hz connection to KU0HN-10 on 40 m, dial 7101.3 kHz (centre 7102.8 kHz), at EN43BX, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 546,
+          "text": "A2H5HKF6JXOL: 595 message bytes, 442 bytes in 2 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 354,
+          "text": "KU0HN-10 accepted the message with FS Y at 15:41:52Z."
+        },
+        {
+          "line": 468,
+          "text": "KU0HN-10 confirmed the message with FF, 501 bytes on the link, 51.5 seconds later: 78 bit/s."
+        },
+        {
+          "line": 470,
+          "text": "We sent FQ at 15:42:43Z to end the mail session."
+        },
+        {
+          "line": 502,
+          "text": "KU0HN-10 confirmed our FQ, and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 13527040,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/6acc5876da4c20ee0b3014370412ebd33307d794b3ad863a1a4dee766e5e7c36/recording.json",
+        "recording_index_sha256": "36b3649a54ab77163d302ffb072b0f5aa095e427c8b1de7d65a0769296fe2c25",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 500,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-29-142635-n5tw-ardop-burst",
+      "priority": 398,
+      "local": "W9SSJ",
+      "peer": "N5TW",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-29T14:26:35Z",
+      "band": "20 m",
+      "dial_hz": 14108500,
+      "centre_hz": 14110000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send, with every byte acknowledged before the gateway offered its own message, and the completed receive.",
+      "session_id": "2026-12-29-142635-n5tw-ardop-burst",
+      "evidence": [
+        "data/evidence/14f95ae01fa35c9ec4499241b7a44b4e1fc76bd7029a4266f22a5dd25bee942a/arm.log",
+        "data/evidence/942e2a756940ef051114b63b34353e3db118c8a85b55997c278d587c4289988a/recording.json",
+        "data/evidence/0e10a68832a76758c482909210890f6aa2e0b9bb6a30bf86496910784e6c6534/provenance.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/14f95ae01fa35c9ec4499241b7a44b4e1fc76bd7029a4266f22a5dd25bee942a/arm.log",
+          "sha256": "5c591e248e3599715da30cc9659b93a2167053ba5c754b157fa9d2f0adba8a82"
+        },
+        {
+          "path": "data/evidence/942e2a756940ef051114b63b34353e3db118c8a85b55997c278d587c4289988a/recording.json",
+          "sha256": "5597a405640335b71f50ed4824c368e91ef3f55fae378dd39686eeba32947b49"
+        },
+        {
+          "path": "data/evidence/0e10a68832a76758c482909210890f6aa2e0b9bb6a30bf86496910784e6c6534/provenance.json",
+          "sha256": "79aea469114b37ff3962cc33b2fe93fd0c36bc3fc5644009c7fd4eea532fd163"
+        }
+      ],
+      "transcript_sha256": "5c591e248e3599715da30cc9659b93a2167053ba5c754b157fa9d2f0adba8a82",
+      "transcript_facts": {
+        "sent": [
+          "SZ7EVVEZCMJV"
+        ],
+        "received": [
+          "AXZOP57ZU6TL"
+        ],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 1,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-29-142635-n5tw-ardop-burst/listen-a090013513cb751892770f7d09ed1ea1d4ed7d555479877964f0446dbb6b9429.mp3",
+          "store": "audio",
+          "bytes": 2002029,
+          "sha256": "a090013513cb751892770f7d09ed1ea1d4ed7d555479877964f0446dbb6b9429"
+        }
+      ],
+      "audio_bytes": 2002029,
+      "route_bytes": 0,
+      "duration_s": 250.2,
+      "source_recording": {
+        "path": "data/evidence/b33371adcaa011056afeb99403d022b68c71382babea3607843b4d1f72610b62/receive-l7278-20261229T1427Z-s00000000000000000000.flac",
+        "sha256": "7f449864c084ba5bd4e12dfe0c6acc831c76db4105067f9e8be1e85b991da118",
+        "duration_s": 250.2
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 164,
+          "text": "ARDOP 2000 Hz connection to N5TW on 20 m, dial 14108.5 kHz (centre 14110.0 kHz), at EM10CP, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 186,
+          "text": "N5TW accepted our second Burst offer, and the rest of the contact ran over ARDOP Burst at 2000 Hz in the clear."
+        },
+        {
+          "line": 522,
+          "text": "SZ7EVVEZCMJV: 8,949 message bytes, 8,938 bytes in 36 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 260,
+          "text": "N5TW accepted the message with FS Y at 14:28:35Z."
+        },
+        {
+          "line": 344,
+          "text": "N5TW acknowledged the last of the message, 9,065 bytes on the link, 2 minutes after we started sending it: 603 bit/s."
+        },
+        {
+          "line": 272,
+          "text": "We sent it in 6 transmissions of QPSK on 85 carriers, in Burst formats 0, 2 and 51. Four of them repeated 5,056 bytes in all."
+        },
+        {
+          "line": 208,
+          "text": "We read N5TW at \u22123 to 7 dB SNR, and N5TW reported our signal at 0 to 5 dB."
+        },
+        {
+          "line": 356,
+          "text": "With every byte acknowledged, N5TW went straight on to its own message instead of answering FF. No other receipt for SZ7EVVEZCMJV is on record."
+        },
+        {
+          "line": 358,
+          "text": "N5TW offered AXZOP57ZU6TL: 4,444 message bytes, 2,010 bytes on the air. We accepted it with FS +."
+        },
+        {
+          "line": 412,
+          "text": "The whole message, 2,068 bytes on the link, had arrived at 14:31:09Z, 31.1 seconds after we accepted it: 532 bit/s."
+        },
+        {
+          "line": 422,
+          "text": "The checksum and the full decompressed message are verified."
+        },
+        {
+          "line": 452,
+          "text": "N5TW sent FQ to end the mail session."
+        },
+        {
+          "line": 478,
+          "text": "The Burst link closed with all 9,170 bytes we sent acknowledged and 2,423 bytes received."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 12009600,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/942e2a756940ef051114b63b34353e3db118c8a85b55997c278d587c4289988a/recording.json",
+        "recording_index_sha256": "5597a405640335b71f50ed4824c368e91ef3f55fae378dd39686eeba32947b49",
+        "tx_lane": "submitted-tx"
+      },
+      "label": "1 sent \u00b7 1 received \u00b7 link closed"
+    },
+    {
       "id": "2026-12-27-181243-n5tw-ardop-burst",
       "priority": 381,
       "local": "W9SSJ",
@@ -112222,11 +114100,107 @@
       "entry": "2026-12-27-181243-n5tw-ardop-burst",
       "decision": "admit",
       "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/14f95ae01fa35c9ec4499241b7a44b4e1fc76bd7029a4266f22a5dd25bee942a/arm.log",
+      "entry": "2026-12-29-142635-n5tw-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send, with every byte acknowledged before the gateway offered its own message, and the completed receive."
+    },
+    {
+      "source": "data/evidence/4fddc2aaeee86b95823408aaf825b837b9346fbbfc0a32ccfdd5c1f69e33244f/arm.log",
+      "entry": "2026-12-29-153746-ku0hn-10-mercury",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/cac3f32ca1b3a9d887a48bf43e200eb8c0fdbd17bf6762de9829186617fb043b/arm.log",
+      "entry": "2026-12-29-154427-ku0hn-10-mercury",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/6096f0dbf48743b6e4a24b74e1a727806bce0e76a1689fd41d4eb3af8f3dbbb5/arm.log",
+      "entry": "2026-12-29-155138-ku0hn-10-data2g",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/4bcc55a062da9b4f4f56a7773e2bf2080dc0129570f45fc3dc41c8698175db16/arm.log",
+      "entry": "2026-12-29-155456-ku0hn-10-data2g",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/3e58407505ced3c35f93d8251a9cd4bae101c0bbc2b1eaedf51b73ac345f3e2e/arm.log",
+      "entry": "2026-12-29-180010-n5tw-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/4f3f39874a7a7ff12aecb34b09ec123a66753c68bba257e5cbcabb89286fdaba/arm.log",
+      "entry": "2026-12-29-180542-n5tw-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send, with every byte acknowledged before the gateway offered its own message, and the completed receive."
+    },
+    {
+      "source": "data/evidence/57cbcfb6ec73a78edfa6937485af669baacfcad9865b6473938be781a9009087/arm.log",
+      "entry": "2026-12-29-183918-ko0ooo-data2g",
+      "decision": "admit",
+      "reason": "The original transcripts show both calls refused by the called station, and the recording holds its two replies."
+    },
+    {
+      "source": "data/evidence/0a32dba5c3213c5ff4048d058948c755dd4dd1cd7b56e275486f68fddcc0a660/arm.log",
+      "entry": "2026-12-30-013526-ko0ooo-data2g",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/ad3fd0ee668ee7a69030f7075a6523864b286f94409dbf91006c9dc7d0e816cb/arm.log",
+      "entry": "2026-12-30-145852-ws8eoc-pactor-3",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/d9a7718a0c18f9f5f6d5cf019dbbb45a35864563f7e9db248dd608a24d6fd578/arm.log",
+      "entry": "2026-12-30-150138-ws8eoc-pactor-4",
+      "decision": "admit",
+      "reason": "Destination receipt confirms the completed send."
+    },
+    {
+      "source": "data/evidence/53a410c60b455ced538ceea751ab900956871d2003f75af356eae5cab02f446f/arm.log",
+      "entry": "2026-12-30-151109-ve3kpg-pactor-4",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/dfe986e37c8f62bc3876723eb5678b623eecf9f231e65537e8eb74c94fb96b30/arm.log",
+      "entry": "2026-12-30-151947-ns0a-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/409e72f7ac13dfdf79e337da8c21cd372aa2077c738b5fddcff0974922f17c89/arm.log",
+      "entry": "2026-12-30-152243-ns0a-vara",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/3fdc06b6f141e27692c2cfcf9a19e75ef5d226bb03082afc991ef8e4921f8799/arm.log",
+      "entry": "2026-12-30-154300-ku0hn-10-data2g",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/14968847bd891275324e4817294be7fd882b27b3c98e96fa0a78c64fa4a3eb54/arm.log",
+      "entry": "2026-12-30-154733-ku0hn-10-mercury",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
     }
   ],
   "inventory": {
     "original_run_files": 6293,
-    "distinct_candidates": 6623,
+    "distinct_candidates": 6639,
     "scope": "Retained original on-air transcripts, gateway audit, P3 census and VARA chat contact census; identity and completion checked against retained provenance, capture metadata and private destination-mail evidence. No live station operation.",
     "recent_census": {
       "from_utc": "2026-12-03T00:00:00Z",

@@ -647,3 +647,11 @@ def test_a_mode_without_connections_can_be_reported(tmp_path):
 def test_a_report_names_every_mode_a_chat_runs():
     assert {mode: one.name for mode, one in chat_channels.MODES.items()}.items() <= contacts.MODES.items()
     assert {*chat_channels.MODES, *(profile for profile in chat_channels.PROFILES.values())} <= {*known._MODE}
+
+
+def test_acknowledgement_counts_survive_the_report():
+    for line in ('[ack] peer ack=444 bytes', 'mail received: 1222 1024 of 2048 bytes',
+                 'rx DATA acknowledged ack=300/256 bytes', 'delivered 200 payload bytes to the host over=3',
+                 '[p4 link] word X27 confirmed at 12.660 full match=0.990 coherence=0.990 cfo=+1.00Hz ack=112'):
+        assert privacy.line(line) == line
+        assert privacy.line(line + ' private').startswith('<line, ')

@@ -11,6 +11,7 @@ class VoiceWaveform:
     name = 'voice'
     designator = '2K40J3E'
     spoken = True
+    digital = False
     #: What the operator should know about the modem once it is open.
     notice = ''
     #: Seconds left after the other station's over, by a waveform that shows when it ends.
@@ -27,6 +28,11 @@ class VoiceWaveform:
     def receive_chain(self):
         from hfmodem.macagua.chain import ReceiveChain
         return ReceiveChain()
+
+    def transmitter(self, drive, *, callsign, grid, compression):
+        """One over. push(mono_16k) and finish() return mono 48 kHz blocks at drive."""
+        from .streaming import SSB
+        return SSB(drive, compression)
 
     def condition(self, audio, rate, drive, *, compression='soft'):
         from hfmodem.macagua.chain import transmit
@@ -60,10 +66,10 @@ class VoiceWaveform:
 def select_waveform(name='voice', wpm=20., tone=700.):
     if name == 'voice':
         return VoiceWaveform()
-    if name == 'freedv':
-        from .freedv import FreedvWaveform
-        return FreedvWaveform()
     if name == 'cw':
         from hfmodem.merlin.modem import CwWaveform
         return CwWaveform(wpm, tone)
-    raise ValueError('waveform must be voice, freedv or cw')
+    from .digital_voice import MODES
+    if name in MODES:
+        return MODES[name]()
+    raise ValueError(f"waveform must be voice, {', '.join(MODES)} or cw")

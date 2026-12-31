@@ -80,5 +80,6 @@ def peer_answered(entry, recording_evidence=None):
     if (manifest.get('recording', {}).get('sha256') != recording
             or manifest.get('call') != entry['peer'] or manifest.get('started_utc') != entry['started_utc']):
         return False
-    return any(event.get('direction') == 'rx' and event.get('crc_verdict') == 'pass'
+    return any(event.get('direction') == 'rx'
+               and event.get('crc_verdict', 'pass' if event.get('status') == 'CRC pass' else None) == 'pass'
                and event.get('recording_aligned') is not False for event in events)

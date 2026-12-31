@@ -116,7 +116,7 @@ def host_stub(role=arq.IRS):
     a.role = role
     a.entry_pending = False
     a._rx_seen = True
-    return SimpleNamespace(protocol=spec.Protocol.PACTOR3, arq=a)
+    return SimpleNamespace(protocol=spec.Protocol.PACTOR3, arq=a, rcvd_total=0)
 
 
 def duplex(g, tmp_path, seconds=200.0):

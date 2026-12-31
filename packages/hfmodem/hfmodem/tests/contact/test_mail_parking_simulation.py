@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 from collections import deque
 from datetime import datetime, timedelta, timezone
-import json
+from hfmodem.mailroom.chat import ChatRows
 import time
 from types import SimpleNamespace
 
@@ -265,7 +265,7 @@ def test_injected_third_party_custody_beacon_notice_qsy_forward_and_smr(cable):
     record, = cable.b.session.parking.store.records
     assert (record['from'], record['to'], record['via'], record['state']) == (
         'K1ABC', 'W9SSJ-1', 'K1ABC', 'queued')
-    assert json.loads(cable.b.session.parking.store.path.read_text(encoding='utf-8'))['records'] == [record]
+    assert ChatRows(cable.b.session.mailbox.root).records == [record]
     assert not cable.b.desk.mailbox.entries()
     assert any(event[0] == 'data' and event[-1] == v.frame_message('<SMR>')
                for event in cable.events)
@@ -285,7 +285,7 @@ def test_injected_third_party_custody_beacon_notice_qsy_forward_and_smr(cable):
     assert received['composed_utc'] == '2026-10-28 12:00:00'
     record, = cable.b.session.parking.store.records
     assert record['state'] == 'delivered' and record['attempts'] == 1
-    assert json.loads(cable.b.session.parking.store.path.read_text(encoding='utf-8'))['records'] == [record]
+    assert ChatRows(cable.b.session.mailbox.root).records == [record]
     forwarded = [event for event in cable.events if event[0] == 'data'
                  and event[1] == 'W9SSJ' and b'<SM>' in event[-1]]
     assert forwarded and all(event[3] not in v.CALLING_HZ.values() for event in forwarded)
@@ -337,7 +337,7 @@ def test_lost_smr_reconnect_repeats_forwarding_but_not_inbox(cable, origin, rest
     cable.disconnect()
     if restart:
         # Stop before the old application handles DISCONNECTED and saves uncertainty.
-        assert json.loads(cable.b.session.parking.store.path.read_text(encoding='utf-8'))['records'][0]['state'] == 'in_flight'
+        assert ChatRows(cable.b.session.mailbox.root).records[0]['state'] == 'in_flight'
         cable.restart()
     else:
         cable.idle()
@@ -361,15 +361,15 @@ def test_simulated_deposit_refusal_never_claims_custody(cable, monkeypatch, refu
     elif refusal == 'content':
         text = DEPOSIT.replace('café\r\n73', 'x' * 501)
     else:
-        def full(_):
+        def full(*args, **kwargs):
             raise OSError('simulated full disk')
-        monkeypatch.setattr(store, '_commit', full)
+        monkeypatch.setattr(store.room, '_file', full)
     cable.deposit(text)
     replies = [event[-1] for event in cable.events if event[0] == 'data' and event[1] == 'W9SSJ']
     expected = 'SMFP' if refusal == 'off' else 'SMF'
     assert v.frame_message('<' + expected + '>') in replies
     assert v.frame_message('<SMR>') not in replies
-    assert len(store.records) == int(refusal == 'quota')
+    assert len(ChatRows(store.root).records) == int(refusal == 'quota')
 
 
 def test_disabled_notices_keep_custody_and_allow_connected_collection(cable):

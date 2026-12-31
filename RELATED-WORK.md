@@ -37,6 +37,25 @@ Software, standards and publications this project relied on, referred to, or sha
 - R. Muething (KN6KB) and J. Wiseman (G8BPQ), *Host Interface Spec for the ARDOP Protocol*, revision 0.2, Winlink, 2017. <https://winlink.org/sites/default/files/downloads/ardop_tnc_host_mode_interface_spec.pdf>
 - S. Rockliff, *Reed-Solomon coder/decoder* (source code, `rrs.c`), 1991; as carried in ardopcf `lib/rockliff`. <https://github.com/pflarue/ardop/tree/master/lib/rockliff>
 
+## Digital voice
+
+- P. Ibelings (N4IP), *HamDV: RADE V2, NORA V2, PACE V1 and Mondrian* (software), v3.1. <https://github.com/ibelinp/hamdv>
+- D. Rowe (VK5DGR) and J.-M. Valin, *RADE: A Neural Codec for Transmitting Speech over HF Radio Channels*, 2025. [arXiv:2505.06671](https://arxiv.org/abs/2505.06671)
+
+## Weak-signal modes
+
+- S. Franke (K9AN), W. Somerville (G4WJS) and J. Taylor (K1JT), "The FT4 and FT8 communication protocols", *QEX*, July/August 2020. <https://wsjt.sourceforge.io/FT4_FT8_QEX.pdf>
+- J. Taylor (K1JT), S. Franke (K9AN), W. Somerville (G4WJS) et al., *WSJT-X* (software), 3.0.2. <https://wsjt.sourceforge.io/wsjtx.html>
+
+## New modems
+
+- F. Fernandez (KK4ODA), *Aether HF*. <https://github.com/KK4ODA/aether-hf>
+- J. Forkum (N0JLF), *Ion HF*. <https://github.com/jesseforkum/ion-hf>
+- J. Milldrum (NT7S), *open-hf-2800*. <https://github.com/NT7S/open-hf-2800>
+- RFnexus, *MODEM73*. <https://github.com/RFnexus/modem73>
+- Rhizomatica, *Mercury*. <https://github.com/Rhizomatica/mercury>
+- A. Rodland (KC2G), *Data2G*. <https://github.com/arodland/Data2G>
+
 ## Winlink and clients
 
 - H.-J. Barthen (DL5DI), B. R. Eckert (W3SG) et al., *Linux RMS Gateway* (software), 2026. <https://github.com/nwdigitalradio/rmsgw>
@@ -63,11 +82,10 @@ Software, standards and publications this project relied on, referred to, or sha
 - J. Langner (WB2OSZ), *Dire Wolf* (software), 1.8.1. <https://github.com/wb2osz/direwolf>
 - C. Liechti et al., *pySerial* (software), 3.5. <https://github.com/pyserial/pyserial>
 - M. Lyon, *LORD.ts* (software), v1.4.6. <https://github.com/talisto/LORD.ts>
-- J. Milldrum (NT7S), *open-hf-2800* (software), v0.6.2-beta.3, which specifies OHFD. <https://github.com/NT7S/open-hf-2800>
 - NumPy Developers, *NumPy* (software), 2.5.4. <https://numpy.org/>
 - PortAudio community, *PortAudio* (software), v19.7.0. <https://www.portaudio.com/>
 - Python Cryptographic Authority, *cryptography* (software), 50.0.2. <https://github.com/pyca/cryptography>
-- D. Rowe (VK5DGR) et al., *Codec 2* (software), 2026, which publishes the H_256_512_4 code. <https://github.com/drowe67/codec2>
+- D. Rowe (VK5DGR) et al., *Codec 2* (software), 2026. <https://github.com/drowe67/codec2>
 - SciPy Developers, *SciPy* (software), 1.18.1. <https://scipy.org/>
 - J. Seamons (ZL4VO/KF6VO), *KiwiSDR* (software), 2024. <https://github.com/jks-prv/Beagle_SDR_GPS>
 - J. Seamons (ZL4VO/KF6VO), *kiwiclient* (software), 2026. <https://github.com/jks-prv/kiwiclient>
@@ -77,107 +95,62 @@ Software, standards and publications this project relied on, referred to, or sha
 
 ## Blind estimation of coding parameters
 
-Publications on estimating coding, interleaving, scrambling and generator parameters from observed sequences.
-
 ### Interleaver parameter estimation
 
 - M. Cluzeau, M. Finiasz and J.-P. Tillich, "Methods for the reconstruction of parallel turbo codes", *2010 IEEE International Symposium on Information Theory*, 2010, pp. 2008–2012. doi:[10.1109/ISIT.2010.5513365](https://doi.org/10.1109/ISIT.2010.5513365); preprint [arXiv:1006.0259](https://arxiv.org/abs/1006.0259)
-  Estimates the permutation of a parallel turbo code from a noisy received bitstream, both by searching for low-weight parity checks and by a BCJR-based statistical test applied position by position.
 - M. Côte and N. Sendrier, "Reconstruction of a turbo-code interleaver from noisy observation", *2010 IEEE International Symposium on Information Theory*, 2010, pp. 2003–2007. doi:[10.1109/ISIT.2010.5513364](https://doi.org/10.1109/ISIT.2010.5513364)
-  Estimates the interleaver of a rate-1/3 turbo encoder from noisy codewords.
 - L. Lu, K. H. Li and Y. L. Guan, "Blind identification of convolutional interleaver parameters", *7th International Conference on Information, Communications and Signal Processing (ICICS)*, 2009, pp. 1–5. doi:[10.1109/ICICS.2009.5397564](https://doi.org/10.1109/ICICS.2009.5397564)
-  Identifies the period, depth and shift-register stages of a convolutional interleaver from the received stream, then de-interleaves it.
 - R. Swaminathan and A. S. Madhukumar, "Classification of error correcting codes and estimation of interleaver parameters in a noisy transmission environment", *IEEE Transactions on Broadcasting* 63(3), 2017, pp. 463–478. doi:[10.1109/TBC.2017.2704436](https://doi.org/10.1109/TBC.2017.2704436)
-  Jointly classifies a stream as block-coded, convolutionally coded or uncoded and estimates the interleaver parameters.
 - J.-P. Tillich, A. Tixier and N. Sendrier, "Recovering the interleaver of an unknown turbo-code", *2014 IEEE International Symposium on Information Theory*, 2014, pp. 2784–2788. doi:[10.1109/ISIT.2014.6875341](https://doi.org/10.1109/ISIT.2014.6875341)
-  Estimates the permutation of a turbo code from several noisy codewords, using the probabilities given by the BCJR decoding algorithm.
 - A. Tixier, "Blind identification of an unknown interleaved convolutional code", *2015 IEEE International Symposium on Information Theory*, 2015, pp. 71–75. doi:[10.1109/ISIT.2015.7282419](https://doi.org/10.1109/ISIT.2015.7282419); preprint [arXiv:1501.03715](https://arxiv.org/abs/1501.03715)
-  Estimates both an arbitrary block interleaver and the preceding convolutional code from low-weight parity checks on noisy codewords.
-
 - G. Sicot, S. Houcke and J. Barbier, "Blind detection of interleaver parameters", *Signal Processing* 89(4), 2009, pp. 450–462. doi:[10.1016/j.sigpro.2008.09.012](https://doi.org/10.1016/j.sigpro.2008.09.012)
 
 ### Permutation estimation
 
 - C. Li and K.-T. Lo, "Optimal quantitative cryptanalysis of permutation-only multimedia ciphers against plaintext attacks", *Signal Processing* 91(4), 2011, pp. 949–954. doi:[10.1016/j.sigpro.2010.09.014](https://doi.org/10.1016/j.sigpro.2010.09.014); preprint [arXiv:0912.1918](https://arxiv.org/abs/0912.1918)
-  Estimates the position mapping of a permutation-only cipher from known or chosen input/output pairs with O(⌈log_L(MN)⌉·MN) time and O(MN) space.
 - S. Li, C. Li, G. Chen, N. G. Bourbakis and K.-T. Lo, "A general quantitative cryptanalysis of permutation-only multimedia ciphers against plaintext attacks", *Signal Processing: Image Communication* 23(3), 2008, pp. 212–223. doi:[10.1016/j.image.2008.01.003](https://doi.org/10.1016/j.image.2008.01.003); preprint [IACR ePrint 2004/374](https://eprint.iacr.org/2004/374)
-  Estimates the position mapping of a permutation-only cipher from known or chosen input/output pairs. For an input of size M×N with L value levels, O(log_L(MN)) inputs suffice to determine on average at least half the input elements, at O(n·(MN)²) cost.
 
 ### Channel code identification
 
 - P. Chose, A. Joux and M. Mitton, "Fast correlation attacks: an algorithmic point of view", *Advances in Cryptology – EUROCRYPT 2002*, Lecture Notes in Computer Science 2332, Springer, 2002, pp. 209–221. doi:[10.1007/3-540-46035-7_14](https://doi.org/10.1007/3-540-46035-7_14)
-  Gives efficient algorithms for finding and evaluating low-weight parity checks, replacing the usual simple techniques with ones of better asymptotic complexity.
 - R. Gautier, M. Marazin and G. Burel, "Blind recovery of the second convolutional encoder of a turbo-code when its systematic outputs are punctured", *7th International Conference on Communications (COMM 2008)*, Bucharest, 2008, pp. 345–348. <https://hal.science/hal-00485785>
-  Identifies the second encoder of a turbo code, in its interleaved form, when its systematic outputs are punctured, and explains the residual indeterminacy due to equivalent encoders.
 - A. Valembois, "Detection and recognition of a binary linear code", *Discrete Applied Mathematics* 111(1–2), 2001, pp. 199–218. doi:[10.1016/S0166-218X(00)00353-X](https://doi.org/10.1016/S0166-218X(00)00353-X)
-  Formulates detection and identification of a binary linear code from noisy received codewords.
-
 - M. Cluzeau and M. Finiasz, "Recovering a code's length and synchronization from a noisy intercepted bitstream", *2009 IEEE International Symposium on Information Theory*, 2009, pp. 2737–2741. doi:[10.1109/ISIT.2009.5205843](https://doi.org/10.1109/ISIT.2009.5205843)
-
 - M. Côte and N. Sendrier, "Reconstruction of convolutional codes from noisy observation", *2009 IEEE International Symposium on Information Theory*, 2009, pp. 546–550. doi:[10.1109/ISIT.2009.5205729](https://doi.org/10.1109/ISIT.2009.5205729)
-
 - E. Filiol, "Reconstruction of convolutional encoders over GF(q)", in M. Darnell (ed.), *Cryptography and Coding*, Lecture Notes in Computer Science 1355, Springer, 1997, pp. 101–109. doi:[10.1007/BFb0024454](https://doi.org/10.1007/BFb0024454)
-
 - M. Marazin, R. Gautier and G. Burel, "Blind recovery of k/n rate convolutional encoders in a noisy environment", *EURASIP Journal on Wireless Communications and Networking* 2011, article 168. doi:[10.1186/1687-1499-2011-168](https://doi.org/10.1186/1687-1499-2011-168)
-
 - M. Marazin, R. Gautier and G. Burel, "Algebraic method for blind recovery of punctured convolutional encoders from an erroneous bitstream", *IET Signal Processing* 6(2), 2012, pp. 122–131. doi:[10.1049/iet-spr.2010.0343](https://doi.org/10.1049/iet-spr.2010.0343)
-
 - R. Moosavi and E. G. Larsson, "Fast blind recognition of channel codes", *IEEE Transactions on Communications* 62(5), 2014, pp. 1393–1405. doi:[10.1109/TCOMM.2014.050614.130297](https://doi.org/10.1109/TCOMM.2014.050614.130297)
 
 ### Scrambler and shift-register estimation
 
 - M. Cluzeau, "Reconstruction of a linear scrambler", *IEEE Transactions on Computers* 56(9), 2007, pp. 1283–1291. doi:[10.1109/TC.2007.1055](https://doi.org/10.1109/TC.2007.1055)
-
 - R. Gautier, G. Burel, J. Letessier and O. Berder, "Blind estimation of scrambler offset using encoder redundancy", *Conference Record of the Thirty-Sixth Asilomar Conference on Signals, Systems and Computers*, vol. 1, 2002, pp. 626–630. doi:[10.1109/ACSSC.2002.1197256](https://doi.org/10.1109/ACSSC.2002.1197256)
-  Estimates the offset of a known scrambling sequence by projecting the scrambled stream onto the encoder's orthogonal subspace.
 - D. Kim and D. Yoon, "Blind estimation of self-synchronous scrambler in DSSS systems", *IEEE Access* 9, 2021, pp. 76976–76982. doi:[10.1109/ACCESS.2021.3083071](https://doi.org/10.1109/ACCESS.2021.3083071)
-  Estimates the feedback polynomial of a self-synchronous scrambler from the patterns a DSSS spreading code repeats.
 - Y. Kim, J. Kim, J. Song and D. Yoon, "Blind estimation of self-synchronous scrambler using orthogonal complement space in DSSS systems", *IEEE Access* 10, 2022, pp. 66522–66528. doi:[10.1109/ACCESS.2022.3185066](https://doi.org/10.1109/ACCESS.2022.3185066)
-  Estimates a self-synchronous scrambler in DSSS from the orthogonal complement of the received signal space, with no bias condition on the received signal.
 - J. L. Massey, "Shift-register synthesis and BCH decoding", *IEEE Transactions on Information Theory* 15(1), 1969, pp. 122–127. doi:[10.1109/TIT.1969.1054260](https://doi.org/10.1109/TIT.1969.1054260)
-  Synthesises the shortest linear feedback shift register that generates a given finite sequence.
 - W. Meier and O. Staffelbach, "Fast correlation attacks on certain stream ciphers", *Journal of Cryptology* 1(3), 1989, pp. 159–176. doi:[10.1007/BF02252874](https://doi.org/10.1007/BF02252874)
-  Estimates the initial state of an LFSR from a sequence correlated with its output, when the feedback polynomial has few taps.
 - A. J. Menezes, P. C. van Oorschot and S. A. Vanstone, *Handbook of Applied Cryptography*, CRC Press, 1996, chapter 6, "Stream ciphers", pp. 191–222. <https://cacr.uwaterloo.ca/hac/about/chap6.pdf>
-  Describes the Berlekamp–Massey algorithm (§6.2.3) for determining an LFSR from a sequence. For an additive mask obtained by XORing known input and output, 2L bits determine an LFSR of linear complexity L (§6.3).
 - T. Siegenthaler, "Decrypting a class of stream ciphers using ciphertext only", *IEEE Transactions on Computers* C-34(1), 1985, pp. 81–85. doi:[10.1109/TC.1985.1676518](https://doi.org/10.1109/TC.1985.1676518)
-  Estimates the initial state of a shift register feeding a stream cipher by trying every state and scoring each by its correlation with the observed output.
 
 ### Pseudorandom generator algorithms
 
 - D. Blackman and S. Vigna, "Scrambled linear pseudorandom number generators", *ACM Transactions on Mathematical Software* 47(4), 2021, pp. 1–32. doi:[10.1145/3460772](https://doi.org/10.1145/3460772)
-  Defines the xoshiro and xoroshiro generators.
 - D. E. Knuth, *The Art of Computer Programming, Volume 2: Seminumerical Algorithms*, 3rd ed., Addison-Wesley, 1997, chapter 3, "Random numbers". ISBN 978-0-201-89684-8.
-  The standard treatment of random-number generation, including the linear congruential method.
 - P. L'Ecuyer, "Efficient and portable combined random number generators", *Communications of the ACM* 31(6), 1988. doi:[10.1145/62959.62969](https://doi.org/10.1145/62959.62969)
-  Combines multiplicative congruential generators into one of far longer period that runs in portable 32-bit arithmetic.
 - D. H. Lehmer, "Mathematical methods in large-scale computing units", *Proceedings of a Second Symposium on Large-Scale Digital Calculating Machinery* (*Annals of the Computation Laboratory of Harvard University* 26), Harvard University Press, 1951, pp. 141–146.
-  Introduces the multiplicative congruential method of generating random numbers.
 - M. Matsumoto and T. Nishimura, "Mersenne twister: a 623-dimensionally equidistributed uniform pseudo-random number generator", *ACM Transactions on Modeling and Computer Simulation* 8(1), 1998, pp. 3–30. doi:[10.1145/272991.272995](https://doi.org/10.1145/272991.272995)
-  Defines the MT19937 generator.
 - Microsoft, *INFO: How Visual Basic Generates Pseudo-Random Numbers for the RND Function*, Knowledge Base article 231847, 2004. <https://web.archive.org/web/20110417000838/http://support.microsoft.com:80/kb/231847>
-  Documents a 24-bit linear congruential generator with recurrence x₁ = (x₀·1140671485 + 12820163) mod 2²⁴, returned as x₁/2²⁴.
 - Microsoft, *Randomize statement (VBA)*, Microsoft Learn, 2018. <https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/randomize-statement>
-  Documents initialization of the generator state from a supplied number or, by default, from the system timer.
 - Microsoft, *Rnd function (Visual Basic for Applications)*, Microsoft Learn, 2018. <https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/rnd-function>
-  Documents deterministic state advancement when called without an argument, along with the zero and negative argument cases.
 - M. E. O'Neill, "PCG: a family of simple fast space-efficient statistically good algorithms for random number generation", Technical Report HMC-CS-2014-0905, Harvey Mudd College, 2014. <https://www.cs.hmc.edu/tr/hmc-cs-2014-0905.pdf>
-  Defines the PCG family of generators: a linear congruential state advanced as usual, with a permutation applied to each output.
 - L. Schrage, "A more portable Fortran random number generator", *ACM Transactions on Mathematical Software* 5(2), 1979. doi:[10.1145/355826.355828](https://doi.org/10.1145/355826.355828)
-  Computes a multiplicative congruence modulo 2³¹ − 1 without overflow, portably.
 - G. L. Steele Jr., D. Lea and C. H. Flood, "Fast splittable pseudorandom number generators", *Proceedings of the 2014 ACM International Conference on Object Oriented Programming Systems Languages & Applications (OOPSLA)*, 2014, pp. 453–472. doi:[10.1145/2660193.2660195](https://doi.org/10.1145/2660193.2660195)
-  Defines the SplitMix family of generators.
 - W. E. Thomson, "A modified congruence method of generating pseudo-random numbers", *The Computer Journal* 1(2), 83, 1958. doi:[10.1093/comjnl/1.2.83](https://doi.org/10.1093/comjnl/1.2.83)
-  Adds a constant increment to the multiplicative congruence, the mixed congruential method.
-
 - J. Boyar, "Inferring sequences produced by pseudo-random number generators", *Journal of the ACM* 36(1), 1989, pp. 129–141. doi:[10.1145/58562.59305](https://doi.org/10.1145/58562.59305)
-
 - J. Boyar, "Inferring sequences produced by a linear congruential generator missing low-order bits", *Journal of Cryptology* 1(3), 1989, pp. 177–184. doi:[10.1007/BF02252875](https://doi.org/10.1007/BF02252875)
-
 - A. M. Frieze, J. Håstad, R. Kannan, J. C. Lagarias and A. Shamir, "Reconstructing truncated integer variables satisfying linear congruences", *SIAM Journal on Computing* 17(2), 1988, pp. 262–280. doi:[10.1137/0217016](https://doi.org/10.1137/0217016)
-
 - J. B. Plumstead, "Inferring a sequence generated by a linear congruence", *23rd Annual Symposium on Foundations of Computer Science*, IEEE, 1982, pp. 153–159. doi:[10.1109/SFCS.1982.73](https://doi.org/10.1109/SFCS.1982.73)
-
 - J. Stern, "Secret linear congruential generators are not cryptographically secure", *28th Annual Symposium on Foundations of Computer Science*, IEEE, 1987, pp. 421–426. doi:[10.1109/SFCS.1987.51](https://doi.org/10.1109/SFCS.1987.51)
 
 ## Standards, papers and books

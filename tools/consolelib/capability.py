@@ -30,6 +30,8 @@ def check(path=None, needs=None):
 
 
 def flight(path, args):
+    if getattr(args, 'ale', False):
+        check(f'{path} --ale', 'hflink')
     if getattr(args, 'kiwi', None) is not None:
         check(f'{path} --kiwi', 'kiwi')
     if getattr(args, 'prepare_radio', False):
@@ -38,8 +40,10 @@ def flight(path, args):
         if getattr(args, 'sense', False) or getattr(args, 'pounce', 0):
             check(path, 'sense')
         verb = path.split()[0]
-        verb = {'campaign': 'pounce', **{mode: f'{mode}-mail'
-                for mode in ('rpr', 'mercury', 'data2g', 'aether', 'ion')}}.get(verb, verb)
+        if verb == 'campaign':
+            verb = 'pounce'
+        elif verb in ('rpr', 'mercury', 'data2g', 'aether', 'ion', 'ohf2800', 'modem73', 'sabir') and path != 'sabir proof':
+            verb += '-mail'
         if path in {'vara chat', 'vara txcal', 'pactor chat'}:
             verb = path.replace(' ', '-')
         check(path, verb)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from http.client import HTTPException
 import json
 from urllib.request import Request, urlopen
@@ -16,7 +17,7 @@ from hfmodem.core.config import spell_power
 from hfmodem.harrier.ramp import stated_w
 
 from . import ohfd_org
-from .pskreporter import SOFTWARE, _band
+from .pskreporter import Reception, SOFTWARE, _band
 
 #: The most the site gives in one answer, whatever is asked for.
 MOST = 500
@@ -66,14 +67,31 @@ def lines(sent, *, get=fetch):
     return _table(known, spots, len(sent) - len(known))
 
 
+def matches(one, band, spot):
+    return (_band(one.hz) == band and abs(spot['ts'] - one.ended - READ_S) <= NEAR_S
+            and (spot.get('tx_call'), spot.get('tier'), spot.get('tx_pwr_dbm')) == (one.call, one.mode.upper(), one.dbm))
+
+
+def receptions(one):
+    """Reports of one sounding, from receivers on the same band."""
+    band = _band(one.hz)
+    found = []
+    for spot in fetch(band):
+        call, snr = _plain(spot.get('rx_call')), spot.get('snr_db')
+        if (matches(one, band, spot) and call and call != one.call
+                and type(snr) in (int, float) and -1000 < snr < 1000):
+            found.append(Reception(call, datetime.fromtimestamp(spot['ts'], timezone.utc), band, one.mode.upper(),
+                                   _plain(spot.get('rx_grid')), snr, 'ohfd.org'))
+    return found
+
+
 def _table(sent, spots, older):
     heard, where = defaultdict(dict), {}
     for band, spot in spots:
         off = {n: abs(spot['ts'] - one.ended - READ_S) for n, one in enumerate(sent)
-               if (spot.get('tx_call'), spot.get('tier'), spot.get('tx_pwr_dbm')) == (one.call, one.mode.upper(), one.dbm)
-               and _band(one.hz) == band}
+               if matches(one, band, spot)}
         call, snr, km = _plain(spot.get('rx_call')), spot.get('snr_db'), spot.get('distance_km')
-        if not off or min(off.values()) > NEAR_S or not call or type(snr) not in (int, float):
+        if not off or not call or type(snr) not in (int, float):
             continue
         heard[call][min(off, key=off.get)] = snr
         where[call] = _plain(spot.get('rx_grid')), km / KM_PER_MILE if type(km) in (int, float) else None

@@ -39,7 +39,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from hfhost import executables
 from hfmodem.core import band, claim, config, hamlib, rates
-from hfmodem.core.audio import timestamp_limitation
 from hfmodem.core.hamlib import rigctld_port
 from hfmodem.core.native import NativeChild, spawn_native
 from hfmodem.core.locator import distance_km, grid_to_latlon
@@ -964,11 +963,9 @@ def _record(args, descriptor, children, log, cleanup):
         if rig is None:
             rig = Rig(hostport, armed=False, log=print)
         cleanup.callback(rig.shutdown)
-        if args.set_freq:
-            rig.set_freq(float(args.set_freq) * 1000)
-        if args.set_mode:
-            rig.set_mode(args.set_mode, args.set_passband or 0)
-        state = rig.state()
+        from hfmodem.core.dialcheck import channel
+        state = channel(rig, round(float(args.set_freq) * 1000) if args.set_freq else None,
+                        args.set_mode, args.set_passband or 0)
         print(f"  rig: {state['frequency_hz']} Hz  {state['mode']}  "
               f"passband {state['passband_hz']} Hz")
         if 0 < (state["passband_hz"] or 0) < MIN_PASSBAND:
@@ -1003,6 +1000,7 @@ def _record(args, descriptor, children, log, cleanup):
         host_name = sd.query_hostapis(hostapi)["name"]
     except Exception:
         host_name = None
+    from hfmodem.core.audio import timestamp_limitation
     limitation = timestamp_limitation(host_name)
     cap = Capture(session, timestamp_limitation=limitation, alsa=host_name == "ALSA")
     if limitation:

@@ -14,6 +14,7 @@ from ..mail import BODY_BYTES
 from ..model import BusyError, Presentation
 from ..policy import ConnectionLease
 from ..presentation import StyleParser, pages
+from ..room import RadioTurn
 
 
 #: Lines kept for a caller who types faster than the link shows the answers.
@@ -23,8 +24,8 @@ WRITTEN_BYTES = 2 * BODY_BYTES
 #: Answers to a page. Other BBS controls stop whatever is running, so they do not wait for it.
 TURNS = ('', 'MORE', 'R', 'REPEAT', 'Q', 'SKIP', '?', 'BBS MORE', 'BBS REPEAT', 'BBS SKIP')
 #: Ways to leave, which find a place however many lines are waiting.
-LEAVES = ('BBS EXIT', 'BBS GOODBYE', 'EXIT', 'GOODBYE', 'G', 'B', 'BYE', 'CHAT')
-WRITES = re.compile(r'\s*(?:BBS\s+)?(?:POST|REPLY|SYSOP|MAIL)\b', re.I)
+LEAVES = ('BBS EXIT', 'BBS GOODBYE', 'EXIT', 'GOODBYE', 'G', 'B', 'BYE', 'CHAT', 'LEAVE')
+WRITES = re.compile(r'\s*(?:BBS\s+)?(?:POST|REPLY|SYSOP|MAIL|SEND)\b', re.I)
 
 
 def escape_markup(text):
@@ -49,6 +50,8 @@ class VchatEntrance:
         self.generation = None
         self.dial = None
         self.inflight = None
+        self.room_turn = RadioTurn()
+        self.link_busy = lambda: False
         self._outbox = deque()
         #: When this caller gets the board (`Session.board_entry`), and the lines typed ahead of it.
         self.entry, self.typed = None, []
@@ -60,9 +63,14 @@ class VchatEntrance:
         self.requested_term = None
         self.parser = StyleParser()
         self._poison_closed = False
+        self._available = self.available
         if core:
             core.transfer_supported = session.bbs_host.catalog is not None
             session.client.enable_writer()
+
+    @property
+    def available(self):
+        return self.core is not None and getattr(self.core, 'available', True)
 
     @property
     def active(self):
@@ -77,7 +85,7 @@ class VchatEntrance:
         if not self.active:
             return False
         s = self.core.session
-        return s is not None and s.id == self.sid and s.state not in ('lobby', 'transfer', 'closed')
+        return s is not None and s.id == self.sid and s.state not in ('lobby', 'room', 'transfer', 'closed')
 
     def linked(self):
         c, s = self.session.client, self.session
@@ -231,6 +239,8 @@ class VchatEntrance:
                 self.say(page)
             return True
         if self.active:
+            # A typing notice (&IT&) is activity even when it carries no line.
+            self.room_turn.defer(self.core.clock())
             if self._link_control(text):
                 self.detach('peer link control')
                 if text.endswith('<DISC>'):
@@ -263,6 +273,9 @@ class VchatEntrance:
         if self.entry is not None and self._ahead(raw, text):
             return True
         if text.strip().upper() in ('BBS', 'BBS HELP') and self.core:
+            if not self.available:
+                self._send('BBS unavailable. Chat is still open.')
+                return True
             if s.on_calling_channel():
                 s.request_bbs_qsy(text)
                 return True
@@ -286,7 +299,8 @@ class VchatEntrance:
             try:
                 self.sid = self.core.open(s.peer, Presentation(width=width,
                                                                page_bytes=s.flow.wire_profile.board_page_bytes),
-                                          connection=self.connection, mode='vchat')
+                                          connection=self.connection, mode='sitor' if s.flow.wire_profile.protocol == 'sitor' else 'vchat')
+                self.room_turn = RadioTurn()
                 self.generation, self.dial = c.link_generation, s.flow.dial
                 s.emit('bbs_enter', session_id=self.sid, peer=s.peer)
             except (BusyError, ValueError):
@@ -332,7 +346,7 @@ class VchatEntrance:
         if (state.paused or state.door_pause) and not state.outstanding and text.strip().upper() in TURNS:
             return False
         return bool(state.outstanding or state.pending or state.paused or self.core.message_ui.busy
-                    or self.drafting and self.core.mail.busy
+                    or self.core.mail.busy
                     or state.state in ('loading', 'admitting', 'starting', 'stopping', 'transfer')
                     or state.state == 'playing' and not state.ready)
 
@@ -411,6 +425,10 @@ class VchatEntrance:
         s, c = self.session, self.session.client
         if self.core:
             self.core.tick()
+            if self.available != self._available:
+                self._available = self.available
+                s.bbs_host.advertise()
+                s.say(f'BBS connected: {self.core.config.title}' if self.available else 'BBS unavailable.')
         self._select_identity()
         if self.reload_future is not None and self.reload_future.done():
             future, self.reload_future = self.reload_future, None
@@ -456,7 +474,12 @@ class VchatEntrance:
             reason = event.text if event else 'BBS closed'
             farewell = event.farewell if event else None
             self.inflight = None
-            if reason == 'exit':
+            if getattr(state, 'failed', False):
+                self.detach('board lost')
+                self._outbox.append('Lost connection to the BBS. Chat is still open.')
+                if not self.terminal and not c.unmarked:
+                    self._outbox.append('BBS EXIT OK')
+            elif reason == 'exit':
                 self.detach('exit')
                 if farewell:
                     self._send(farewell)
@@ -474,9 +497,29 @@ class VchatEntrance:
             elif self._page_arrived():
                 self._next_typed()
             return
-        if c.data_writer and c.data_writer.pending or s._data_status()[0]:
+        if s._data_status()[0]:
+            self.room_turn.defer(self.core.clock())
             return
-        events = self.core.poll(self.sid)
+        idle = False
+        if state.state == 'room':
+            now = self.core.clock()
+            if c.pending or c._messages.pending or c._terminal_pending or c._held_text:
+                self.room_turn.defer(now)
+                return
+            if c.ptt or s.line_state() is True:
+                # The keying line also follows PACTOR's idle cycles. SITOR-A
+                # reports those control signals as host PTT as well.
+                if c.ptt and s.flow.wire_profile.protocol != 'sitor':
+                    self.room_turn.defer(now)
+                return
+            busy = c.busy or self.link_busy() or not self.settled()
+            if busy:
+                self.room_turn.defer(now)
+            if state.pending and state.pending[0].kind == 'room-idle' and (
+                    busy or not self.typed and now < self.room_turn.after):
+                return
+            idle = not self.typed and not busy and self.room_turn.ready(self.core)
+        events = self.core.poll(self.sid, room_turn=idle)
         if not events:
             self._next_typed()
             return
@@ -491,6 +534,8 @@ class VchatEntrance:
         if event.kind in ('exit', 'close'):
             return  # closed state handled at the next owner tick
         write_id = c.send_text(self._shown(event.text))
+        if state.state == 'room':
+            self.room_turn.start(self.core.clock())
         self.inflight = dict(event=event, write_id=write_id, after=None)
 
     def _page_arrived(self):
@@ -501,6 +546,7 @@ class VchatEntrance:
                 or c.pending or c.data_writer and c.data_writer.pending):
             return False
         self.inflight = None
+        self.room_turn.drained(self.core.clock())
         self.core.output_done(self.sid, page['event'].output_id, 'complete')
         return True
 

@@ -14,16 +14,22 @@ import json
 import math
 import os
 from pathlib import Path
+from subprocess import SubprocessError
 import sys
 import threading
 import time
 import tomllib
 import uuid
 
-from hfmodem.core import band, config
+from hfmodem.core import band, config, generic_cat, serialline
+from hfmodem.core.audio import AudioError
+from hfmodem.core.ptt import PttError
+from hfmodem.core.recording_policy import capture_root
 from hfmodem.core.rig import RigError
-from hfmodem.station.process import Station as ServiceStation
+from hfmodem.station.process import Station as ServiceStation, cat_backend, recording
 from . import claim, station
+from .line_editor import station_editor
+from .operator import data_root
 
 HELP = """Commands (text after the address needs no quotation marks):
   status | heard | channels       station state / recent ALE stations / dial list
@@ -34,12 +40,15 @@ HELP = """Commands (text after the address needs no quotation marks):
   broadcast NET text              one-way AMD to a net, ended TWAS (e.g. GPR position report)
   scan on | scan off              resume scanning / hold this channel
   channel INDEX|KHZ               hold a configured channel
-  sound | hangup                 manual sound / end ALE links
+  sound                           sound on the current channel
+  sound INDEX|KHZ | sound all     listen and sound once on one or all listed channels
+  hangup                          stop a sounding round or end ALE links
   selcall ADDRESS                4- or 6-digit call on the held channel
   page ADDRESS text              native selcall page (up to 32 characters)
   ack ADDRESS                    selcall acknowledgment
   beacon ADDRESS                 selcall beacon request
   help | quit                    show this help / stop and close the rig
+With readline, Up recalls a line, Ctrl-R searches history and Tab completes a word.
 Incoming text is printed automatically. OK means accepted, not delivered.
 DTM/DBM report SENT after ARQ; AMD and pages need a reply to prove receipt.
 """
@@ -51,6 +60,19 @@ def parser(family='hflink'):
         'Run an automatic ALE station: scan, sound, answer calls and exchange text.')
         + ' Type `quit` to close it.')
     sub = p.add_subparsers(dest='action', required=True)
+    if family != 'selcall':
+        gateway = sub.add_parser('gateway', help='scan for mail on a dedicated radio (use chat --ale on a shared radio)')
+        gateway.add_argument('--config', default=os.environ.get(config.STATION_ENV, str(station.ROOT / 'station.toml')),
+                             help='station file with ALE channels and mail options')
+        config.add_answer_width(gateway)
+        gateway.add_argument('--reach', type=str.upper, metavar='CALL', help='also call this station once')
+        gateway.add_argument('--mail', type=str.upper, choices=('WL', 'RP'),
+                             help='mail system for --reach when both are enabled')
+        action = gateway.add_mutually_exclusive_group(required=True)
+        action.add_argument('--dry-run', action='store_true', help='show scan times, sounds and mail offers')
+        action.add_argument('--execute', action='store_true', help='run unattended until stopped')
+        action.add_argument('--heard', nargs='?', const='', type=str.upper, metavar='CALL',
+                            help='show saved receptions and reported paths to CALL')
     run = sub.add_parser('station', help='run the station in this terminal')
     run.add_argument('--config', default=os.environ.get(config.STATION_ENV, str(station.ROOT / 'station.toml')),
                      help='the station file to use')
@@ -69,7 +91,7 @@ def parser(family='hflink'):
     run.add_argument('--dots', type=float, default=6.0, metavar='SECONDS', help='selcall dot preamble, default 6 seconds')
     run.add_argument('--verbose', action='store_true', help='show every retune and repeated decoder event')
     run.add_argument('--summary-seconds', type=float, default=30.0, help='quiet-station status interval (default 30; 0 disables)')
-    run.add_argument('--log-dir', type=Path, help='new session directory; default below the configured capture directory')
+    run.add_argument('--log-dir', type=Path, help='new session directory (default under captures)')
     execute = run.add_mutually_exclusive_group(required=True)
     execute.add_argument('--dry-run', action='store_true', help='show the plan; open no audio, CAT, PTT or ports')
     execute.add_argument('--execute', action='store_true', help='run; configured transmit=true is still required')
@@ -178,7 +200,8 @@ class Output:
             # Bound reception chatter bookkeeping for long-running stations.
             if len(self.last) > 2048:
                 self.last = {k: t for k, t in self.last.items() if at - t < 30}
-            print(f'{now:%H:%M:%SZ} {protocol.upper():7s} {text}', file=self.stream, flush=True)
+            self.stream.write(f'{now:%H:%M:%SZ} {protocol.upper():7s} {text}\n')
+            self.stream.flush()
 
     def tuned(self, khz):
         self.tunes += 1
@@ -228,7 +251,80 @@ def command(line, available):
     return protocol, f'{native} {rest}'.rstrip()
 
 
+@contextmanager
+def radio_errors():
+    from .launch import Failure
+    try:
+        yield
+    except (Failure, RigError, PttError, AudioError, OSError, SubprocessError) as exc:
+        reason = str(exc).partition('\n')[0].partition('. ')[0].rstrip('.')
+        raise RuntimeError((reason or 'Could not open the radio') + '.') from None
+
+
+@contextmanager
+def station_daemon(cfg, descriptor):
+    rig = cfg.rig
+    if recording(cfg.audio) is not None:
+        yield
+        return
+    if rig.cat == 'none':
+        raise RigError('This station needs CAT to read the dial')
+    if (cat_backend(rig.cat) != 'rigctld' or rig.ptt.backend == 'cat'
+            or rig.host not in generic_cat.LOCAL_HOSTS or generic_cat._listening(rig.host, rig.port)):
+        yield
+        return
+    port = cfg.resolved_profile.get('cat_port')
+    if not port:
+        raise RigError(f'Set the CAT port for {cfg.selected_rig} in the station file')
+    if rig.ptt.port and serialline.same_port(port, rig.ptt.port):
+        raise RigError('CAT must not open the PTT port')
+    from .launch import Launcher
+    launcher = Launcher()
+    launcher.descriptor = descriptor
+    try:
+        with claim.defer_interrupts():
+            launcher.start_daemon()
+        yield
+    finally:
+        with claim.uninterrupted():
+            launcher.close_daemon()
+
+
 class Station(ServiceStation):
+    editor = None
+
+    def __init__(self, cfg):
+        super().__init__(cfg, graceful_signals=True, stop_unkeys=True)
+
+    @contextmanager
+    def prompt(self, mode):
+        screen = self.output.stream
+        with station_editor(screen, f'{mode}> ', data_root() / f'{mode}-history', self.completions) as editor:
+            if editor:
+                self.editor = self.output.stream = editor
+            try:
+                yield
+            finally:
+                self.editor, self.output.stream = None, screen
+
+    def read_line(self):
+        if self.editor:
+            return self.editor.read_line()
+        return sys.stdin.readline()
+
+    def help(self, text):
+        with self.output.lock:
+            self.output.stream.write(text + '\n')
+            self.output.stream.flush()
+
+    def read_commands(self):
+        try:
+            self.inputs()
+        except OSError as exc:
+            print(f'Terminal closed: {exc}', file=sys.stderr)
+        finally:
+            self._stop.set()
+
     def _start(self):
         from hfmodem.station import hosts
         self.open_audio()
@@ -243,6 +339,25 @@ class Station(ServiceStation):
 
 
 class OperatorStation(Station):
+    def completions(self, words):
+        if not words:
+            commands = ['help', 'quit', 'status', 'call']
+            if 'ale' in self.hosts:
+                commands += ['heard', 'channels', 'msg', 'dtm', 'dbm', 'net', 'broadcast',
+                             'scan', 'channel', 'sound', 'hangup']
+            if 'selcall' in self.hosts:
+                commands += ['selcall', 'page', 'ack', 'beacon']
+            return commands
+        if len(words) != 1 or 'ale' not in self.hosts:
+            return []
+        host = self.hosts['ale'].server
+        word = words[0].lower()
+        if word in ('channel', 'sound'):
+            return (['all'] if word == 'sound' else []) + host.names
+        if word in ('call', 'msg', 'dtm', 'dbm'):
+            return sorted({peer for peer, _ in host.modem.ctl.lqa.copy()})
+        return []
+
     def __init__(self, cfg, *, output, args, dials):
         super().__init__(cfg)
         self.output, self.args, self.dials = output, args, dials
@@ -250,6 +365,8 @@ class OperatorStation(Station):
 
     def open_rig(self, **kw):
         super().open_rig(**kw)
+        if self.replay is not None:
+            return
         try:
             try:
                 mode = self.rig.cat.mode_name()
@@ -297,15 +414,15 @@ class OperatorStation(Station):
             self.output.line(name, served.server.command('STATUS'))
         self.output.line('console', 'Ready. Type help for calls and native text; quit stops the station.')
         self.next_summary = time.monotonic() + self.args.summary_seconds if self.args.summary_seconds else math.inf
-        self.operator_thread = threading.Thread(target=self.inputs, name='hflink-operator', daemon=True)
+        self.operator_thread = threading.Thread(target=self.read_commands, name='hflink-operator', daemon=True)
         self.operator_thread.start()
 
     def inputs(self):
         while not self._stop.is_set():
-            if sys.stdin.isatty():
+            if self.editor is None and sys.stdin.isatty():
                 with self.output.lock:
                     print('hflink> ', end='', flush=True)
-            line = sys.stdin.readline()
+            line = self.read_line()
             if self._stop.is_set():
                 return
             if not line:
@@ -320,8 +437,7 @@ class OperatorStation(Station):
                         self._stop.set()
                         return
                     if native == 'help':
-                        with self.output.lock:
-                            print(HELP, flush=True)
+                        self.help(HELP)
                     continue
                 self.output.line('command', f'{protocol.upper()} {native}')
                 host = self.hosts[protocol].server
@@ -348,13 +464,18 @@ class OperatorStation(Station):
 
 
 @contextmanager
-def claimed(*, env=None):
-    with claim.lease('hflink', env=env) as held:
+def claimed(mode='hflink', *, env=None):
+    from .launch import environment
+    with claim.lease(mode, env=env) as held, environment(env or {}):
         yield held
 
 
 def run(argv, *, family='hflink'):
     args = parser(family).parse_args(argv)
+    if args.action == 'gateway':
+        from . import ale_gateway
+        with radio_errors():
+            return ale_gateway.run(args)
     cfg, dials = configuration(args, family)
     description = plan(cfg, dials, args)
     if args.dry_run:
@@ -368,20 +489,24 @@ def run(argv, *, family='hflink'):
     cfg.require_audio('HFLINK station', input=True, output=True, drive=True)
     if cfg.rig.ptt.backend not in ('cat', 'vox') and not cfg.rig.ptt.port:
         raise ValueError('HFLINK station needs the configured [rig.ptt] port')
+    return run_station('hflink', cfg, args, description, OperatorStation, dials=dials)
+
+
+def run_station(mode, cfg, args, description, operator_type, **options):
     directory = args.log_dir
     if directory is None:
-        if not cfg.audio.capture_dir:
-            raise ValueError('set [audio] capture_dir or supply --log-dir')
-        directory = Path(cfg.audio.capture_dir).expanduser() / f'hflink-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}'
+        directory = capture_root(cfg) / f'{mode}-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}'
     directory = directory.expanduser()
-    with claimed(env={config.STATION_ENV: str(args.config)}):
+    env = {config.STATION_ENV: str(Path(args.config).expanduser()), 'HFMODEM_RIG': cfg.selected_rig}
+    with claimed(mode, env=env) as descriptor:
         directory.mkdir(parents=True, exist_ok=False)
         (directory / 'plan.json').write_text(json.dumps(description, indent=2) + '\n')
         with (directory / 'events.jsonl').open('w') as journal:
-            output = Output(journal, verbose=args.verbose)
+            output = Output(journal, verbose=getattr(args, 'verbose', True))
             output.line('console', f'Full event log: {directory / "events.jsonl"}')
-            operator = OperatorStation(cfg, output=output, args=args, dials=dials)
+            operator = operator_type(cfg, output=output, args=args, **options)
             try:
-                return operator.run(on_ready=operator.ready)
+                with radio_errors(), station_daemon(cfg, descriptor), operator.prompt(mode):
+                    return operator.run(on_ready=operator.ready)
             finally:
                 output.line('console', 'Station closed.')

@@ -384,6 +384,60 @@ def ion_late(session):
     return ion._window(session.level) - ion.TURNAROUND_S - max(ion._ONE_FRAME_S[session.level], 1.8)
 
 
+def hear_modem73():
+    from hfmodem.modem73 import Modem
+    return Modem(CALLS[1]).feed
+
+
+def modem73(watch):
+    from hfmodem.modem73.session import Session
+    now = 0.
+    caller, answer = [Session(lambda: now, randrange=lambda n: 0) for _ in CALLS]
+    caller.call(*CALLS)
+    caller.due()
+    now = 1.
+    audio = heard(caller.due().samples(), RATE)
+    answer.calls, answer.listen = CALLS[1:], True
+    feed = hear_modem73()
+    def receive(x):
+        for packet in feed(x):
+            answer.heard(packet)
+    end = watch.play(audio, RATE, receive)
+    now = end + 1
+    answer.due()
+    now += .55
+    reply = watch.do(end + 1, answer.due)
+    if not reply:
+        raise RuntimeError('MODEM73 did not answer')
+    watch.do(end + 1, reply.samples)
+    watch.answer(end + 1.3)
+
+
+def hear_ohf2800():
+    from hfmodem.aplomado.receiver import Receiver
+    return Receiver().feed
+
+
+def ohf2800(width, watch):
+    from hfmodem.aplomado import wave
+    from hfmodem.aplomado.receiver import Receiver
+    from hfmodem.aplomado.session import Driver, Session
+
+    caller = Session(narrow=width == 500)
+    caller.call(*CALLS)
+    caller.due(0.)
+    turn = caller.due(1.)
+    audio = heard(turn.burst.samples(wave), RATE, after=.2)
+    answer = Session(calls=CALLS[1:], listening=True)
+    driver = Driver(answer, Receiver(), lambda: end + .68)
+    end = watch.play(audio, RATE, driver.feed) - .2
+    reply = watch.do(end + .68, driver.due)
+    if not reply:
+        raise RuntimeError('OHF 2800 did not answer')
+    watch.do(end + .68, reply.burst.samples, wave)
+    watch.answer(end + 1.)
+
+
 def packet(kind, watch):
     from hfmodem.ax25.connected import Connection
     from hfmodem.ax25.frame import ui_frame
@@ -491,6 +545,32 @@ def hear_js8():
     return hear
 
 
+def hear_sabir():
+    from hfmodem.sabir.arq import ArqConfig, LinkModem
+    from hfmodem.sabir.monitor import Segmenter
+    from hfmodem.sabir.offair import to_analytic
+    receiver = LinkModem(ArqConfig(callsign=CALLS[1], bandwidth_hz=500))
+    receiver.fsm.on_host_listen(True)
+    segmenter = Segmenter()
+
+    def hear(audio):
+        for _, burst in segmenter.push(audio):
+            receiver.on_air(to_analytic(burst))
+        return receiver
+    return hear
+
+
+def sabir(watch):
+    from hfmodem.sabir.arq import ArqConfig, LinkModem
+    from hfmodem.sabir.offair import to_real
+    caller = LinkModem(ArqConfig(callsign=CALLS[0], bandwidth_hz=500))
+    caller.fsm.on_host_connect(CALLS[1])
+    audio = heard(to_real(caller.outbox[0]), RATE, after=.5)
+    watch.scene()
+    end = watch.play(audio, RATE, hear_sabir())
+    watch.answer(end + caller.fsm.cfg.turnaround_s)
+
+
 def hear_sitor():
     from hfmodem.lanner import arq, arqmodem
     link = arq.Link(('12345',))
@@ -536,10 +616,13 @@ ROWS = (
           ('Aether HF', 'kite', {500: 'QAM64-5/6', 2300: 'QAM64-5/6'}, aether_late),
           ('Ion HF', 'kahu', {2450: 'Normal-64QAM-5/6'}, ion_late))
       for width, form in forms.items()),
+    *(Row('OHF 2800', f'{width} Hz', partial(ohf2800, width), hear_ohf2800) for width in (500, 2800)),
+    Row('MODEM73', '2400 Hz', modem73, hear_modem73),
     Row('JS8', '', js8, hear_js8),
     Row('Robust Packet', '', partial(packet, 'robust'), partial(hear_packet, 'robust')),
     Row('HF packet', '', partial(packet, 'plain'), partial(hear_packet, 'plain')),
     Row('SITOR-A', '', sitor, hear_sitor),
+    Row('Sabir', '500 Hz', sabir, hear_sabir),
 )
 
 VERDICTS = 'yes', 'probably', 'maybe', 'no'

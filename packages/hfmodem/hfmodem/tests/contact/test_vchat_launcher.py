@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.contact.wire_profile import VaraWireProfile
 from hfmodem.tests.kestrel.corpora import vara_io
 from hfmodem.tests.timing import within
 
@@ -90,13 +91,24 @@ def test_a_chat_in_every_mode_leaves_vara_out_for_a_call_it_cannot_carry(launch,
     assert opened == [(('vara',), 'pactor')]
 
 
-def test_a_vara_channel_for_a_call_vara_cannot_carry_is_a_usage_error(launch, tmp_path, capsys, quiet_options):
-    with pytest.raises(SystemExit) as stopped:
-        launch.main(['--all-protocols', '--mycall', 'x-w1aw', '--idcall', 'W1AW', '--band', '20',
-                     '--channel', 'vchat20', '--session', str(tmp_path), '--expect-model', 'fake',
-                     '--ptt-device', 'unused', '--tx-device', 'unused', '--rx-device', 'unused', *quiet_options])
-    assert stopped.value.code == 2
-    assert 'vchat20 is a VARA channel' in capsys.readouterr().err
+def test_narrow_channel_remains_available_without_vara(launch, tmp_path, monkeypatch, quiet_options):
+    opened = []
+    monkeypatch.setattr(launch, 'any_main', lambda args: opened.append((args.left_out, args.start_channel)))
+    launch.main(['--all-protocols', '--mycall', 'x-w1aw', '--idcall', 'W1AW', '--band', '20',
+                 '--channel', 'vchat20', '--session', str(tmp_path), '--expect-model', 'fake',
+                 '--ptt-device', 'unused', '--tx-device', 'unused', '--rx-device', 'unused', *quiet_options])
+    (omitted, channel), = opened
+    assert omitted == ('vara',) and channel.id == 'vchat20' and channel.slot_width_hz == 500
+
+
+def test_pactor_keeps_the_narrow_channel_geometry(launch, tmp_path):
+    from consolelib.chat import parser, saved_channel
+    args = parser('pactor').parse_args(['--channel', 'vchat40'])
+    channel = saved_channel(args)
+    assert (channel.protocol, channel.profile, channel.dial_hz) == ('pactor', 'pchat', 7105000)
+    assert channel.slot_width_hz == 500 and channel.spacing_hz == 750
+    assert not channel.slots and channel.slot_dials[0][1] == 7104250
+
 
 
 @pytest.mark.parametrize('state', [dict(frequency_hz=None, mode='PKTUSB', passband_hz=3000),
@@ -152,7 +164,8 @@ def test_a_qsy_leaves_a_profile_owned_width_and_roofing_alone(launch, monkeypatc
             launch.tune(cat, 7_104_650, 500)
         finally:
             cat.shutdown()
-    assert heard[:2] == ['F 7104650', mode]
+    assert heard[:3] == [';f', ';m', 'F 7104650']
+    assert (mode in heard) == (rig == 'ft891')
 
 
 def test_keyed_rig_cannot_be_tuned(launch):
@@ -165,7 +178,7 @@ def test_keyed_rig_cannot_be_tuned(launch):
 def test_a_cat_failure_is_a_host_error_the_session_reports(launch, error):
     def fail(hz):
         raise error
-    rig = SimpleNamespace(keyed=False, set_freq=fail)
+    rig = SimpleNamespace(keyed=False, set_freq=fail, state=lambda: dict(frequency_hz=7100000))
     with pytest.raises(HostError, match='CAT failed') as raised:
         launch.tune(rig, 14_105_000, 500)
     assert raised.value.__cause__ is error
@@ -340,6 +353,7 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
     monkeypatch.setattr(launch, 'Host', host)
 
     class Client:
+        wire_profile = VaraWireProfile()
         semantic = staticmethod(lambda *a, **kw: None)
         transmission_count = 0
         sequence = 0
@@ -378,6 +392,9 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
     def terminal(session, tty):
         order.append('terminal')
         assert session.auto and rig.armed is True
+        assert tty.getvalue().splitlines()[1:] == [session.parking.summary(), chat_help.START]
+        with pytest.raises(KeyboardInterrupt):
+            session.tick()
         # An unset interval is the station default, 540 s, under any profile.
         interval, closing = (540, True) if station_settings is None else (
             540 if station_settings[2] is None else station_settings[2], station_settings[1])
@@ -732,16 +749,21 @@ def rigctld(script):
 
 def test_slot_qsy_survives_rigctld_resetting_the_mode_set(launch, tools):
     from rig_client import Rig
-    address, heard = rigctld(['RPRT 0\n', None, 'RPRT 0\n',
-                              'get_freq:;Frequency: 3593500;RPRT 0\n',
-                              'get_mode:;Mode: PKTUSB;Passband: 3000;RPRT 0\n'])
+    dial = 'get_freq:;Frequency: 3593500;RPRT 0\n'
+    packet = 'get_mode:;Mode: PKTUSB;Passband: 3000;RPRT 0\n'
+    # The dial arrives before the new band's mode and filter.
+    address, heard = rigctld(['get_freq:;Frequency: 7100000;RPRT 0\n', packet,
+                              'RPRT 0\n', dial, packet,
+                              dial, 'get_mode:;Mode: USB;Passband: 2400;RPRT 0\n',
+                              None, 'RPRT 0\n', dial, packet])
     said = []
     rig = Rig(address, False, said.append)
     try:
         launch.tune(rig, 3_593_500, 500)
     finally:
         rig.retire()
-    assert heard == ['F 3593500\n', 'M PKTUSB 3000\n', 'M PKTUSB 3000\n', ';f\n', ';m\n']
+    assert heard == [';f\n', ';m\n', 'F 3593500\n', ';f\n', ';m\n', ';f\n', ';m\n',
+                     'M PKTUSB 3000\n', 'M PKTUSB 3000\n', ';f\n', ';m\n']
     assert said == ["rigctld reset the connection on 'M PKTUSB 3000'; asking once more"]
 
 
@@ -963,7 +985,7 @@ def test_bbs_operator_commands_cross_terminal_and_scripted_peer(launch):
 
 def test_terminal_help_identifies_kestrel_and_protocol_separately(launch):
     help_text = launch.parser().format_help()
-    assert 'Kestrel chat terminal speaking VARA chat' in help_text
+    assert 'Kestrel terminal for CHAT over VARA' in help_text
     assert 'The VARA chat session terminal' not in help_text
 
 

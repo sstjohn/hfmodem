@@ -3,37 +3,66 @@
 
 # Winlink mail
 
-`console wl mail listen --band 40` starts chat and answering P2P mail on one
-multimode listener. `console chat --mail` does the same. Mail answers at once on the
-station base call plus `-10`, or the SSID that `[listener.services]` gives it, and
-on the plain call for a caller whose program opens a mail exchange. The configured `[station] client_sid`
-is announced unchanged. Received messages, and what an interrupted transfer left
-to resume, go in the chat's `mail` folder under `HFMODEM_DATA_DIR`, shared by every session
-and visible to `console wl mail inbox`; queued messages addressed to the calling peer (To
-or Cc) are offered from the same outbox used below. A message moves to
-`sent/` once the peer has received it. Channel hopping waits
-while mail is linked.
+Use [`hfmodem mail`](MAIL.md) to read and write Winlink messages.
+Use this guide to choose a gateway, answer calls, hold mail and
+control a Winlink transfer.
 
-Before updating to 0.10.0, finish any message that is partly sent, or send it again as a
-new message afterwards. A gateway cannot join a first half from an older version to a
-second half from the new one.
+## Choose a gateway
+
+1. Run `hfmodem wl mail`. Choose PACTOR, VARA HF, ARDOP, Robust
+   Packet, Data2G, Mercury, Aether HF, Ion HF, OHF 2800, MODEM73 or Sabir.
+2. Choose a band and gateway. The list takes account of licence,
+   opening hours and distance when the station has a grid.
+3. Choose **Receive mail** or **Send a text message and receive mail**.
+   For a text message, enter the recipient, subject and body.
+4. At **Start this mail call?**, type `n` to cancel. Enter accepts
+   the call. If asked, enter your Winlink password. The prompt hides
+   it and the station keeps it for this session.
+
+For [MODEM73](CONSOLE.md#modem73) use a listed station or give the USB
+dial in Hz. The width is fixed at 2400 Hz.
+
+```sh
+hfmodem wl mail modem73 N0CALL --dial 7101500 --bw 2400 --dry-run
+hfmodem console mail call N0CALL --mode modem73 --dial 7101500 --mail rp --dry-run
+```
+
+For OHF 2800 give the station's call and USB dial in Hz. The default width
+is 2800 Hz. These examples preview a narrow Winlink call and a wide RadioPost call.
+
+```sh
+hfmodem wl mail ohf2800 N0CALL --dial 7101500 --bw 500 --dry-run
+hfmodem console mail call N0CALL --mode ohf2800 --dial 7101500 --mail rp --dry-run
+```
+
+For `console mail call`, choose `--mail wl` or `--mail rp`. Omit `--dry-run`
+to review and make the call. Use `--yes` to skip the prompt or `--force`
+to skip the channel check.
+
+To narrow the list, give the modem, gateway callsign or `--band` in
+metres. Use `--refresh` to update the list first. With saved setup,
+`--dry-run` previews the call offline. Use `hfmodem wl mail --inbox`
+to read the saved Winlink inbox.
+
+See [heard mail stations](mailgate.md) and [scheduled ALE calls](ale-mail.md)
+for other ways to find a station.
+
+## Answer peer calls
+
+`hfmodem wl mail listen --band 40` answers Winlink calls alongside CHAT.
+The listener answers immediately on the station call with SSID `-10`,
+or the SSID in [listener.services](CONFIG.md). It also recognises
+a mail exchange on the plain call. The station announces its configured
+`client_sid`. Channel hopping waits until the link closes.
+
+The listener offers queued copies addressed to the caller in To or Cc.
+The mailroom keeps incoming messages and partial transfers across
+sessions and radios.
 
 ## Mail held for other stations
 
-The answering station can take a message for a third station and hand it over
-when that station calls, in any mode but JS8, which carries no mail. It is off until the station file names the
-callsigns to hold for:
-
-```toml
-[held_mail]
-calls = ["K1ABC", "N2XYZ"]   # "anyone" alone or in the list holds for every call
-max_message_kb = 120         # compressed, as sent; applies to every message offered
-max_age_days = 60            # by the message's own date, when it is offered
-keep_days = 30               # how long it waits to be collected
-space_mb = 20                # for all of it
-max_messages = 200           # waiting at once
-any_ssid = true              # mail for K1ABC goes to K1ABC-7 too
-```
+Set [held_mail](CONFIG.md#hold-mail-for-collection) to accept messages
+for other stations. Use `hfmodem mail held` to see who can collect here.
 
 **Leaving mail.** Pat offers a message whose only addressee is a call the station
 lists, so name the calls: `"anyone"` alone takes what a caller offers, but gives Pat
@@ -64,13 +93,13 @@ addressees, date and text.
 **Managing it.**
 
 ```sh
-tools/console wl mail held status
-tools/console wl mail held list --all
-tools/console wl mail held headers MID
-tools/console wl mail held pause MID        # keep it, offer it to nobody
-tools/console wl mail held release MID      # offer a paused, expired or declined one
-tools/console wl mail held delete MID       # and take it from nobody again
-tools/console wl mail held refused          # left with the sender, and why
+hfmodem wl mail held status
+hfmodem wl mail held list --all
+hfmodem wl mail held headers MID
+hfmodem wl mail held pause MID        # keep it, offer it to nobody
+hfmodem wl mail held release MID      # offer a paused, expired or declined one
+hfmodem wl mail held delete MID       # and take it from nobody again
+hfmodem wl mail held refused          # left with the sender, and why
 ```
 
 `--to CALL` limits pause, release and delete to one addressee's copy. The commands
@@ -79,63 +108,36 @@ refused, delivered or expired. An expired message stays for 60 days, room
 permitting, so it can be released. Setting `calls` to an empty list stops taking
 mail; what is already held is still handed over.
 
-## Writing and sending
+## Winlink outbox files
 
-`console wl mail new` opens a plain To/Cc/Subject/body template in `$EDITOR`, then
-`$VISUAL` if EDITOR is unset, otherwise nano or vi (on Windows nano, edit or Notepad). Editor commands may include
-arguments, for example `EDITOR='code --wait'`. These commands work offline:
+`hfmodem wl mail new` keeps a B2F file in the configured
+[mail_dir](CONFIG.md) and prints its message ID (MID), size and
+`--send FILE` argument. The sender comes from `MYCALL` or the station
+callsign. The station can also prepare a file from a mailroom copy.
 
-```sh
-tools/console wl mail new --to N0CALL friend@example.net --cc N1CALL --subject 'Checking in'
-tools/console wl mail new
-tools/console wl mail list
-```
+`hfmodem wl mail list` lists queued files oldest first and gives the
+last call result. An unknown result can mean an interrupted call.
+Check [each recipient](MAIL.md#check-each-copy) before sending again.
+To cancel a waiting copy, find its number with `hfmodem mail out`
+and run `hfmodem mail withdraw N`. Deleting the queued file withdraws
+all its waiting copies. Before sending, you can edit the text in the
+file and keep its MID. To change recipients, withdraw the copies and
+write a new message. If the folder is unavailable or a file of the
+same name is in `sent/`, the station keeps a missing copy waiting.
+Check the sent file before restoring or withdrawing the copy.
 
-Separate recipients with commas in the editor. Leave one blank line between
-the headers and body. Body whitespace is retained; `compose` performs the
-Winlink encoding and CRLF conversion. An unchanged template or an empty To
-cancels without queuing anything. Editor errors and malformed headers keep the
-draft at the printed temporary path.
+Use `hfmodem wl mail drafts` for older Winlink drafts. The
+`--draft ID` option on `wl mail new` opens one with its attachments.
 
-The sender and Mbo use delivery's callsign lookup: `MYCALL`, then `mycall` in the
-station file selected by `HFMODEM_STATION` (otherwise the repository's
-`station.toml`). No delivery-test recipient setting is required. The queue is
-`[station] mail_dir`, or `~/radio/outbox` when omitted or empty. Relative mail
-directories are relative to the station file:
+Use `--send FILE` on a mail flight for one file, or `--send outbox`
+for the queue. The client works through batches of up to five
+messages. Use `--mail wl` to select Winlink and `--dry-run` to check
+the flight before adding `--execute`. An empty queue stops an outbox
+flight before the station reserves the radio.
 
-```toml
-[station]
-mycall = "N0CALL"
-mail_dir = "~/radio/outbox"
-```
-
-Each saved message is `<outbox>/<MID>.b2f`. The console prints the MID,
-recipients, subject, byte size and an exact, shell-quoted `--send FILE` value.
-`wl mail list` shows only queued `.b2f` files, oldest first, with age measured from
-the file's modification time, and how the last call that offered each one went:
-`unconfirmed` means it was sent and the gateway did not confirm it, `unknown` that the
-call is running or was ended by force and may have sent it, `held` that the
-gateway already had it, `refused` that the gateway did not take it.
-
-Drafts saved on the [station page](README-station.md#mail-in-the-browser) are listed by
-`wl mail drafts`. `wl mail new --draft ID` opens one in the editor and queues it with its
-attachments.
-
-Use the printed `--send FILE` value on a mail flight, or `--send outbox` to
-offer the whole queue, oldest first. The client already supports multiple
-messages, including queues larger than one five-message B2F proposal batch.
-For example, preview a PACTOR mail flight against a saved gateway:
-
-```sh
-tools/console pactor fly GATEWAY --band 40 --sense --send outbox --dry-run
-```
-
-The normal `--execute` flight option starts transmission. `wl mail new` and
-`wl mail list` never reserve or operate hardware. An empty queue refuses an
-outbox flight before hardware is claimed.
-
-After a call, the console moves each queued message the gateway took to
-`<outbox>/sent/`. This also applies when a queued file was selected individually.
+After a call, the console moves each queued file the gateway took to
+`<outbox>/sent/`. This includes files selected individually. The
+[station outbox](MAIL.md#check-each-copy) keeps the state of each copy.
 A message counts as taken when the gateway accepted it, received it and went on with
 the exchange without reporting an error, even if the link was lost later in the call.
 When the gateway closes with a bare `FQ`, the link must also have confirmed every byte
@@ -146,21 +148,13 @@ follows each message [as it goes](CONSOLE.md#following-a-call).
 
 ## Sending unfinished mail again
 
-After cleanup and any listening tail, the console shows what happened to each
-message. If any mail is unfinished, the last line gives the command to retry
-it on the same channel with the same options.
+Read the result for each message at the end of the call. If any
+are unfinished, the last line gives a command to try them again.
+Replace `--execute` with `--dry-run` to check the subject, message
+ID, size and last call first.
 
-```text
-  result: sent "Net report" (TEST00000001), 332 bytes
-  result: stays in the outbox "Weather" (TEST00000002): accepted, and none of its 262 bytes were keyed
-  send again: tools/console vara fly K1ABC --band 40 --mail wl --send again --execute
-```
-
-Copy the command starting at `tools/console`. To check the subject, message ID,
-size and last call first, replace `--execute` with `--dry-run`.
-
-`again` finds the newest call with unfinished mail across PACTOR, VARA, ARDOP
-and RPR. It offers just the unfinished messages from that call, oldest first.
+`--send again` finds the newest call with unfinished mail.
+It offers just the unfinished messages from that call, oldest first.
 A call that never linked or was stopped still counts. A dry run or a call
 still in progress does not. You can use a different gateway or mode, or use
 `--send again` in a campaign, a plan or `hfmodem wl mail`.
@@ -182,34 +176,12 @@ printed command to call that station back on the same channel. A retry to
 another station is refused. Mail for several recipients stays in the queue
 until each has taken it.
 
-## Inbox and editor
+## Winlink message IDs
 
-The console uses hfmodem's own Winlink client for PACTOR, VARA, ARDOP, RPR, Mercury, Data2G,
-Aether HF and Ion HF.
-
-```sh
-tools/console wl mail inbox
-tools/console wl mail read 69NWV
-tools/console wl mail read 69NWV --save ~/Downloads/winlink
-tools/console wl mail reply 69NWV
-tools/console wl mail forward 69NWV --to friend@example.test
-```
-
-The inbox combines received `.b2f` files in flight/capture and per-mode `mail/`
-directories under `HFMODEM_DATA_DIR`, plus the older `logs/mail` destination.
-Messages are deduplicated by MID. It shows MID, sender, subject, message date,
-rendered byte size and read/unread state. Read timestamps live in the small
-`<data-root>/winlink/read.json` file; the received files stay in place.
-A unique, case-insensitive MID prefix is sufficient; ambiguous prefixes are refused.
-
-Reading uses `$PAGER`, then `less`, then plain output. Redirected output without
-a configured pager is plain text. Attachments are listed by filename and byte
-size and are written only with `--save DIR`; existing files are never replaced.
-Reply sets To to the original sender and adds `Re:` to the subject; forward uses
-`Fwd:` and the optional `--to` recipients. Both quote the original with `> `,
-open `$EDITOR`, and queue the saved message exactly like `new`. Attachments are
-listed in the quote, not attached to the new message. An unchanged template
-still cancels.
+`hfmodem wl mail inbox` lists messages by MID. A unique prefix works
+with `wl mail read`, `reply` and `forward`. Case does not matter.
+The Winlink forward command quotes the attachment list. Use
+[mail forward](MAIL.md#write-reply-or-forward) to include the files.
 
 ## Pull all, check, or choose
 
@@ -217,21 +189,14 @@ A plain mail flight with no `--send` downloads **all waiting messages**, includi
 multiple proposal batches, then closes the B2F session and link normally.
 `--send outbox` adds queued outgoing messages to that same exchange.
 
-On Mercury, Data2G, Aether HF and Ion HF, press `Ctrl-G` or `Ctrl-C` once to close the link.
-Press either key again to stop at once. With `--choose` or on Windows, use `Ctrl-C`.
+Press `Ctrl-G` to close the link cleanly. The screen confirms the request and shows
+the time limit. Press `Ctrl-G` again for the time left or `Ctrl-C` to stop at once.
+On Mercury, Data2G, Aether HF, Ion HF, OHF 2800, MODEM73, Sabir and Robust Packet, the first `Ctrl-C` also
+requests a clean close. Use it with `--choose` or on Windows.
+See [stopping a call](CONSOLE.md#subsequent-calls-and-previews) for the other modes.
 
-Preview first; the existing `--execute` option authorizes the live flight:
-
-```sh
-tools/console pactor fly GATEWAY --sense --check --dry-run
-tools/console wl mail inbox --pending
-tools/console ardop fly GATEWAY --sense --fetch 69NWV ANOTHERMID --dry-run
-tools/console rpr fly GATEWAY --sense --choose --choose-timeout 30 --dry-run
-tools/console vara fly GATEWAY --bw 500 --low-speed-only --sense --check --dry-run
-tools/console mercury fly GATEWAY --sense --check --dry-run
-tools/console data2g fly GATEWAY --sense --send outbox --dry-run
-tools/console aether fly GATEWAY --sense --send outbox --dry-run
-```
+Use `--mail wl` and `--dry-run` to preview a gateway call.
+Choose one of the following transfer options.
 
 `--check` logs in, records the CMS `;PM:` inventory, and answers proposals with B2F
 `=` (defer/hold), never reject. `inbox --pending` shows the last check's time,
@@ -258,19 +223,8 @@ limits, including VARA's `--low-speed-only` setting, still apply.
 
 ## Finding and repeating a gateway
 
-`tools/console peers refresh` brings in the stations on the air now; see
-[Stations to call](CONSOLE.md#stations-to-call).
-
-```sh
-tools/console pactor peers --band 40 --level p4 --open-now --near 500 --auto-ok --best
-tools/console vara peers --level 500 --best 3
-tools/console ardop peers --level 500 --open-now
-tools/console rpr peers --near 500 --best
-tools/console mercury peers --open-now
-tools/console data2g peers --open-now
-tools/console aether peers --open-now
-tools/console pactor fly last --sense --send outbox --dry-run
-```
+Use the [station lists](CONSOLE.md#stations-to-call) for gateway
+channels and the last call in each mode.
 
 `--level` matches advertised PACTOR generations or the listed bandwidth
 of the other modes in Hz. Distances are miles from the station grid. Unknown distances

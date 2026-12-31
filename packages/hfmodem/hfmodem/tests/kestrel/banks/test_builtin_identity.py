@@ -104,9 +104,9 @@ SHORT_DISCONNECT = {
 }
 
 GOLDEN = {
-    'tones-bw500': '893fd50cd49709be',
-    'tones-bw2300': '76b55222fae6805f',
-    'tones-bw2750': 'a2ce6d976c1e183e',
+    'tones-bw500': '0d8e099ed363acc4',
+    'tones-bw2300': '2f0cf6f8668e9881',
+    'tones-bw2750': '0dc253e5c28456a8',
     'decode-bw2750-floor/record100-v0': '149bb96c17f9ce5c',
     'decode-bw2750-floor/record100-v1': '27fa8e34411482c1',
     'decode-weak-data-0920/kc9ghz-record101': '590777fbfe6507c5',

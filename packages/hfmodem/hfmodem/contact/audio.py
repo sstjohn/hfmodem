@@ -10,6 +10,8 @@ from scipy.signal import resample_poly
 
 RATE = 48000
 BLOCK = 1536
+#: What the card holds ahead of the radio, so a busy moment leaves no gap in an over.
+PLAYBACK_LATENCY_S = .2
 
 
 def resample(audio, source, target):

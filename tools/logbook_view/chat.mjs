@@ -5,7 +5,8 @@ import {mountGames} from './games.mjs';
 
 const TAGS = /^(\s*(<(\w+)>[^<]*<\/\3>|<[^<>]*>))+\s*$/;
 export const MODES = {
-  vara: 'VARA', pactor: 'PACTOR', ardop: 'ARDOP', mercury: 'Mercury', data2g: 'Data2G', aether: 'Aether HF', ion: 'Ion HF',
+  vara: 'VARA', pactor: 'PACTOR', ardop: 'ARDOP', mercury: 'Mercury', data2g: 'Data2G',
+  aether: 'Aether HF', ion: 'Ion HF', ohf2800: 'OHF 2800', modem73: 'MODEM73', sabir: 'Sabir',
   js8: 'JS8', rpr: 'Robust Packet', packet: 'HF packet', sitor: 'SITOR-A'};
 /** One side's shot at Battleship. The board shows the rest, so placing ships and shots on their way are not repeated here. */
 const SHOT = /^(\S+) [a-j]\d+: (miss|hit|sunk)/, ON_BOARD = /^\/battleship ([a-j]\d+|place .*)$|^ +your fleet +your shots\n|^Battleship: (place your ships|your turn)|^[a-j]\d+ goes out with your next answer$/;
@@ -294,7 +295,8 @@ export function mountChat(panel, setup) {
   const first = choice('Calling channel', bands);
   first.value = '20 vara';
   const at = el('input', {placeholder: 'or kHz', ariaLabel: 'Dial frequency in kHz', size: 9, inputMode: 'decimal', autocomplete: 'off'});
-  const starter = el('div', {className: 'start'},
+  const prepared = el('div', {hidden: true});
+  const starter = el('div', {className: 'start'}, prepared,
     el('div', {textContent: 'VARA, PACTOR and ARDOP all listen at once. Choose where to start.'}),
     form(() => {
       const [b, m] = first.value.split(' ');
@@ -348,6 +350,7 @@ export function mountChat(panel, setup) {
     log.hidden = !entries.length;
     const follow = atEnd();
     starter.hidden = talk.running || talk.starting;
+    if (talk.running) prepared.hidden = true;
     // Stop stays: it is the station's, and what the page knows of the chat can be wrong.
     box.hidden = sending.hidden = tools.hidden = fold.hidden = !talk.running;
     more.classList.toggle('only', !talk.running);
@@ -410,5 +413,13 @@ export function mountChat(panel, setup) {
       draw();
     };
   }
-  return {open};
+  function prepare(station, protocol) {
+    call.value = station;
+    mode.value = protocol;
+    prepared.hidden = false;
+    prepared.textContent = `Call prepared for ${station} on ${MODES[protocol]}.`;
+    unfold(true);
+    call.focus();
+  }
+  return {open, prepare};
 }

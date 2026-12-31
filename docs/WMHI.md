@@ -4,7 +4,7 @@
 
 The Winlink Modem Host Interface (WMHI) is a proposed common interface between mail programs and
 software modems. hfmodem offers WMHI 1.1 for VARA, ARDOP with Burst, PACTOR, Mercury, Data2G,
-Aether HF and Ion HF. It is experimental: the interface is a draft, and hfmodem follows it as it changes.
+Aether HF, Ion HF, OHF 2800 and MODEM73. It is experimental: the interface is a draft, and hfmodem follows it as it changes.
 
 ## Turn it on
 
@@ -51,7 +51,7 @@ The modes are lent together: a host is turned away while a program has any of th
 gets one while a host is attached here.
 
 `BW<n>` holds each mode to its own widest up to n. A mode with nothing that narrow neither answers nor
-calls: Ion HF is 2450 Hz wide and nothing else, so it needs `BW2450` or more. `BW2750` leaves every
+calls: Ion HF is 2450 Hz wide and nothing else, so it needs `BW2450` or more. `BW2800` leaves every
 mode at its widest. A narrower caller is answered at its own width.
 
 `MYCALL` is for every mode. One that cannot use a call, or that has failed, is left out and the
@@ -68,7 +68,7 @@ does not use them sees one ordinary modem.
 
 ```text
 > MODES
-< MODES VARA ARDOP MERCURY DATA2G AETHER ION PACTOR
+< MODES VARA ARDOP MERCURY DATA2G AETHER ION OHF2800 MODEM73 PACTOR
 > LISTEN ON
 < OK
 < MODE ARDOP
@@ -88,6 +88,8 @@ does not use them sees one ordinary modem.
 | Data2G | `hfmodem-Data2G` | 500, 1200, 2300 | `BUSY` |
 | Aether HF | `hfmodem-Aether` | 500, 2300 | |
 | Ion HF | `hfmodem-Ion` | 2450 | |
+| OHF 2800 | `hfmodem-OHF2800` | 500, 2800 | |
+| MODEM73 | `hfmodem-MODEM73` | 2400 | |
 
 `KEYING` is always `MODEM`: the station keys the radio.
 
@@ -99,7 +101,7 @@ connects to the data port. `DATAREADY` says that connection is taken. Then it ca
 
 ```text
 > CAPABILITIES
-< CAPABILITIES WMHI=1.1 PROFILE=HF NAME=hfmodem-Mercury VER=0.10.4 KEYING=MODEM BW=500,2300,2750
+< CAPABILITIES WMHI=1.1 PROFILE=HF NAME=hfmodem-Mercury VER=0.10.5 KEYING=MODEM BW=500,2300,2750
 > MYCALL N0CALL
 < OK
 > BW2300
@@ -169,13 +171,13 @@ modes, `modem.modes()` gives them, `modem.call_in('ARDOP')` picks the one `conne
 - **Encryption.** WMHI has no command for it. A link follows the station's `answer_cipher_modes`
   and the installed payload cipher.
 - **Compression.** `COMPRESSION` is accepted and changes nothing. VARA and PACTOR compress text, Mercury,
-  Data2G and Aether HF compress for themselves, and ARDOP and Ion HF do not compress.
+  Data2G, Aether HF and OHF 2800 compress for themselves, and ARDOP, Ion HF and MODEM73 do not compress.
 - **The time to connect.** `CONNECTING` is 120000 for every mode. A call still going two seconds
   before that is ended.
 
 ## Limits
 
-`RETRIES`, `PTTREADY`, `CHAT ON` and `CONNECT` with `VIA` are answered `WRONG`. Mercury, Aether HF, Ion HF,
+`RETRIES`, `PTTREADY`, `CHAT ON` and `CONNECT` with `VIA` are answered `WRONG`. Mercury, Aether HF, Ion HF, OHF 2800, MODEM73,
 PACTOR and ARDOP do not report a busy channel. Managed hosts do not offer WMHI, so PACTOR has it on
 macOS and Linux. The Mercury and ARDOP sessions checked were over simulated audio, and the PACTOR
 sessions over a simulated link. The port for every mode was checked over simulated audio alone, with a

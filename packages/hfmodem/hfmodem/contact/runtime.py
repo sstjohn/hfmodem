@@ -3,7 +3,7 @@
 
 """The same supervised loop on computer audio, recordings, and an RTS-keyed rig."""
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -24,9 +24,11 @@ from hfmodem.core import audio_copy, levels, quiet, rates
 from hfmodem.core.audio import host_api_name, playback_callback, timestamp_limitation
 from hfmodem.core.devices import find_device
 from hfmodem.core.regulatory import Emission
+from hfmodem.station.freedv_reporter import HamDV
 from hfmodem.core.recording import ContactBoundaries, RecordingSession, resolve_recording
 from hfhost.waits import wait_until
-from .audio import BLOCK, RATE, Segmenter, resample
+from .audio import BLOCK, PLAYBACK_LATENCY_S, RATE, Segmenter, resample
+from .digital_voice import DIGITAL, net_paths
 from .waveforms import select_waveform
 from .facts import facts_from
 from .txmark import Tag, LLMMark
@@ -65,12 +67,16 @@ def pcm_device(name, direction):
     return None if name is None or name == '' else find_device(name, direction, required=True)
 
 
+CAPTURE_LATENCY_S = .3
+
+
 class SpeechEar:
     """Overs by the sound of speech, and of silence after it."""
 
     signal = None
 
     def __init__(self, session):
+        self.session = session
         voice, waveform = session.cfg.voice, session.waveform
         self.speech, self.threshold, self.receiving = session.speech, voice.vad_threshold, False
         self.segmenter = Segmenter(voice.vad_threshold, waveform.silence_s(voice.silence_s),
@@ -90,6 +96,90 @@ class SpeechEar:
     def finish(self):
         segment = self.segmenter.finish()
         return [] if segment is None else [segment]
+
+    @property
+    def duration(self):
+        return len(self.segmenter.active) * BLOCK / RATE
+
+    def section(self, seconds):
+        items = self.segmenter.active[-round(seconds * RATE / BLOCK):]
+        start = self.duration - len(items) * BLOCK / RATE
+        chain = self.session.waveform.receive_chain()
+        return lambda: (start, chain.block(np.concatenate([a for a, _, _ in items])))
+
+
+@dataclass
+class Turn:
+    utc: str
+    mode: str
+    call: str = ''
+    signal: dict | None = None
+    text: str = ''
+    sent: bool = False
+    cancelled: bool = False
+    sections: int = 0
+
+
+def _trusted(result):
+    # Words made up from noise score under .4; weak speech that can be followed, over .5.
+    if result.get('probability', 1.) < .4:
+        return dict(result, text='', words=[])
+    return result
+
+
+def _join(before, after):
+    left, right = before.split(), after.split()
+    def normalized(words):
+        return [re.sub(r'\W', '', word).casefold() for word in words]
+    for n in range(min(12, len(left), len(right)), 0, -1):
+        if normalized(left[-n:]) == normalized(right[:n]):
+            return ' '.join(left + right[n:])
+    return ' '.join(left + right)
+
+
+class Running:
+    """One disposable reading, with a second on either side of each join."""
+
+    def __init__(self, mode):
+        self.turn = Turn(utc(), mode)
+        self.through = 0.
+        self.check = 3.
+
+    def read(self, section, speech, own_call, partner):
+        piece = section()
+        if piece is None:
+            return
+        start, values = piece
+        digital = values.ndim == 2
+        rows = values if digital else values[:len(values) // 160 * 160].reshape(-1, 160)
+        if len(rows) < 100:
+            return
+        power = np.mean(10 ** rows if digital else rows ** 2, axis=1)
+        # Look for a quarter second well below the syllable peaks.
+        quiet = power < .025 * np.percentile(power, 95)
+        pauses = np.flatnonzero(np.convolve(quiet.astype(int), np.ones(25), 'valid') == 25) + 12
+        first = max(0, round((self.through - start) * 100))
+        pauses = pauses[(pauses >= first + 180) & (pauses <= len(rows) - 25)]
+        if len(pauses):
+            cut = pauses[-1]
+        elif len(rows) - first >= 900:
+            cut = len(rows) - 75
+        else:
+            return
+        end = min(len(rows), cut + 75)
+        sound = (dict(spectrum=np.round(rows[:end], 2).tolist()) if digital else
+                 dict(audio=rows[:end].ravel().tolist(), rate=16000))
+        result = _trusted(speech.request('transcribe', **sound, own_call=own_call, partner=partner))
+        text = result['text']
+        if words := result.get('words'):
+            text = ' '.join(w['word'].strip() for w in words
+                            if first <= 50 * (w['start'] + w['end']) < cut)
+        before = self.turn.text
+        if start > self.through + .5 and before:
+            before += ' …'
+        self.turn.text = ' '.join(filter(None, (before, text))) if words else _join(before, text)
+        self.turn.sections += 1
+        self.through = start + cut / 100
 
 
 class Session:
@@ -117,7 +207,7 @@ class Session:
         self.waveform = select_waveform(waveform, cw_wpm, cw_tone)
         self.codec = self.waveform.codec
         self.receive_max_over_s = max(cfg.voice.max_over_s, 120) if waveform == 'cw' else cfg.voice.max_over_s
-        if waveform == 'freedv':
+        if waveform in DIGITAL:
             self.receive_max_over_s = max(cfg.voice.max_over_s, 240)
         if waveform == 'cw' and test:
             self.receive_max_over_s = max(self.receive_max_over_s, 190)
@@ -128,11 +218,26 @@ class Session:
         self.tx_power_w = cfg.declared_power_w
         self.receive_failure = None
         self.dial_hz = dial_hz
+        self.reporters = {}
+        self.spots = None
+        self._reported = None
+        self.tune_radio = self.filters = self.rx_filter = None
+        self.heard_modes = {}
+        self.last_heard_mode = self.last_sent_mode = None
+        self.speaker_mode = None
+        self.draft_mode = self.send_mode = waveform
+        self._tuning = threading.Lock()
+        self._tuned_at = 0.
         self.contact = Contact(cfg.station.mycall.upper())
         self.facts = facts_from(cfg)
         self.events, self.blocks = queue.Queue(), queue.Queue(maxsize=1800)
         self.stop, self.output_done = threading.Event(), threading.Event()
         self.receiver = None
+        self.speakers = None
+        self.conversation = []
+        self.running = None
+        self._reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix='voice-words')
+        self._reading = self._final = None
         self.capture = self.output = self.rig = self.speech = self.language = None
         self._capture_stamps = True
         self.thread = None
@@ -143,6 +248,7 @@ class Session:
         self._cq_cache = None
         self._draft_cache_key = None
         self.playing = None
+        self.live = self.microphone = self.list_inputs = None
         self.self_until = 0.
         self.lost_blocks = 0
         self.sink_lock = threading.Lock()
@@ -172,6 +278,39 @@ class Session:
         self._candidate_rx = self._candidate_tx = False
         self._contact_logged = False
 
+    @property
+    def reporter(self):
+        return self.reporters.get(self.waveform.name)
+
+    @reporter.setter
+    def reporter(self, client):
+        self.reporters[self.waveform.name] = client
+
+    def _maps(self):
+        return {id(client): client for client in self.reporters.values()}.values()
+
+    def _report_mode(self, name):
+        client = self.reporters[name]
+        return dict(mode=self.mode(name).spotted) if isinstance(client, HamDV) else {}
+
+    def mode(self, name):
+        if not name or name == self.waveform.name:
+            return self.waveform
+        return self.waveform.modes[name]
+
+    def reply_mode(self):
+        if self.contact.partner:
+            return self.heard_modes.get(self.contact.partner, self.send_mode)
+        return self.last_heard_mode or self.send_mode
+
+    def remember_mode(self, signal, call):
+        name = signal.get('waveform', self.waveform.name)
+        self.last_heard_mode = name
+        if self.contact.partner and call in self.contact.partner:
+            call = self.contact.partner
+        if call:
+            self.heard_modes[call] = name
+
     def _positions(self):
         return {'input': self._record_rx.position,
                 'output': max(self._record_tx.position, round((time.monotonic() - self._record_epoch) * RATE))}
@@ -180,13 +319,16 @@ class Session:
         if call == self.contact.partner and not self._contact_logged:
             self.contact.confirm(call)
             return
+        if self.last_heard_mode and (not self.contact.heard or self.contact.heard.de in call):
+            self.heard_modes[call] = self.last_heard_mode
+        self.last_sent_mode = None
         self._end_candidate('partner replaced')
         self.contact.confirm(call)
         self.contact_started = utc()
         self._contact_logged = False
         if call and not (self.test or self.replay or self.monitor):
             self._generation += 1
-            self._candidate_key = (str(self.directory), self.waveform.name, 'voice',
+            self._candidate_key = (str(self.directory), self.reply_mode(), 'voice',
                                    self.contact.own_call, 'partner', self._generation)
             self._candidate = self.boundaries.established(self._candidate_key, call,
                                                         self._positions(), provisional=True)
@@ -194,6 +336,7 @@ class Session:
     def reset_partner(self):
         self._end_candidate('partner reset')
         self.last_over = None
+        self.last_heard_mode = self.last_sent_mode = None
         self.contact.reset()
 
     def _end_candidate(self, reason, *, operator=False, wait=False):
@@ -215,6 +358,18 @@ class Session:
         with self.sink_lock:
             with (self.directory / 'events.jsonl').open('a', encoding='utf-8') as stream:
                 stream.write(json.dumps(data) + '\n')
+            mode = data.get('waveform')
+            if (mode in DIGITAL and kind in ('heard', 'sent') or kind == 'mic_transcript'
+                    or kind == 'sent' and data.get('source')) and not data.get('transcribing'):
+                if kind == 'heard':
+                    text = data['content_text']
+                    signal = data['recognition']['signal']
+                    identity = ' '.join(filter(None, [signal.get('text'), signal.get('grid')]))
+                else:
+                    text, identity = data['script'], self.contact.own_call
+                state = 'interrupted' if data.get('cancelled') else 'sent' if kind == 'mic_transcript' else kind
+                with (self.directory / 'transcript.txt').open('a', encoding='utf-8') as stream:
+                    stream.write(f"{data['utc']} {state} {DIGITAL.get(mode, 'SSB')} {identity}  {text}\n")
         return data
 
     def start_models(self):
@@ -260,7 +415,8 @@ class Session:
             if not self.audio_ready:
                 self.prepare_audio()
             self.capture = sd.InputStream(device=pcm_device(self.input_device, 'in'),
-                samplerate=RATE, channels=1, blocksize=BLOCK, dtype='float32', callback=self._capture)
+                samplerate=RATE, channels=1, blocksize=BLOCK, dtype='float32', callback=self._capture,
+                latency=CAPTURE_LATENCY_S)
             audio_copy.offer(self)
             host = host_api_name(self.capture)
             self._capture_stamps = not timestamp_limitation(host)
@@ -321,13 +477,19 @@ class Session:
                 self._receive_failed(exc)
 
     def _capture(self, audio, frames, times, status):
-        if status:
-            self.lost_blocks += 1
         at = time.monotonic()
+        if self._capture_stamps and times is not None:
+            # A deep buffer can hand over blocks some time after they were heard.
+            waited = times.currentTime - times.inputBufferAdcTime - frames / RATE
+            at -= min(max(waited, 0.), 2 * CAPTURE_LATENCY_S)
         candidate = self._candidate
+        missing = 0
         try:
+            before = self._record_rx.position
             self._record_rx.push_adc(audio[:, 0], times if self._capture_stamps else None,
                                      overflow=bool(getattr(status, 'input_overflow', False)))
+            if before:
+                missing = self._record_rx.position - before - frames
         except Exception as exc:
             self.recording.report_later(f'Recording voice RX: {exc}')
         item = (audio[:, 0].copy(), self.playing is not None or at < self.self_until, at,
@@ -335,6 +497,13 @@ class Session:
         audio_copy.captured(self, item[0], transmitting=item[1])
         if self.receiver is not None:
             self.receiver(item[0], item[1], candidate is not None)
+        if self.speakers is not None and not item[1]:
+            self.speakers.capture(item[0], at)
+        if 0 < missing <= RATE:
+            # Silence of the same length keeps the symbol clock through a short loss.
+            item = np.concatenate((np.zeros(missing, np.float32), item[0])), *item[1:]
+        elif missing > RATE:
+            self.lost_blocks += 1
         try:
             self.blocks.put_nowait(item)
         except queue.Full:
@@ -343,11 +512,60 @@ class Session:
     def _ear(self):
         if self.waveform.pause_s is None:
             return SpeechEar(self)
-        return self.waveform.ear(self.receive_max_over_s)
+        ear = self.waveform.ear(self.receive_max_over_s)
+        if self.waveform.name in DIGITAL and self.speakers is not None and not self.replay:
+            ear.play = self.speakers.decoded
+        return ear
+
+    def retune(self, hz, *, leave=False):
+        """Move the dial. `leave` goes in the middle of a received over and keeps the words read so far."""
+        if not self.tune_radio or not 1_000_000 <= hz <= 60_000_000:
+            raise ValueError('Choose a dial between 1 and 60 MHz.')
+        if not self._tuning.acquire(timeout=.5 if leave else 0):
+            raise ValueError('Receiver busy. Choose again between overs.')
+        try:
+            if (self.playing or self.waiting or self.receiving and not leave or self.receive_failure
+                    or self._final and not self._final.done()
+                    or self.blocks.qsize() >= 4 or not self.events.empty()
+                    or self.rig is not None and not self.rig.receiver_free):
+                raise ValueError('Wait for the over to finish before tuning.')
+            if self.filters:
+                self.filters.restore(hz)
+            self.cancel_draft()
+            self.reset_partner()
+            self.history.clear()
+            self.edits.clear()
+            self.latest = self.signal = self.speaker_mode = None
+            live, self.running, self.receiving = self.running, None, False
+            if live and live.turn.text:
+                self.conversation.append(replace(live.turn))
+            self.heard_modes.clear()
+            self._reported = None
+            self._cq_cache = None
+            self.dial_hz = hz
+            self._tuned_at = float('inf')
+            try:
+                if self.speakers is not None:
+                    self.speakers.discard()
+                self.tune_radio(hz)
+            except Exception:
+                self.dial_hz = None
+                for client in self._maps():
+                    client.tuned(0)
+                raise
+            finally:
+                self._tuned_at = self._quiet_since = time.monotonic()
+            for client in self._maps():
+                client.tuned(hz)
+            self.event('retuned', dial_hz=hz)
+        finally:
+            self._tuning.release()
 
     def _receive(self):
         ear = self._ear()
         lost = 0
+        waiting = np.zeros(0, np.float32)
+        tuned_at = 0.
         previous_own = None
         previous_candidate = None
         try:
@@ -356,31 +574,80 @@ class Session:
                     audio, own, at, candidate = self.blocks.get(timeout=.2)
                 except queue.Empty:
                     continue
-                if self.lost_blocks != lost:
-                    lost = self.lost_blocks
-                    ear = self._ear()
-                    self.speech.request('vad_reset')
-                    self.events.put(dict(kind='notice', text=f'Audio gap ({lost} blocks lost); over discarded.'))
-                if previous_own is not None and (own != previous_own or candidate != previous_candidate):
-                    # A quick answer after our audio is a new over, even before
-                    # VAD has accumulated its normal end-of-over silence.
-                    for previous in ear.finish():
-                        self._decode(previous, candidate=previous_candidate)
-                    ear = self._ear()
-                    self.receiving = False
-                previous_own = own
-                previous_candidate = candidate
-                segments = ear.feed(audio, own, at)
-                self.receiving |= ear.receiving and not own
-                self.signal = ear.signal
+                with self._tuning:
+                    if at < self._tuned_at:
+                        continue
+                    if tuned_at != self._tuned_at:
+                        tuned_at, ear, previous_own = self._tuned_at, self._ear(), None
+                        waiting = waiting[:0]
+                    if self.lost_blocks != lost:
+                        lost = self.lost_blocks
+                        for previous in ear.finish():
+                            self._decode(previous, candidate=previous_candidate)
+                        self.running = self._reported = None
+                        self.receiving = False
+                        ear, waiting = self._ear(), waiting[:0]
+                        self.speech.request('vad_reset')
+                        self.events.put(dict(kind='notice', text='Receive audio was interrupted.'))
+                    if previous_own is not None and (own != previous_own or candidate != previous_candidate):
+                        # A quick answer after our audio is a new over, even before
+                        # VAD has accumulated its normal end-of-over silence.
+                        for previous in ear.finish():
+                            self._decode(previous, candidate=previous_candidate)
+                        ear, waiting = self._ear(), waiting[:0]
+                        self.receiving = False
+                    if own or self.playing:
+                        self.running = None
+                    previous_own = own
+                    previous_candidate = candidate
+                    waiting = np.concatenate((waiting, audio))
+                    segments = []
+                    while len(waiting) >= BLOCK:
+                        block, waiting = waiting[:BLOCK], waiting[BLOCK:]
+                        segments += ear.feed(block, own, at - len(waiting) / RATE)
+                    self.receiving |= (ear.receiving or bool(self.reporter and segments)) and not own
+                    self.signal = ear.signal
+                    if self.signal and not own and not self.playing:
+                        self._report(self.signal, at)
+                    elif not segments:
+                        self._reported = None
                 if self.receiving:
                     self._quiet_since = at
                 for segment in segments:
                     self._decode(segment, candidate=candidate)
                     self._quiet_since = segment.ended
                 self.receiving = ear.receiving and not own
+                if self.waveform.spoken and self.receiving:
+                    self._progress(ear)
+                else:
+                    self.running = None
         except Exception as exc:
             self._receive_failed(exc)
+        finally:
+            self.running = None
+
+    def _progress(self, ear):
+        if self.playing or self.stop.is_set() or not ear.duration:
+            self.running = None
+            return
+        mode = (self.signal or {}).get('waveform', self.waveform.name)
+        live = self.running
+        if live is None or live.turn.mode != mode:
+            self.running = live = Running(mode)
+        live.turn.signal = self.signal
+        if self.signal:
+            live.turn.call = self.waveform.callsign(self.signal)
+        if ear.duration < live.check or self._reading and not self._reading.done():
+            return
+        live.check = ear.duration + 1.6
+        if ear.duration < live.through + 9.8:
+            live.check = min(live.check, live.through + 9.8)
+        section = ear.section(min(12., max(3., ear.duration - live.through + 1.)))
+        self._reading = self._reader.submit(live.read, section, self.speech, self.contact.own_call, self.contact.partner)
+        def checked(future):
+            if self.running is live and not future.cancelled() and (error := future.exception()):
+                self.events.put(dict(kind='notice', text=f'Could not read this section: {error}'))
+        self._reading.add_done_callback(checked)
 
     def _replay(self):
         try:
@@ -389,31 +656,90 @@ class Session:
             ear = self._ear()
             for offset in range(0, len(audio), BLOCK):
                 if self.stop.is_set():
-                    break
+                    return
                 block = np.zeros(BLOCK, np.float32)
                 kept = audio[offset:offset + BLOCK]
                 block[:len(kept)] = kept
                 for segment in ear.feed(block, False, offset / RATE):
                     self._decode(segment)
+                self.receiving, self.signal = ear.receiving, ear.signal
+                if self.waveform.spoken and self.receiving:
+                    self._progress(ear)
+                else:
+                    self.running = None
             for segment in ear.finish():
                 self._decode(segment)
             self.events.put(dict(kind='replay_done', text='Recording finished.'))
         except Exception as exc:
             self._receive_failed(exc)
+        finally:
+            self.receiving = False
+            self.signal = self.running = None
+
+    def _report(self, signal, at, *, final=False):
+        mode = self.speaker_mode = signal.get('waveform', self.waveform.name)
+        if self.replay or not self.dial_hz or self.playing:
+            return
+        call = self.waveform.callsign(signal)
+        if call and self.spots:
+            self.spots(self.mode(mode).spot(signal, self.dial_hz, time.time()))
+        wave = self.mode(mode)
+        if mode not in self.reporters or call == self.contact.own_call or not call and (not wave.hamdv or final):
+            return
+        if self._reported:
+            previous, station, due = self._reported
+            if (mode, call) == (previous, station) and (final or at < due):
+                return
+        self.reporters[mode].heard(call, signal['snr_db'], **self._report_mode(mode))
+        self._reported = mode, call, at + wave.report_interval
 
     def _decode(self, segment, *, candidate=...):
-        self.rx_number += 1
-        stem = f'over-{self.rx_number:03d}'
-        partner = self.contact.partner
+        live, self.running = self.running, None
+        turn = None
+        if not segment.self_copy:
+            if segment.signal:
+                self._report(segment.signal, segment.ended, final=True)
+                self._reported = None
+            signal = segment.signal or {}
+            mode = signal.get('waveform', self.waveform.name)
+            turn = replace(live.turn) if live and live.turn.mode == mode else Turn(utc(), mode)
+            turn.signal = segment.signal
+            if not signal.get('tentative'):
+                self.conversation.append(turn)
         if candidate is ...:
             candidate = self._candidate
-        if segment.spectrum is None:
-            sound = dict(audio=self.waveform.receive_chain().block(segment.audio).tolist(), rate=16000)
-        else:
+        args = segment, turn, candidate, self.contact.partner
+        if self.thread is None or self.replay or not self.waveform.spoken:
+            self._transcribe(*args)
+            return
+        self._reading = self._final = self._reader.submit(self._transcribe, *args)
+        self._final.add_done_callback(self._completed)
+
+    def _completed(self, future):
+        if not self.stop.is_set() and (error := future.exception()):
+            self._receive_failed(error)
+
+    def _transcribe(self, segment, turn, candidate, partner):
+        call = self.waveform.callsign(segment.signal) if segment.signal is not None else ''
+        mode = (segment.signal or {}).get('waveform', self.waveform.name)
+        native = mode in DIGITAL and segment.spectrum is None
+        if segment.spectrum is not None:
             sound = dict(spectrum=np.round(segment.spectrum, 2).tolist())
+        else:
+            audio = segment.audio if native else self.waveform.receive_chain().block(segment.audio)
+            sound = dict(audio=audio.tolist(), rate=16000)
         result = self.speech.request('transcribe', **sound, own_call=self.contact.own_call, partner=partner)
+        if self.waveform.spoken:
+            result = _trusted(result)
         if segment.signal is not None:
+            if segment.signal.get('tentative'):
+                if not result['text'].strip():
+                    return
+                if turn:
+                    self.conversation.append(turn)
             result['signal'] = segment.signal
+        self.rx_number += 1
+        stem = f'over-{self.rx_number:03d}'
         content, received_mark, mark_evidence = result['text'], None, None
         carrier = None
         if self.mark_codec is not None:
@@ -430,7 +756,7 @@ class Session:
                 if received_mark:
                     content = candidate_body
         candidates = self.waveform.callsigns(content)
-        if segment.signal is not None and (call := self.waveform.callsign(segment.signal)):
+        if call:
             candidates.append(call)
         raw, over = {}, None
         if (result['text'] or segment.signal is not None and candidates) and not segment.self_copy:
@@ -447,18 +773,41 @@ class Session:
                     and (not over.to or over.to == self.contact.own_call)):
                 self._candidate_rx = True
         data = self.event('self' if segment.self_copy else 'heard',
-            started=segment.started, ended=segment.ended, speech_probability=segment.speech_probability,
+            waveform=mode, started=segment.started, ended=segment.ended, speech_probability=segment.speech_probability,
             recognition=result, content_text=content, transmission_mark=received_mark,
             mark_evidence=mark_evidence,
             calls=candidates, extracted=raw, over=over.record() if over else None,
-            partner_hint=partner, watermark=watermark)
+            partner_hint=partner, watermark=watermark, running_sections=turn.sections if turn else 0)
+        if turn:
+            turn.mode, turn.signal, turn.text = mode, segment.signal, content
+            turn.call = call or (over.de if over else '')
         if segment.self_copy:
             data['loopback_calls_ok'] = self.contact.own_call in candidates
         (self.directory / f'{stem}.json').write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
-        data.update(audio=segment.audio, rate=RATE)
+        data.update(audio=segment.audio, rate=16000 if native else RATE)
+        if segment.spectrum is not None and not segment.self_copy:
+            data['spectrum'] = segment.spectrum
         self.events.put(data)
 
-    def make_draft(self, kind, text):
+    def change_mode(self):
+        """Send a ready draft in the next mode, or choose the mode of the overs to come."""
+        if self.pending or self.playing is not None:
+            raise ValueError('Wait for the draft before changing mode.')
+        names = list(self.waveform.modes or [self.waveform.name])
+        if len(names) == 1:
+            raise ValueError(f'Only {DIGITAL[names[0]]} is available.')
+        name = names[(names.index(self.draft_mode if self.draft else self.send_mode) + 1) % len(names)]
+        draft = self.draft
+        if not draft or draft['kind'] == 'cq':
+            self.send_mode, self.last_heard_mode = name, None
+        if not draft:
+            return name
+        self.cancel_draft()
+        self.draft_mode = name
+        self.pending = self.executor.submit(self._synthesize, self.mode(name), dict(draft, revision=self.revision))
+        return name
+
+    def make_draft(self, kind, text, *, mode=None):
         if self.playing is not None:
             raise ValueError('Finish or cancel the playing over before changing the draft.')
         self.revision += 1
@@ -466,7 +815,9 @@ class Session:
         self.draft = None
         # Plain CQs are immutable audio for these settings. Marked experiments
         # still generate new cover when explicitly drafting a new CQ.
-        key = (text, self.cfg.voice, self.waveform) if kind == 'cq' and self.tx_mark.mode == 'off' and not self.watermark_name else None
+        self.draft_mode = mode or (self.send_mode if kind == 'cq' else self.reply_mode())
+        wave = self.mode(self.draft_mode)
+        key = (text, self.cfg.voice, wave) if kind == 'cq' and self.tx_mark.mode == 'off' and not self.watermark_name else None
         self._draft_cache_key = key
         if key is not None and self._cq_cache is not None and self._cq_cache[0] == key:
             cached = self._cq_cache[1]
@@ -475,7 +826,7 @@ class Session:
                 cached_from_revision=cached.get('cached_from_revision', cached['revision'])))
         else:
             self.pending = self.executor.submit(self._render_over, kind, text, revision,
-                                                candidate=self._candidate)
+                                                candidate=self._candidate, wave=wave)
         return revision
 
     def set_tx_mark(self, tag):
@@ -500,7 +851,7 @@ class Session:
             profile=RIGS.get(self.cfg.selected_rig, {}), name=self.cfg.selected_rig,
             setting="[rig] voice_max_key_s")
 
-    def _render_over(self, kind, text, revision, decision=None, *, candidate=None):
+    def _render_over(self, kind, text, revision, decision=None, *, candidate=None, wave):
         source_text = self.codec.identify(text, self.contact.own_call)
         if self.waveform.spoken:
             source_text = self.codec.vary_calls(source_text,
@@ -524,24 +875,31 @@ class Session:
             spoken = (carrier + ' Anyway, ' + spoken if self.waveform.spoken
                       else self.codec.body(carrier) + ' BT ' + spoken)
         spoken, watermark = self.mark_text(spoken, seed=revision) if kind in ('exchange', 'free') else (spoken, None)
-        timing = self.speech.request('synthesize', text=spoken)
+        return self._synthesize(wave, dict(kind=kind, text=spoken, source_text=source_text,
+            tx_mark=tag.record(), watermark=watermark, mark_generation=mark_generation,
+            revision=revision, candidate=candidate, conversation_decision=decision))
+
+    def _synthesize(self, wave, draft):
+        timing = self.speech.request('synthesize', text=draft['text'])
         audio, rate = np.asarray(timing['audio'], np.float32), timing['rate']
-        options = {'voice': dict(compression=self.cfg.voice.compression),
-                   'freedv': dict(callsign=self.contact.own_call)}.get(self.waveform.name, {})
+        options = {}
+        if wave.name == 'voice':
+            options['compression'] = self.cfg.voice.compression
+        elif wave.name in DIGITAL:
+            options.update(callsign=self.contact.own_call, grid=self.cfg.station.grid)
+        speech = None if wave.name == 'cw' else resample(audio, rate, 16000)
         drive = self.cfg.voice.drive
-        audio = self.waveform.condition(audio, rate, levels.TX_DRIVE if drive is None else drive, **options)
+        audio = wave.condition(audio, rate, levels.TX_DRIVE if drive is None else drive, **options)
         duration = len(audio) / RATE
         ceiling = self.voice_key_limit_s - self.cfg.rig.ptt.settle_s
-        if self.test and self.waveform.name == 'cw' and tag.mode != 'off':
+        if self.test and wave.name == 'cw' and draft['tx_mark']['mode'] != 'off':
             # Wording carries the mark, so computer-only CW can take longer.
             # The radio render ceiling and keyer timing are unchanged.
             ceiling = 180.
         if duration > ceiling:
             raise ValueError(f'Over is {duration:.1f}s; shorten it below {ceiling:.1f}s for the key watchdog.')
-        return dict(kind=kind, text=spoken, source_text=source_text, tx_mark=tag.record(), watermark=watermark,
-                    mark_generation=mark_generation,
-                    duration_s=duration, audio=audio, rate=RATE, revision=revision, candidate=candidate,
-                    synthesis_s=timing.get('elapsed_s'), conversation_decision=decision)
+        return dict(draft, waveform=wave.name, duration_s=duration, audio=audio, speech=speech, rate=RATE,
+                    synthesis_s=timing.get('elapsed_s'))
 
     def mark_text(self, text, seed=1):
         if self.watermark_encoder is None:
@@ -566,6 +924,8 @@ class Session:
                                                         self.contact.partner))
                    for entry in self.history]
         candidate = self._candidate
+        self.draft_mode = self.reply_mode()
+        wave = self.mode(self.draft_mode)
         def render():
             kind, decision, reply, raw_reply = 'free', None, '', ''
             try:
@@ -605,7 +965,7 @@ class Session:
                 if self.facts.get('grid'):
                     reply = re.sub(r'\b' + re.escape(self.facts['grid']) + r'\b',
                         self.codec.spell_grid(self.facts['grid']), reply, flags=re.I)
-                return self._render_over(kind, reply, revision, decision, candidate=candidate)
+                return self._render_over(kind, reply, revision, decision, candidate=candidate, wave=wave)
             except (ValueError, RuntimeError, OSError) as exc:
                 # Keep the candidate as text, never as playable audio. Enter
                 # cannot transmit it until an operator accepts an edit.
@@ -627,7 +987,7 @@ class Session:
         self.draft = result
         if result['kind'] == 'cq' and self._draft_cache_key is not None:
             self._cq_cache = (self._draft_cache_key, dict(result))
-        self.event('draft', draft={k: v for k, v in result.items() if k != 'audio'})
+        self.event('draft', draft={k: v for k, v in result.items() if k not in ('audio', 'speech')})
         return result
 
     def cancel_draft(self):
@@ -651,29 +1011,58 @@ class Session:
         """Whether an approved over waits for the frequency."""
         return self._approved_at is not None
 
+    def clear_to_send(self, now):
+        return (not self.receiving and self.blocks.qsize() < 4
+                and now >= self._quiet_since + (self.waveform.pause_s or 0.))
+
+    def begin_live(self, keyboard=None):
+        from .livetalk import LiveOver
+        if self.monitor or self.replay or not self.waveform.spoken or self.playing or self.live:
+            raise ValueError('Live speech needs an idle voice session.')
+        if keyboard is None and self.microphone is None:
+            if self.list_inputs is None:
+                raise ValueError('Use voice fly --mic or --mic NAME to talk.')
+            def list_devices():
+                try:
+                    next(self.list_inputs(self.stop), None)
+                except (OSError, RuntimeError) as exc:
+                    self.events.put(dict(kind='notice', text=str(exc)))
+            threading.Thread(target=list_devices, name='voice-inputs', daemon=True).start()
+            return
+        self.cancel_draft()
+        self.live = LiveOver(self, keyboard)
+
+    def poll_live(self):
+        try:
+            self.live.poll()
+        except BaseException:
+            self.finish_playback(cancelled=True)
+            raise
+
     def take_turn(self):
         """Key an approved over once the other station's is done and all that was received is read."""
         now = time.monotonic()
-        if (not self.receiving and self.blocks.qsize() < 4
-                and now >= self._quiet_since + self.waveform.pause_s):
+        if self.clear_to_send(now):
             self._approved_at = None
             self.play()
         elif now > self._approved_at + self.APPROVAL_S:
             self._approved_at = None
             self.events.put(dict(kind='notice', text='The other station is still sending. Enter sends your over once it stops.'))
 
-    def play(self, preview=False):
+    def play(self, preview=False, *, live=None):
         """Main-thread Enter/preview, or the computer-only simulation pilot.
 
         Computer mode never instantiates Rig. Radio mode opens output before key,
         uses Rig.key's emission check/watchdog, and releases PTT before stream teardown.
         """
         import sounddevice as sd
-        if self.playing is not None or self.draft is None:
+        if self.playing is not None or (self.draft is None and live is None):
             return
         if (self.monitor or self.replay) and not preview:
             raise ValueError('Monitor/replay sessions cannot transmit or play drafts.')
         if not preview:
+            if self.tune_radio and self.dial_hz is None:
+                raise ValueError('Tune to a verified dial before sending.')
             self.check_receive()
             if self.receive_failure:
                 raise ValueError('Receive failed; restart before sending: ' + self.receive_failure)
@@ -682,15 +1071,19 @@ class Session:
         device = self._playback_device(preview)
         if self.rig is not None and not preview and self.radio_check is not None:
             self.event('prekey_readback', readback=self.radio_check())
-        draft = self.draft
+        draft = self.draft if not live else dict(kind='free', text='', candidate=self._candidate,
+                                                  waveform=self.reply_mode())
         self.output_done.clear()
         playing = dict(draft=draft, preview=preview, started=utc(), token=None, cancelled=False,
-                       audio_complete=False)
+                       audio_complete=False, underruns=0)
+        self.running = None
         self.playing = playing
-        audio = draft['audio']
-        if self.rig is not None and not preview:
+        if self.speakers is not None:
+            self.speakers.discard()
+        audio = draft.get('audio')
+        if not live and self.rig is not None and not preview:
             cap = self.voice_key_limit_s
-            frames = max(0, int((cap - self.cfg.rig.ptt.settle_s) * RATE))
+            frames = max(0, int((cap - self.cfg.rig.ptt.settle_s - PLAYBACK_LATENCY_S) * RATE))
             if len(audio) > frames:
                 audio = audio[:frames]
                 playing['truncation'] = f"attended voice key reached its {cap:g} s limit; transmission truncated"
@@ -707,41 +1100,69 @@ class Session:
                 if (draft.get('candidate') is not None and draft['candidate'] == self._candidate
                         and draft['kind'] not in ('cq', 'replay') and len(block)):
                     self._candidate_tx = True
-        callback = playback_callback(audio, submitted=submitted if not preview else None,
-            complete=lambda: playing.update(audio_complete=True),
-            failed=lambda status: playing.update(audio_status=status), transmit=not preview)
+        if live:
+            callback = live.callback(playing, submitted)
+        else:
+            callback = playback_callback(audio, submitted=submitted if not preview else None,
+                complete=lambda: playing.update(audio_complete=True),
+                failed=lambda status: playing.update(audio_status=status),
+                underrun=lambda: playing.update(underruns=playing['underruns'] + 1),
+                tail=round(PLAYBACK_LATENCY_S * RATE), transmit=not preview)
         def finished():
             if self.playing is playing:
                 self.output_done.set()
         try:
             quiet.check()
             self.output = sd.OutputStream(device=device, samplerate=RATE,
-                channels=1, blocksize=BLOCK, dtype='float32', callback=callback,
-                finished_callback=finished)
+                channels=1, blocksize=BLOCK, dtype='float32', latency=PLAYBACK_LATENCY_S,
+                callback=callback, finished_callback=finished)
+            if live:
+                if not self.clear_to_send(time.monotonic()) or self.receive_failure:
+                    raise ValueError('Receive changed. Start again after the over.')
+                live.deadline = time.monotonic() + self.voice_key_limit_s
             if self.rig is not None and not preview:
                 # Sideband geometry matters: LSB audio occupies BELOW the dial.
-                lo, hi = self.waveform.emission_edges(self.dial_hz)
+                wave = self.mode(draft.get('waveform'))
+                lo, hi = wave.emission_edges(self.dial_hz)
                 token = self.rig.key(Emission(self.dial_hz, lo, hi, power_w=self.tx_power_w,
-                    designator=self.waveform.designator, technique=self.waveform.name), why='operator-approved voice over',
-                    duration_s=len(audio) / RATE, settle_s=self.cfg.rig.ptt.settle_s, attended=True)
+                    designator=wave.designator, technique=wave.name), why='operator-approved voice over',
+                    settle_s=self.cfg.rig.ptt.settle_s, attended=True,
+                    **(dict(open=True, key_limit_s=self.voice_key_limit_s) if live else dict(duration_s=len(audio) / RATE + PLAYBACK_LATENCY_S)))
                 self.playing['token'] = token
+                if wave.name in self.reporters:
+                    self.reporters[wave.name].transmit(True, **self._report_mode(wave.name))
                 time.sleep(self.cfg.rig.ptt.settle_s)
+            if live:
+                live.start()
             self.output.start()
+            if self.speakers is not None and not preview and not live and draft.get('speech') is not None:
+                self.speakers.decoded(draft['speech'])
+                self.speakers.decoded(None)
         except BaseException:
             self.finish_playback(cancelled=True)
             raise
 
     def finish_playback(self, cancelled=False):
         playing = self.playing
+        live, self.live = self.live, None
+        if live:
+            live.cancel()
         if playing is None:
             return None
         cancelled = (cancelled or not playing.get('audio_complete', True)
                      or bool(playing.get('audio_status')) or bool(playing.get('truncation')))
         # The line goes down before any PortAudio stop, file or model request.
         failures = []
+        mode = playing['draft'].get('waveform', self.waveform.name)
         if self.rig is not None and not playing['preview']:
             try:
                 self.rig.unkey(playing['token'])
+                if playing['token'] is not None:
+                    if mode in self.reporters:
+                        self.reporters[mode].transmit(False, **self._report_mode(mode))
+                    for client in self._maps():
+                        if isinstance(client, HamDV) and client is not self.reporters.get(mode):
+                            client.quiet_until = time.monotonic() + 2
             except BaseException as exc:
                 failures.append(exc)
                 cancelled = True
@@ -761,17 +1182,35 @@ class Session:
                     failures.append(exc)
                     cancelled = True
         playing['cancelled'] = cancelled
+        if cancelled and self.speakers is not None:
+            self.speakers.discard()
         draft = playing['draft']
+        transcribing = (live and not live.keyboard and live.recorded and self.speech and not self._closed
+                        and getattr(self.speech, 'recognition', True) is not None)
+        extra = {}
+        if live:
+            extra = dict(source='keyboard' if live.keyboard else 'microphone', encoder_gaps=live.gaps)
+            if transcribing:
+                extra['transcribing'] = True
+            if not live.keyboard:
+                extra['mic_peak_db'] = round(20 * np.log10(max(live.loudest, 1e-6)), 1)
+            draft['text'] = ' '.join(live.keyboard.sent.split()) if live.keyboard else '(microphone)'
+            playing['notice'] = live.error or live.notice or (f'Encoder gaps: {live.gaps}' if live.gaps else '')
         self.event('preview' if playing['preview'] else 'sent',
-            started_utc=playing['started'], ended_utc=utc(), cancelled=cancelled,
-            audio_status=playing.get('audio_status', ''), truncation=playing.get('truncation', ''), script=draft['text'],
+            waveform=mode, started_utc=playing['started'], ended_utc=utc(), cancelled=cancelled,
+            audio_status=playing.get('audio_status', ''), underruns=playing.get('underruns', 0), truncation=playing.get('truncation', ''), script=draft['text'],
             cleanup_errors=[str(exc) for exc in failures],
             transmission_mark=draft.get('tx_mark'),
-            test=self.test, key_token=asdict(playing['token']) if playing['token'] else None)
+            test=self.test, key_token=asdict(playing['token']) if playing['token'] else None, **extra)
+        if not playing['preview']:
+            self.conversation.append(Turn(playing['started'], mode, self.contact.own_call, text=draft['text'],
+                                          sent=True, cancelled=cancelled))
         if not cancelled and not playing['preview'] and not playing.get('audio_status'):
             self.contact.sent(draft['kind'])
+            if draft['kind'] != 'cq':
+                self.last_sent_mode = mode
             self.tx_scripts.append(draft['text'])
-            if draft['kind'] not in ('cq', 'fill'):
+            if draft['kind'] not in ('cq', 'fill') and (not live or live.keyboard):
                 self.last_over = draft['kind'], draft.get('source_text', draft['text'])
             if draft['kind'] != 'cq':
                 self.history.append(dict(role='station', text=self.codec.dialogue_text(
@@ -782,15 +1221,41 @@ class Session:
             # A heard partner over or edit cancels it in the usual way. The
             # automatic computer pilot owns its own repeat scheduling.
             self.draft = draft if draft['kind'] == 'cq' and self.simulation is None else None
+        if transcribing:
+            history = self.history[-1] if not cancelled else None
+            index = len(self.tx_scripts) - 1
+            self._reader.submit(self._read_mic, live.recorded, self.conversation[-1], history, index, self.contact.partner)
         if failures:
             for extra in failures[1:]:
                 failures[0].add_note(str(extra))
             raise failures[0]
         return playing
 
+    def _read_mic(self, blocks, turn, history, index, partner):
+        try:
+            result = self.speech.request('transcribe', audio=np.concatenate(blocks).tolist(), rate=16000,
+                                         own_call=turn.call, partner=partner)
+            text = _trusted(result)['text'].strip()
+            if text:
+                turn.text = text
+                if history is not None:
+                    history['text'] = self.codec.dialogue_text(text, turn.call, partner)
+                    self.tx_scripts[index] = text
+        except Exception as exc:
+            self.events.put(dict(kind='notice', text=f'Could not transcribe microphone: {exc}'))
+        self.event('mic_transcript', waveform=turn.mode, started_utc=turn.utc,
+                   cancelled=turn.cancelled, script=turn.text)
+
     def replay_heard(self):
         if not self.latest or self.playing is not None:
             return
+        if self.speakers is not None:
+            if 'spectrum' in self.latest:
+                self.speakers.replay(self.latest['spectrum'])
+                return
+            if self.latest.get('waveform') in DIGITAL:
+                self.speakers.replay(self.latest['audio'])
+                return
         audio, rate = np.asarray(self.latest['audio'], np.float32), self.latest['rate']
         # Preview through the local speakers; it never uses the rig codec by default.
         previous = self.draft
@@ -822,21 +1287,29 @@ class Session:
             return
         self._end_candidate('disconnect', operator=operator, wait=True)
         heard = self.contact.copied
+        wave = self.mode(self.last_sent_mode or self.reply_mode())
         record = dict(call=self.contact.partner, report_sent=self.contact.report_sent,
             report_received=heard.report if heard else '', name=heard.name if heard else '',
             qth=heard.qth if heard else '', started_utc=self.contact_started, ended_utc=utc(),
-            frequency_hz=self.dial_hz, **self.waveform.logged(self.dial_hz),
+            frequency_hz=self.dial_hz, **wave.logged(self.dial_hz),
             test=self.test, edits=self.edits.copy())
         with (self.directory / 'contacts.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(record) + '\n')
         self.contacts.append(record)
         self._contact_logged = True
+        if wave.name in DIGITAL and self.dial_hz and not (self.test or self.replay or self.monitor):
+            from hfmodem.station.qsolog import QsoLog
+            log = QsoLog(self.directory / 'contacts.adi', self.contact.own_call, grid=self.cfg.station.grid)
+            log.start(record['call'], at=datetime.fromisoformat(self.contact_started))
+            log.commit(freq_hz=self.dial_hz, rst_sent=record['report_sent'], rst_rcvd=record['report_received'],
+                       **wave.logged(self.dial_hz))
 
     def close(self):
         if self._closed:
             return
         self._closed = True
         self.stop.set()
+        self.running = None
         failures = []
         def clean(action):
             try:
@@ -846,6 +1319,12 @@ class Session:
                 failures.append(exc)
                 return False
         clean(lambda: self.finish_playback(cancelled=True))
+        if self.filters:
+            clean(self.filters.restore)
+        if self.speakers is not None:
+            clean(self.speakers.close)
+        for client in self._maps():
+            clean(client.close)
         if self.rig is not None:
             if clean(self.rig.close):
                 self.rig = None
@@ -856,6 +1335,7 @@ class Session:
             clean(self.capture.close)
             audio_copy.withdraw(self)
         clean(self.cancel_draft)
+        clean(lambda: self._reader.shutdown(wait=False, cancel_futures=True))
         clean(lambda: self.executor.shutdown(wait=False, cancel_futures=True))
         if self.speech is not None:
             clean(self.speech.close)
@@ -873,12 +1353,12 @@ class Session:
 
 
 def model_hashes(settings, waveform='voice'):
-    from hfmodem.caracara.weights import place
     files = [Path(settings.language_model).expanduser()] if settings.language_backend == 'local' else []
     for directory in ((settings.recognition_model, settings.synthesis_model) if waveform != 'cw' else ()):
-        files.extend(p for p in Path(directory).expanduser().rglob('*') if p.is_file())
-    if waveform == 'freedv':
-        files.append(place(settings.freedv_nets))
+        if directory:
+            files.extend(p for p in Path(directory).expanduser().rglob('*') if p.is_file())
+    if waveform in DIGITAL:
+        files.extend(net_paths(settings, waveform).values())
     result = {}
     for path in files:
         if path.is_file():

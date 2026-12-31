@@ -12,9 +12,8 @@ sentinel scale — empirically around 5.6x ``max|LLR|``, so from ``max|LLR|`` of
 9e7. Restricted to ``t < 3`` the two implementations diverged above ~2e8, in 465 of 600
 adversarial trials.
 
-Nothing this receiver produces comes close: BW2300 feeds exactly +/-8.0, BW500 feeds
-``6*dv/median(|dv|)``, and the largest channel LLR measured across the real captures is
-12.0 — seven orders of magnitude of headroom. The guard stays unconditional anyway,
+Nothing this receiver produces comes close: BW2300 feeds exactly +/-8.0 and BW500
+never more than +/-20 — seven orders of magnitude of headroom. The guard stays unconditional anyway,
 because it costs one gather per trellis step and the alternative is a correctness
 argument that depends on the caller's dynamic range.
 

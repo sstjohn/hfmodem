@@ -113,19 +113,18 @@ def test_a_rigctl_nobody_can_find_refuses_at_construction(tmp_path, monkeypatch)
 
 def test_only_cat_commands_are_persistent_pipe_writes(fake_rig):
     rig, log = fake_rig
-    rig.set_freq(7103500)
     rig.set_mode("PKTUSB")
+    rig.set_freq(7103500)
     rig.ptt(True)
     rig.ptt(False)
     for _ in range(50):
         c = _cmds(log)
-        if f"PIPE M PKTUSB {FILTER_HZ}" in c and "F 7103500" in c:
+        if "F 7103500" in c:
             break
         time.sleep(0.02)
     assert "PIPE F 7103500" in c
-    assert f"PIPE M PKTUSB {FILTER_HZ}" in c
+    assert f"ONESHOT M PKTUSB {FILTER_HZ}" in c
     assert "PIPE T" not in c
-    # one long-lived process served them all — not a spawn per command
     assert rig._proc is not None and rig._proc.alive()
 
 
@@ -145,8 +144,8 @@ def test_set_mode_never_asks_for_the_rigs_default_width(fake_rig):
         if c.count("M PKTUSB") >= 2:
             break
         time.sleep(0.02)
-    assert f"PIPE M PKTUSB {FILTER_HZ}" in c
-    assert "PIPE M PKTUSB 2400" in c
+    assert f"ONESHOT M PKTUSB {FILTER_HZ}" in c
+    assert "ONESHOT M PKTUSB 2400" in c
     assert "M PKTUSB 0" not in c
 
 

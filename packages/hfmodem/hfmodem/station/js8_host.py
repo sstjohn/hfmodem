@@ -35,7 +35,8 @@ class Js8Host:
             self.emit('line', f'BUFFER {values[0]}')
         elif kind == 'heard':
             message, speed = values
-            self.report(message)
+            if self.report(message):
+                return
             self.emit('heard', dict(call=message.call, slot=None, bw=50, sn=round(message.snr_db), at=0.0,
                                     grid=message.grid, beacon=message.command == 'HEARTBEAT', status=speed.name))
         elif kind == 'say':

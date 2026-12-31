@@ -8,7 +8,7 @@ import threading
 import numpy as np
 import pytest
 
-from hfmodem.contact.chat_geometry import FORMS, TransmitForm
+from hfmodem.contact.chat_geometry import FORMS, TransmitForm, modem_caps
 from hfmodem.contact.chat_channels import Channel
 from hfmodem.contact.chat_roam import builtin
 from hfmodem.contact.vchat import Heard
@@ -63,12 +63,13 @@ class Arbiter(TxArbiter):
 
 
 @pytest.fixture
-def listener(monkeypatch):
+def listener(monkeypatch, request):
     audio = Audio()
     rig = SimpleNamespace(hz=0)
     rig.dial = lambda: rig.hz
     station = SimpleNamespace(audio=audio, rig=rig,
-                              cfg=SimpleNamespace(declared_power_w=None, listener=ListenerConfig(3.), station=Station()),
+                              cfg=SimpleNamespace(declared_power_w=None, station=Station(),
+                                                  listener=ListenerConfig(3., answer_bw=getattr(request, 'param', None))),
                               lanes={mode: SimpleNamespace(active=False) for mode in MODES})
     station.arbiter = Arbiter(audio, rig)
     commands = {mode: [] for mode in MODES}
@@ -82,11 +83,15 @@ def listener(monkeypatch):
     def tune(station, hz, *, retuned, **kwargs):
         station.rig.hz = hz
         retuned()
+        if report := kwargs.get('report_filter'):
+            report(3000)
         return {'verified': True}
     monkeypatch.setattr('hfmodem.station.listener.tune', tune)
     monkeypatch.setattr('hfmodem.station.listener.busy.is_busy', lambda *a, **kw: (False, [], -1.))
     warnings = []
     item = Listener(station, hosts, mycall='W9SSJ', warn=warnings.append, clock=lambda: 10.)
+    item.channel = builtin('vchat20')
+    item.caps = modem_caps(item.channel)
     item.commands, item.events, item.resets, item.warnings = commands, events, resets, warnings
     yield item
     item.close()
@@ -94,6 +99,28 @@ def listener(monkeypatch):
 
 
 BURST = Burst(np.ones(120, np.float32), 12000)
+
+
+def test_js8_announcement_records_keying_and_reports_a_card_miss(listener, monkeypatch):
+    from hfmodem.station.arbiter import MissedIndex
+    keys = []
+    station = listener.station
+    station.audio.sample_now = lambda: 48000
+    station.slot_key = lambda at, due: keys.append((at, due))
+    burst = replace(BURST, at=72000)
+    channel = builtin('varac40')
+    listener.send('js8', channel, 11, burst)
+    request, = station.arbiter.requests
+    request.on_ptt(True)
+    request.on_ptt(False)
+    assert len(keys) == 1 and keys[0][0] == 72000
+
+    def miss(request):
+        raise MissedIndex("missed", 1200)
+
+    monkeypatch.setattr(station.arbiter, 'submit', miss)
+    with pytest.raises(MissedIndex, match='too late by 25 ms'):
+        listener.send('js8', channel, 11, burst)
 
 
 def test_enter_caps_every_modem_and_keeps_all_lanes_live(listener):
@@ -105,13 +132,61 @@ def test_enter_caps_every_modem_and_keeps_all_lanes_live(listener):
                                  'pactor': ['CONTYPE 0', 'MYLEVEL 1'],
                                  'ardop': ['LISTEN FALSE', 'ARQBW 500MAX'],
                                  'mercury': ['LISTEN OFF', 'BW500'], 'data2g': ['LISTEN OFF', 'BW500'],
-                                 'ion': ['LISTEN OFF'],
+                                 'ion': ['LISTEN OFF'], 'modem73': ['LISTEN OFF'], 'ohf2800': ['LISTEN OFF', 'BW500'],
                                  'js8': ['LISTEN FALSE'], 'rpr': ['LISTEN OFF', 'BW500'],
                                  'packet': ['LISTEN OFF', 'BW500'],
-                                 'sitor': ['LISTEN FALSE']}
+                                 'sitor': ['LISTEN FALSE'], 'sabir': ['LISTEN FALSE', 'BW500']}
     assert set(listener.resets) == set(MODES)
     assert not listener.station.arbiter.parked
     assert set(listener.station.lanes) == set(MODES)
+
+
+@pytest.mark.parametrize('listener', [500, 2300], indirect=True)
+def test_every_answer_on_a_wide_channel(listener):
+    from hfmodem.station.listener import Service
+    listener.register(Service('chat', lambda link: None))
+    limit = listener.config.answer_bw
+    wide = replace(builtin('pchat20'), slot_width_hz=3000, spacing_hz=3000)
+    listener.enter(wide)
+    assert listener.caps == {
+        'vara': 'BW2750', 'pactor': 2, 'ion': None, 'modem73': None, 'ohf2800': 'BW500', 'js8': 50,
+        'rpr': 'BW500', 'packet': 'BW500', 'sitor': 500,
+        'ardop': '500MAX' if limit == 500 else '2000MAX',
+        'mercury': f'BW{limit}', 'data2g': f'BW{limit}', 'aether': f'BW{limit}',
+        'sabir': 'BW500' if limit == 500 else 'BW1500'}
+    assert f'BW2750MAX{limit}' in listener.commands['vara']
+    assert 'MYLEVEL 2' in listener.commands['pactor']
+    assert 'ARQBW ' + listener.caps['ardop'] in listener.commands['ardop']
+    assert listener.caps['sabir'] in listener.commands['sabir']
+    restarted = []
+    listener.add('sabir', Host(restarted.append, lambda: ()))
+    assert restarted[0] == listener.caps['sabir']
+    listener.answer(False)
+    listener.answer(True)
+    listener.enter(builtin('vchat40'))
+    assert listener.caps['pactor'] == 2
+    assert listener.caps['ardop'] == '500MAX'
+    assert listener._armed == {mode: mode not in ('ion', 'modem73') for mode in listener.hosts}
+    assert 'LISTEN ON' not in listener.commands['ion']
+    assert 'LISTEN ON' not in listener.commands['modem73']
+    assert len([line for line in listener.warnings if 'MODEM73' in line]) == 1
+    assert len([line for line in listener.warnings if 'Ion HF' in line]) == 1
+
+
+@pytest.mark.parametrize('listener', [2300], indirect=True)
+def test_narrower_settings_and_band_rules_still_apply(listener):
+    from hfmodem.core.config import ProtocolConfig
+    cfg = listener.station.cfg
+    cfg.protocols = {'ardop': ProtocolConfig(bandwidth='500MAX'), 'mercury': ProtocolConfig(bandwidth='500'),
+                     'pactor': ProtocolConfig(options={'mylevel': 1})}
+    cfg.profile, cfg.control = profile('part97', licence='extra'), Control.AUTOMATIC
+    listener.vara_bandwidth = 2750
+    listener.enter(builtin('pchat40'))
+    assert listener.caps['ardop'] == '500MAX' and listener.caps['mercury'] == 'BW500'
+    assert listener.caps['pactor'] == 1
+    listener._tune(7_103_000, 500)
+    listener._tune(7_102_000, 500)
+    assert listener.commands['vara'][-2:] == ['BW2750MAX500', 'BW2750MAX2300']
 
 
 def test_ardop_2400_is_explicit_and_the_agreed_width_is_shown(listener):
@@ -133,8 +208,8 @@ def test_a_wide_channel_lifts_the_level_a_narrow_one_set(listener):
     assert listener.enter(builtin('pchat40')) == ()
     assert listener.commands['pactor'][-1] == 'MYLEVEL 4'
     assert listener.caps == {'vara': 'BW2300', 'pactor': 4, 'ardop': '2000MAX', 'mercury': 'BW2300',
-                             'data2g': 'BW1200', 'aether': 'BW500', 'ion': None, 'js8': 50, 'rpr': 'BW500',
-                             'packet': 'BW500', 'sitor': 500}
+                             'data2g': 'BW1200', 'aether': 'BW500', 'ion': None, 'modem73': None, 'ohf2800': 'BW500', 'js8': 50, 'rpr': 'BW500',
+                             'packet': 'BW500', 'sitor': 500, 'sabir': 'BW1500'}
 
 
 @pytest.mark.parametrize('dial, control, power, limit', [
@@ -217,12 +292,12 @@ def test_override_warns_before_keying_on_busy_extent(listener, monkeypatch):
     listener.warn = warning
     result = listener.send('p1-unproto-100', channel, 0, BURST, override=True)
     assert result.end == 1 and len(result.warnings) == 1
-    assert result.warnings[0] == 'heard something on 1325-1675 Hz, 4 dB over the busy level; sending anyway'
+    assert result.warnings[0] == 'heard something on 1305-1695 Hz, 4 dB over the busy level; sending anyway'
 
 
 @pytest.mark.parametrize('seconds, said', [
-    (1, "haven't listened on 1325-1675 Hz long enough yet; not sent"),
-    (4, 'the receiver is silent, so 1325-1675 Hz was not measured; not sent')])
+    (1, "haven't listened on 1305-1695 Hz long enough yet; not sent"),
+    (4, 'the receiver is silent, so 1305-1695 Hz was not measured; not sent')])
 def test_a_channel_with_nothing_measured_says_why(listener, monkeypatch, seconds, said):
     channel = builtin('varac40')
     monkeypatch.setattr('hfmodem.station.listener.busy.is_busy', lambda *a, **kw: (True, [], 0.))
@@ -316,3 +391,43 @@ def test_others_a_modem_hears_make_the_channel_busy_for_every_mode(listener, mon
     assert listener.occupied(form) is None
     listener.hosts['data2g'] = replace(listener.hosts['data2g'], others_on=lambda: True)
     assert listener.occupied(form) == 0.
+
+
+@pytest.mark.parametrize('service,call', [('chat', 'W9SSJ-1'), ('bbs', 'W9SSJ-2'), ('mail', 'W9SSJ-3'),
+                                         ('radiopost', 'W9SSJ-5'), ('office', 'W9SSJ')])
+def test_call_during_scan_boundary(listener, service, call):
+    from hfmodem.station.listener import Service
+    for lane in listener.station.lanes.values():
+        lane.hearing = False
+    seen = []
+    name = 'radiopost' if service == 'office' else service
+    listener.table[call] = name
+    listener.register(Service(name, seen.append))
+    def command(line):
+        if line == 'LISTEN OFF' and not seen:
+            listener.events['vara'].append(('line', f'CONNECTED N0ABC {call} 500'))
+    listener.hosts['vara'] = replace(listener.hosts['vara'], command=command)
+    assert not listener.suspend(lambda: False)
+    assert seen and seen[0].service == name and seen[0].called == call
+    assert not listener.suspend(lambda: False)
+    listener.events['vara'].append(('line', 'DISCONNECTED'))
+    assert listener.suspend(lambda: False)
+    assert not any(listener._armed.values())
+    listener.resume()
+    assert all(listener._armed.values())
+
+
+def test_pending_frame_and_unsettled_mail_hold_the_dial(listener):
+    from hfmodem.station.listener import Service
+    for lane in listener.station.lanes.values():
+        lane.hearing = False
+    saving = False
+    listener.register(Service('mail', lambda link: None, busy=lambda: saving))
+    listener.events['ardop'].append(('line', 'PENDING'))
+    assert not listener.suspend(lambda: False)
+    listener.events['ardop'].append(('line', 'CANCELPENDING'))
+    saving = True
+    assert not listener.suspend(lambda: False)
+    saving = False
+    assert listener.suspend(lambda: False)
+    listener.resume()

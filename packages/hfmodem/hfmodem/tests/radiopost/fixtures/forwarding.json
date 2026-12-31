@@ -1,0 +1,1395 @@
+{
+  "radiopost_vectors": "Forwarding: placements, session records, and the post office's side",
+  "format": 1,
+  "specs": {
+    "RP-7": "§3, §4, §5, §6",
+    "RP-5": "§5.6, §5.8"
+  },
+  "made_by": "tools/vectors/make.py",
+  "rule": "A placement made from `placement_body` with radiopost.org's key is exactly `placement_hex`; a gateway checking a placement case with `me` and `now`, and the post office keys of keys.json, returns `expect` (RP-7 §4.3). A record's ID is SHA-256 of its statement, cut to 12 bytes (RP-7 §3.1). A partner (`me`) holding the credentials `held_hex` and checking a PROOF case from `caller` returns `expect` (RP-7 §3.2, §3.3). A station of `country` may publish or call in a window whose signal occupies `occupied_hz` when `expect` is true (RP-7 §5, §5.1). A cut-off gateway in `calling`'s window at `now`, knowing `partners`, sends it its records when `expect` is true (RP-7 §5, §6.2). The post office's exchanges read as in api-exchanges.json: `post_office` is the day Atlanta is cut off, and `placing` a gateway counted cut off only once it has polled while the post office places items at it (RP-7 §4.1), both with every user's `usual_gateways` emptied first in `placing`.",
+  "context": {
+    "cut_off_at": 1794471300,
+    "cut_off_after_s": 900,
+    "route": {
+      "users_at": [
+        "N2CALL-5",
+        "KK4ODA-1"
+      ],
+      "via": "N1CALL-10"
+    },
+    "window": {
+      "channel": {
+        "dial_hz": 7101000,
+        "mode": "USB",
+        "modem": "aether",
+        "bandwidth_hz": 2300,
+        "occupied_hz": [
+          7101240,
+          7103760
+        ]
+      },
+      "every_s": 3600,
+      "at_s": 900,
+      "length_s": 600
+    },
+    "gateways": {
+      "N2CALL-5": "eoc@radiopost.org's gateway, holds copies, cut off",
+      "N1CALL-10": "hampost.org's gateway, online, takes calls from partners in its window: its record in hampost.org's gateway list, which radiopost.org holds (RP-5 §4.4)"
+    },
+    "usual_gateways": {
+      "facundo@radiopost.org": [
+        "KK4ODA-1",
+        "N2CALL-5"
+      ],
+      "shelter3@radiopost.org": [
+        "N2CALL-5"
+      ]
+    }
+  },
+  "placement": {
+    "for": "ana-to-shelter3, #501 for shelter3@radiopost.org, at N2CALL-5",
+    "placement_body": "{1: 1, 2: \"shelter3@radiopost.org\", 3: 501, 4: h'9ba127c362f68fb493524315', 5: \"N2CALL-5\", 6: 1795087200}",
+    "payload_hex": "a6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684e3243414c4c2d35061a6afedb60",
+    "protected_hex": "a201320444fbbd5f5c",
+    "to_be_signed_hex": "846a5369676e61747572653149a201320444fbbd5f5c56526164696f506f73742d706c6163656d656e742d7631583da6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684e3243414c4c2d35061a6afedb60",
+    "signature_hex": "7ce84da034df22dc37ef83b1e0606b05c252ef8061e2c1d17f3c7ff9d1ba5fcdac83241ee62879537f0407f84595ad37052091e859665e0c51fac6a492b21b03",
+    "placement_hex": "8449a201320444fbbd5f5ca0583da6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684e3243414c4c2d35061a6afedb6058407ce84da034df22dc37ef83b1e0606b05c252ef8061e2c1d17f3c7ff9d1ba5fcdac83241ee62879537f0407f84595ad37052091e859665e0c51fac6a492b21b03"
+  },
+  "placement_cases": [
+    {
+      "what": "as placed, checked by N2CALL-5 in session-04",
+      "placement_hex": "8449a201320444fbbd5f5ca0583da6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684e3243414c4c2d35061a6afedb6058407ce84da034df22dc37ef83b1e0606b05c252ef8061e2c1d17f3c7ff9d1ba5fcdac83241ee62879537f0407f84595ad37052091e859665e0c51fac6a492b21b03",
+      "content_id_hex": "9ba127c362f68fb493524315",
+      "me": "N2CALL-5",
+      "now": 1794492920,
+      "expect": "ok"
+    },
+    {
+      "what": "signed by a key radiopost.org does not have",
+      "placement_hex": "8449a20132044484219d00a0583da6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684e3243414c4c2d35061a6afedb605840a2fd14df5a8807b34c434ff1397b4f0b55596414dade5baf4422dfd710abf72b10ece8986970ed9301f3ee173cf3454f30583159b46847724c8dde1a36a6f803",
+      "content_id_hex": "9ba127c362f68fb493524315",
+      "me": "N2CALL-5",
+      "now": 1794492920,
+      "expect": "signature-invalid"
+    },
+    {
+      "what": "its signature changed",
+      "placement_hex": "8449a201320444fbbd5f5ca0583da6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684e3243414c4c2d35061a6afedb6058407ce84da034df22dc37ef83b1e0606b05c252ef8061e2c1d17f3c7ff9d1ba5fcdac83241ee62879537f0407f84595ad37052091e859665e0c51fac6a492b21b02",
+      "content_id_hex": "9ba127c362f68fb493524315",
+      "me": "N2CALL-5",
+      "now": 1794492920,
+      "expect": "signature-invalid"
+    },
+    {
+      "what": "its header naming another key of radiopost.org",
+      "placement_hex": "8449a2013204445534b9dfa0583da6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684e3243414c4c2d35061a6afedb60584059827bf88903cc0f8b7a5bf4a426c8290474e7e79188bb754587c3c1172d55f70313ac0b2859b375b08008c810f8590f4d8e004e3a43ebefaf6869e7aa641205",
+      "content_id_hex": "9ba127c362f68fb493524315",
+      "me": "N2CALL-5",
+      "now": 1794492920,
+      "expect": "signature-invalid"
+    },
+    {
+      "what": "for another gateway",
+      "placement_hex": "8449a201320444fbbd5f5ca0583da6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684b4b344f44412d31061a6afedb605840993950520ff41871ac8c961ebba0e064004b9e2f7a2dd7a344ac8edb44a43de9a400bcfc9bb1b1a23e63c2ca721adf4ac6e6c7b647dce8932b582f488a2a5b07",
+      "content_id_hex": "9ba127c362f68fb493524315",
+      "me": "N2CALL-5",
+      "now": 1794492920,
+      "expect": "not-authorized"
+    },
+    {
+      "what": "for another message",
+      "placement_hex": "8449a201320444fbbd5f5ca0583da6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684e3243414c4c2d35061a6afedb6058407ce84da034df22dc37ef83b1e0606b05c252ef8061e2c1d17f3c7ff9d1ba5fcdac83241ee62879537f0407f84595ad37052091e859665e0c51fac6a492b21b03",
+      "content_id_hex": "13ec505a3b6461bfc60bf972",
+      "me": "N2CALL-5",
+      "now": 1794492920,
+      "expect": "not-authorized"
+    },
+    {
+      "what": "past its `expires`",
+      "placement_hex": "8449a201320444fbbd5f5ca0583da6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684e3243414c4c2d35061a6afedb6058407ce84da034df22dc37ef83b1e0606b05c252ef8061e2c1d17f3c7ff9d1ba5fcdac83241ee62879537f0407f84595ad37052091e859665e0c51fac6a492b21b03",
+      "content_id_hex": "9ba127c362f68fb493524315",
+      "me": "N2CALL-5",
+      "now": 1795087200,
+      "expect": "refused-by-policy"
+    },
+    {
+      "what": "not a placement",
+      "placement_hex": "81583da6010102767368656c7465723340726164696f706f73742e6f7267031901f5044c9ba127c362f68fb49352431505684e3243414c4c2d35061a6afedb60",
+      "content_id_hex": "9ba127c362f68fb493524315",
+      "me": "N2CALL-5",
+      "now": 1794492920,
+      "expect": "malformed"
+    }
+  ],
+  "records": [
+    {
+      "messages": [
+        "shelter3-to-ana"
+      ],
+      "record_id_hex": "169de1be6025f6fb2e78f81b",
+      "proof": {
+        "name": "PROOF",
+        "diagnostic": "{0: 11, 1: h'8449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f76920479306', 2: h'a601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34', 3: h'd0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805', 4: 1794478535, 5: h'fc949b0e8f422b1a', 6: [\"N2CALL-5\"]}",
+        "pdu_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d35",
+        "frame_hex": "0159a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d35"
+      }
+    },
+    {
+      "messages": [],
+      "record_id_hex": "81208e0a071b9326b7af3705",
+      "proof": {
+        "name": "PROOF",
+        "diagnostic": "{0: 11, 1: h'8449a201320444fbbd5f5ca05857a80101021904110375666163756e646f40726164696f706f73742e6f726704664b4b344f4441055820e347cd11cf869b305668e5ff8fc5378b6827f479a18c2a1998f6d4e84a19c641061a6ae68100071a6b5d280009035840d4dc677b4c7a7c66becd5ea2a68a53ee397ea7922febdfbaee0c16af4678ceee9ae175d725834e59de40d313733256d89cd933ab3fac14273f55f899fc08070a', 2: h'a60175666163756e646f40726164696f706f73742e6f726702664b4b344f444103684e3243414c4c2d35041a6af598aa0548512bfd771fc375050680', 3: h'7021a6c8b9b53efa53cd796a6c0a32d53f7a8a8b10496125c8333cf0789c52c7279ffe3a66eda17ee972f7b8d37ce6692a0857ae8209f1f50ed7781ecd3af90f', 4: 1794480328, 5: h'281ef218cf31bd3e', 6: [\"N2CALL-5\"], 7: [421]}",
+        "pdu_hex": "a8000b0158a78449a201320444fbbd5f5ca05857a80101021904110375666163756e646f40726164696f706f73742e6f726704664b4b344f4441055820e347cd11cf869b305668e5ff8fc5378b6827f479a18c2a1998f6d4e84a19c641061a6ae68100071a6b5d280009035840d4dc677b4c7a7c66becd5ea2a68a53ee397ea7922febdfbaee0c16af4678ceee9ae175d725834e59de40d313733256d89cd933ab3fac14273f55f899fc08070a02583ca60175666163756e646f40726164696f706f73742e6f726702664b4b344f444103684e3243414c4c2d35041a6af598aa0548512bfd771fc3750506800358407021a6c8b9b53efa53cd796a6c0a32d53f7a8a8b10496125c8333cf0789c52c7279ffe3a66eda17ee972f7b8d37ce6692a0857ae8209f1f50ed7781ecd3af90f041a6af598c80548281ef218cf31bd3e0681684e3243414c4c2d3507811901a5",
+        "frame_hex": "014fa8000b0158a78449a201320444fbbd5f5ca05857a80101021904110375666163756e646f40726164696f706f73742e6f726704664b4b344f4441055820e347cd11cf869b305668e5ff8fc5378b6827f479a18c2a1998f6d4e84a19c641061a6ae68100071a6b5d280009035840d4dc677b4c7a7c66becd5ea2a68a53ee397ea7922febdfbaee0c16af4678ceee9ae175d725834e59de40d313733256d89cd933ab3fac14273f55f899fc08070a02583ca60175666163756e646f40726164696f706f73742e6f726702664b4b344f444103684e3243414c4c2d35041a6af598aa0548512bfd771fc3750506800358407021a6c8b9b53efa53cd796a6c0a32d53f7a8a8b10496125c8333cf0789c52c7279ffe3a66eda17ee972f7b8d37ce6692a0857ae8209f1f50ed7781ecd3af90f041a6af598c80548281ef218cf31bd3e0681684e3243414c4c2d3507811901a5"
+      }
+    }
+  ],
+  "proof_cases": [
+    {
+      "what": "Shelter 3's record, as N2CALL-5 sends it",
+      "proof_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d35",
+      "caller": "N2CALL-5",
+      "me": "N1CALL-10",
+      "held_hex": [],
+      "expect": "ok"
+    },
+    {
+      "what": "Facundo's record, a pickup only",
+      "proof_hex": "a8000b0158a78449a201320444fbbd5f5ca05857a80101021904110375666163756e646f40726164696f706f73742e6f726704664b4b344f4441055820e347cd11cf869b305668e5ff8fc5378b6827f479a18c2a1998f6d4e84a19c641061a6ae68100071a6b5d280009035840d4dc677b4c7a7c66becd5ea2a68a53ee397ea7922febdfbaee0c16af4678ceee9ae175d725834e59de40d313733256d89cd933ab3fac14273f55f899fc08070a02583ca60175666163756e646f40726164696f706f73742e6f726702664b4b344f444103684e3243414c4c2d35041a6af598aa0548512bfd771fc3750506800358407021a6c8b9b53efa53cd796a6c0a32d53f7a8a8b10496125c8333cf0789c52c7279ffe3a66eda17ee972f7b8d37ce6692a0857ae8209f1f50ed7781ecd3af90f041a6af598c80548281ef218cf31bd3e0681684e3243414c4c2d3507811901a5",
+      "caller": "N2CALL-5",
+      "me": "N1CALL-10",
+      "held_hex": [],
+      "expect": "ok"
+    },
+    {
+      "what": "a path that does not start at the gateway the user called",
+      "proof_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0682684b4b344f44412d31684e3243414c4c2d35",
+      "caller": "N2CALL-5",
+      "me": "N1CALL-10",
+      "held_hex": [],
+      "expect": "refused-by-policy"
+    },
+    {
+      "what": "a path that does not end at the caller",
+      "proof_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d35",
+      "caller": "KK4ODA-1",
+      "me": "N1CALL-10",
+      "held_hex": [],
+      "expect": "refused-by-policy"
+    },
+    {
+      "what": "a path through the partner already: a loop",
+      "proof_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0683684e3243414c4c2d35694e3143414c4c2d3130684e3243414c4c2d35",
+      "caller": "N2CALL-5",
+      "me": "N1CALL-10",
+      "held_hex": [],
+      "expect": "refused-by-policy"
+    },
+    {
+      "what": "a path of nine gateways",
+      "proof_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0689684e3243414c4c2d35684e3443414c4c2d31684e3543414c4c2d31684e3643414c4c2d31684e3743414c4c2d31684e3843414c4c2d31684e3943414c4c2d31694e313043414c4c2d31684e3243414c4c2d35",
+      "caller": "N2CALL-5",
+      "me": "N1CALL-10",
+      "held_hex": [],
+      "expect": "refused-by-policy"
+    },
+    {
+      "what": "the statement changed after signing",
+      "proof_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602583da601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d0680035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d35",
+      "caller": "N2CALL-5",
+      "me": "N1CALL-10",
+      "held_hex": [],
+      "expect": "signature-invalid"
+    },
+    {
+      "what": "Facundo's record by his credential's hash, which N1CALL-10 holds",
+      "proof_hex": "a8000b02583ca60175666163756e646f40726164696f706f73742e6f726702664b4b344f444103684e3243414c4c2d35041a6af598aa0548512bfd771fc3750506800358407021a6c8b9b53efa53cd796a6c0a32d53f7a8a8b10496125c8333cf0789c52c7279ffe3a66eda17ee972f7b8d37ce6692a0857ae8209f1f50ed7781ecd3af90f041a6af598c80548281ef218cf31bd3e0681684e3243414c4c2d3507811901a50948d21cff6d59fbe651",
+      "caller": "N2CALL-5",
+      "me": "N1CALL-10",
+      "held_hex": [
+        "8449a201320444fbbd5f5ca05857a80101021904110375666163756e646f40726164696f706f73742e6f726704664b4b344f4441055820e347cd11cf869b305668e5ff8fc5378b6827f479a18c2a1998f6d4e84a19c641061a6ae68100071a6b5d280009035840d4dc677b4c7a7c66becd5ea2a68a53ee397ea7922febdfbaee0c16af4678ceee9ae175d725834e59de40d313733256d89cd933ab3fac14273f55f899fc08070a"
+      ],
+      "expect": "ok"
+    },
+    {
+      "what": "Shelter 3's record by hash, after a PROOF with its credential",
+      "proof_hex": "a7000b02584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d350948cac333cf03edbc45",
+      "caller": "N2CALL-5",
+      "me": "N1CALL-10",
+      "held_hex": [
+        "8449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f76920479306"
+      ],
+      "expect": "ok"
+    },
+    {
+      "what": "Shelter 3's record by a hash N1CALL-10 does not hold",
+      "proof_hex": "a7000b02584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d350948cac333cf03edbc45",
+      "caller": "N2CALL-5",
+      "me": "N1CALL-10",
+      "held_hex": [],
+      "expect": "credential-required"
+    },
+    {
+      "what": "both the credential and its hash",
+      "proof_hex": "a8000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d350948cac333cf03edbc45",
+      "caller": "N2CALL-5",
+      "me": "N1CALL-10",
+      "held_hex": [],
+      "expect": "malformed"
+    }
+  ],
+  "window_cases": [
+    {
+      "what": "N1CALL-10's window: 7.101 MHz, Aether 2 300 Hz",
+      "occupied_hz": [
+        7101240,
+        7103760
+      ],
+      "country": "US",
+      "expect": true
+    },
+    {
+      "what": "7.103 MHz: the signal runs past 7.105",
+      "occupied_hz": [
+        7103240,
+        7105760
+      ],
+      "country": "US",
+      "expect": false
+    },
+    {
+      "what": "3.590 MHz, Aether 500 Hz",
+      "occupied_hz": [
+        3591143,
+        3591857
+      ],
+      "country": "US",
+      "expect": true
+    },
+    {
+      "what": "14.0975 MHz: across the beacons at 14.100",
+      "occupied_hz": [
+        14097740,
+        14100260
+      ],
+      "country": "US",
+      "expect": false
+    },
+    {
+      "what": "14.101 MHz, above the beacons",
+      "occupied_hz": [
+        14101240,
+        14103760
+      ],
+      "country": "US",
+      "expect": true
+    },
+    {
+      "what": "60 m, 5.357 MHz: no automatic control",
+      "occupied_hz": [
+        5357240,
+        5359760
+      ],
+      "country": "US",
+      "expect": false
+    },
+    {
+      "what": "6 m, 50.690 MHz",
+      "occupied_hz": [
+        50690240,
+        50692760
+      ],
+      "country": "US",
+      "expect": true
+    },
+    {
+      "what": "6 m, 50.050 MHz: CW only below 50.1",
+      "occupied_hz": [
+        50050240,
+        50052760
+      ],
+      "country": "US",
+      "expect": false
+    },
+    {
+      "what": "exactly 7.100 to 7.105 MHz: the ends count",
+      "occupied_hz": [
+        7100000,
+        7105000
+      ],
+      "country": "US",
+      "expect": true
+    },
+    {
+      "what": "one hertz past 3.600 MHz",
+      "occupied_hz": [
+        3597600,
+        3600001
+      ],
+      "country": "US",
+      "expect": false
+    },
+    {
+      "what": "7.101 MHz from a country with no table here",
+      "occupied_hz": [
+        7101240,
+        7103760
+      ],
+      "country": "CA",
+      "expect": false
+    },
+    {
+      "what": "2 m, 145.010 MHz, a 25 kHz FM channel",
+      "occupied_hz": [
+        144997500,
+        145022500
+      ],
+      "country": "US",
+      "expect": true
+    },
+    {
+      "what": "2 m, 144.050 MHz: no data below 144.1",
+      "occupied_hz": [
+        144037500,
+        144062500
+      ],
+      "country": "US",
+      "expect": false
+    },
+    {
+      "what": "2 m, 147.995 MHz: the channel runs past 148.0",
+      "occupied_hz": [
+        147982500,
+        148007500
+      ],
+      "country": "US",
+      "expect": false
+    },
+    {
+      "what": "1.25 m, 223.500 MHz",
+      "occupied_hz": [
+        223487500,
+        223512500
+      ],
+      "country": "US",
+      "expect": true
+    },
+    {
+      "what": "1.25 m, 219.500 MHz: point-to-point forwarding stations only",
+      "occupied_hz": [
+        219487500,
+        219512500
+      ],
+      "country": "US",
+      "expect": false
+    },
+    {
+      "what": "70 cm, 441.000 MHz, a 12.5 kHz FM channel",
+      "occupied_hz": [
+        440993750,
+        441006250
+      ],
+      "country": "US",
+      "expect": true
+    },
+    {
+      "what": "70 cm, 425.000 MHz: not north of Line A, so left out",
+      "occupied_hz": [
+        424987500,
+        425012500
+      ],
+      "country": "US",
+      "expect": false
+    },
+    {
+      "what": "70 cm, 430.000 MHz: the channel straddles 430",
+      "occupied_hz": [
+        429987500,
+        430012500
+      ],
+      "country": "US",
+      "expect": false
+    }
+  ],
+  "segments": {
+    "US": [
+      [
+        3585000,
+        3600000
+      ],
+      [
+        7100000,
+        7105000
+      ],
+      [
+        10140000,
+        10150000
+      ],
+      [
+        14095000,
+        14099500
+      ],
+      [
+        14100500,
+        14112000
+      ],
+      [
+        18105000,
+        18110000
+      ],
+      [
+        21090000,
+        21100000
+      ],
+      [
+        24925000,
+        24930000
+      ],
+      [
+        28120000,
+        28189000
+      ],
+      [
+        50100000,
+        54000000
+      ],
+      [
+        144100000,
+        148000000
+      ],
+      [
+        222000000,
+        225000000
+      ],
+      [
+        430000000,
+        450000000
+      ]
+    ],
+    "rule": "47 CFR §97.221(b), §97.305(c); RP-7 §5.1"
+  },
+  "partner_cases": [
+    {
+      "what": "N1CALL-10, which said `online` true",
+      "calling": "N1CALL-10",
+      "now": 1794492960,
+      "partners": {
+        "N1CALL-10": {
+          "window": {
+            "channel": {
+              "dial_hz": 7101000,
+              "mode": "USB",
+              "modem": "aether",
+              "bandwidth_hz": 2300,
+              "occupied_hz": [
+                7101240,
+                7103760
+              ]
+            },
+            "every_s": 3600,
+            "at_s": 900,
+            "length_s": 600
+          },
+          "online": true
+        },
+        "N4CALL-2": {
+          "window": {
+            "every_s": 3600,
+            "at_s": 2700,
+            "length_s": 600
+          },
+          "online": false
+        }
+      },
+      "expect": true
+    },
+    {
+      "what": "N4CALL-2, cut off; N1CALL-10, online, opens in 29 minutes",
+      "calling": "N4CALL-2",
+      "now": 1794494760,
+      "partners": {
+        "N1CALL-10": {
+          "window": {
+            "channel": {
+              "dial_hz": 7101000,
+              "mode": "USB",
+              "modem": "aether",
+              "bandwidth_hz": 2300,
+              "occupied_hz": [
+                7101240,
+                7103760
+              ]
+            },
+            "every_s": 3600,
+            "at_s": 900,
+            "length_s": 600
+          },
+          "online": true
+        },
+        "N4CALL-2": {
+          "window": {
+            "every_s": 3600,
+            "at_s": 2700,
+            "length_s": 600
+          },
+          "online": false
+        }
+      },
+      "expect": false
+    },
+    {
+      "what": "N4CALL-2, cut off; N1CALL-10 cut off too",
+      "calling": "N4CALL-2",
+      "now": 1794494760,
+      "partners": {
+        "N1CALL-10": {
+          "window": {
+            "channel": {
+              "dial_hz": 7101000,
+              "mode": "USB",
+              "modem": "aether",
+              "bandwidth_hz": 2300,
+              "occupied_hz": [
+                7101240,
+                7103760
+              ]
+            },
+            "every_s": 3600,
+            "at_s": 900,
+            "length_s": 600
+          },
+          "online": false
+        },
+        "N4CALL-2": {
+          "window": {
+            "every_s": 3600,
+            "at_s": 2700,
+            "length_s": 600
+          },
+          "online": false
+        }
+      },
+      "expect": true
+    },
+    {
+      "what": "N4CALL-2, never called; N1CALL-10, online, opens in 29 minutes",
+      "calling": "N4CALL-2",
+      "now": 1794494760,
+      "partners": {
+        "N1CALL-10": {
+          "window": {
+            "channel": {
+              "dial_hz": 7101000,
+              "mode": "USB",
+              "modem": "aether",
+              "bandwidth_hz": 2300,
+              "occupied_hz": [
+                7101240,
+                7103760
+              ]
+            },
+            "every_s": 3600,
+            "at_s": 900,
+            "length_s": 600
+          },
+          "online": true
+        },
+        "N4CALL-2": {
+          "window": {
+            "every_s": 3600,
+            "at_s": 2700,
+            "length_s": 600
+          }
+        }
+      },
+      "expect": true
+    },
+    {
+      "what": "N4CALL-2, cut off; N1CALL-10 never called",
+      "calling": "N4CALL-2",
+      "now": 1794494760,
+      "partners": {
+        "N1CALL-10": {
+          "window": {
+            "channel": {
+              "dial_hz": 7101000,
+              "mode": "USB",
+              "modem": "aether",
+              "bandwidth_hz": 2300,
+              "occupied_hz": [
+                7101240,
+                7103760
+              ]
+            },
+            "every_s": 3600,
+            "at_s": 900,
+            "length_s": 600
+          }
+        },
+        "N4CALL-2": {
+          "window": {
+            "every_s": 3600,
+            "at_s": 2700,
+            "length_s": 600
+          },
+          "online": false
+        }
+      },
+      "expect": true
+    },
+    {
+      "what": "N4CALL-2, cut off; W4CALL-1, online, opens in exactly an hour",
+      "calling": "N4CALL-2",
+      "now": 1794494760,
+      "partners": {
+        "N4CALL-2": {
+          "window": {
+            "every_s": 3600,
+            "at_s": 2700,
+            "length_s": 600
+          },
+          "online": false
+        },
+        "W4CALL-1": {
+          "window": {
+            "every_s": 14400,
+            "at_s": 13560,
+            "length_s": 1200
+          },
+          "online": true
+        }
+      },
+      "expect": false
+    },
+    {
+      "what": "N4CALL-2, cut off; W4CALL-1, online, opens in 61 minutes",
+      "calling": "N4CALL-2",
+      "now": 1794494760,
+      "partners": {
+        "N4CALL-2": {
+          "window": {
+            "every_s": 3600,
+            "at_s": 2700,
+            "length_s": 600
+          },
+          "online": false
+        },
+        "W4CALL-1": {
+          "window": {
+            "every_s": 14400,
+            "at_s": 13620,
+            "length_s": 1200
+          },
+          "online": true
+        }
+      },
+      "expect": true
+    },
+    {
+      "what": "N4CALL-2, cut off; W4CALL-1, online, opened 5 minutes ago",
+      "calling": "N4CALL-2",
+      "now": 1794494760,
+      "partners": {
+        "N4CALL-2": {
+          "window": {
+            "every_s": 3600,
+            "at_s": 2700,
+            "length_s": 600
+          },
+          "online": false
+        },
+        "W4CALL-1": {
+          "window": {
+            "every_s": 14400,
+            "at_s": 9660,
+            "length_s": 1200
+          },
+          "online": true
+        }
+      },
+      "expect": false
+    }
+  ],
+  "post_office": [
+    {
+      "note": "Mail arrives for facundo@radiopost.org: #421, 'Photo'."
+    },
+    {
+      "note": "N2CALL-5 polls for copies, as it does all the time, and takes the copy of #421."
+    },
+    {
+      "at": 1794471180,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "expires": 1794471480
+        }
+      }
+    },
+    {
+      "at": 1794471180,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "signature": "_skM6EvtmwiH1JvRVsmsyz5VdfWRQHDrwMxBgIPPNWzXKNFEhxRo8zRzyqiHyX9gehHHNlQ4fgl5IabLRYorCg"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+          "expires": 1794474780,
+          "address": "eoc@radiopost.org",
+          "operator": "N2CALL-5",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "at": 1794471240,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "GET",
+        "path": "/copies?after=&wait=60",
+        "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "cursor": "c_1",
+          "placing": true,
+          "items": [
+            {
+              "kind": "copy",
+              "address": "facundo@radiopost.org",
+              "serial": 421,
+              "id": "cpwfawr3mrq37rql7fza",
+              "from": "maria@example.com",
+              "subject": "Photo",
+              "size": 6122,
+              "priority": 0,
+              "third_party": true,
+              "air": "AKcBAQJxbWFyaWFAZXhhbXBsZS5jb20DgXVmYWN1bmRvQHJhZGlvcG9zdC5vcmcFGmrxzTAGZVBob3RvB3gaVGhlIGtpZHMgbWFkZSB5b3UgYSBjYXJkLgoIgaMBbElNR18yMjMxLmpwZwJqaW1hZ2UvanBlZwNZF3BcSkp025gjMfcS3S9tmCURa8vb1HhSYuyU1aGnSO0I2WQKB-s49P-jKTYQ-EEhWSQQlBoo-unaS2DbkqAHznh-tlWFW4BhkLneKIq2yaRBiCKCHFSPDXWc5rOuNSiTG_Qse3rz-Mu5spZbFXWuiSDdGYWoT1Jv80rZjvn3mwlBnFNGhCTvMuUOcv8R9T1RyMfnmvxiX3mmITeGZkB5GuY6eS7F1MZBwMVEY7_v68tpCFAbHlOXR2m6hjlzN3z_AVMw2Jzokto37SpIJeV-r7FFw5CRtNh7nR0BgL-SbZnmWIi6qTgD0ld4AFa9_XMjUnqpXroPMgQBRVQjkwprfPoS-AmJ9BF-NHECkaw13ysuN3EgZsyd_j6eR93lZudAwzCSfPUoG4MpLStUzpZ8ogaTgZJhTBnXUb7w13I1wfYJBlzTkeiLgvgPQz_waOzFpiLiDtMt0iwpYVUmswLwu_5LQ9tRXVFsr-aKdn8-L06p1j1gq2yJMiAqrRIn3D1JwskGVIYpgS62MUey0vZoHHuaCYRNmnjM7CBwmgfYlxX827khcdrxeLInXNlL0CdP0w0pOYunxA-Mbw0bWEE2FSgDw952VZ1F7EtDw6-akQJTCFZk_E13UhRYZEECrTXNwImzGthBRzWMbnuI9hbNnVX2LneA-J0VdCYvoR6dUyXPutlEpxg841lBQR0-gycZR5wBEaKrSL7pVvSg-76cHgnAMUxiZ46dbYZqcHL-fbBHS4HcHul2xDei6K4OauadcjchS31FToVdpebB_duEcmHQgZu95o1zQY29NiancQ7I6XnnHkxnUpf-J7ESbNhD4zFVPQTknTVmMrFIH77K_wHNHPO21zGnNGKOVGjGBVoqE9KoWCSjKg5hKyTFA339l8HtTapxR5jXL1T4H9prSsmaAvNm476c34TZbYqPpvTlLbqbQ4aAldIS93tzHx5R0aUBnAILlYfVIdZGyu__yukoIMU3KtISSSF4aSn9btEyPFhDIfv2JsOwsZ2KQLLsEtH4SPE6MwP3BqTZxRIFV3zPpzDzw50kRyveQOnlN0Ra0JU_btBubeonZfPE3srZxJKpQwgtNYNdihGzxks_aOHxrw6y9Zf6Wx6GRSgNngapshcYiRv0JlykaOpW7n7PP8bLEQJ42ioCRKyL2ZJa1ccJ122bhanol4AqWNqgb8CeWdwAl8r7CarthCunsMPnvw9sv7fthJIx2GhyBbyHlNYTeETejhW4gPidvWJYOWQQMObLHtL2_hkMxLxFQ4eCsIItHYIxB3X22cPWYbM0fG3FNp-I7bINhv-bdERXaWnAYlfPnagBq5mdv2vb3wLZPEgrGD144soejiH3RoAuXdMc90SeddJxToeuRAkJBACRSu9rrmI-b9x3qlnpDodrGu28SE8SPk5P_kIg7_asUz7SkSvXfdKRPo0ibUrD3HVemmhJJvmjwF4SU4DianPsKejUeM-g2b69oU7-UyYGalWil6m_tnmZgw6pZge52sdlivBpgwYs1ZZBZR_kFZt4ikl16EHjEZIIOv5bhf6OgN_DjXYdLWXumXBc6rQ_O-6RRAcGg97OqtZl2Ppn4rd0gHb6BU8vuZDjLBh9yISD8RbSXFOXt1ZYDJ0MEIF6y_sMbw9-1SL7Y40D5h_dqk4AQrclMwWrGtaSPAwFyKEwL_wP7sGRNwbfaC3d_CQl068L7TXbAo5hgrHg3-F5VJ1Zo49GhsZmHPXPZRBmMCl0aHgBrvwVRkdXCe5GG8VA9F7i6maBtZgl-BGEyHTkGODY1hfJiysa6Izn8COLQXJSkKTGB-xzJ8WM1oOSmLhmYzRDxp2yFio_ySco3sMf7E4L9d4xV5sxkhKfQ_5y8WJBOjQBocMJylnnODV-vyjqYR0nhOvwnTuG5Z34dysbxjM0AEl-J-w1IkTwrxkLjpgmjEjolbJM9r17eiHXUxG6T0F7hUO_iLyP0xc3HMutoHK8iQp3_WLr4br890ng_FW3EsYhgSxFw2wcYq5Dvuw3eVZnCrKSyFCCm6GTHe4O_XZ2uRHKo3CgnN4rOzuSpH_syD_ZPDrTap2IErCyHZ0MiV0jSySH0rVNLDhBDCWPn6RWNJQIxvI0-ipk4f1tsE3oifUTJ5O1JoZrWT-WZYY9HaGRFbhd25hj6YTKOfmyg6BQA64oZ-qTvPr03yKPiR_6hAsz6dui8JkaMq3anwORpWf2T0Tvpd3VgXnRpiJq1btpximMOkOvqn4DmAme9CCx_FTDwqTZoz0Tg6RkuYnmGrjNQAeN590qFJy1bMfAg94FDc4nTXC0-aVz-K-f3UkEdM6zmdyv_dCJvqFv5TvrBpBHQ6xDxmiLrWPDKJDdDqfMK91fsAwMeVBdkjTMsZjYIZY3YHUlfpQgMxEJKNBfF9r1lG1TikZAy0puyrvq78G0PJdlVF9PjFj1FYm97QhLLLGxsVe2OaICljauwyyzoXI-uqvQ5QukYRdl9zk6G7nT41bW0-LDfJnrfGahn4qvhiWOdJV-FuaD2Eru-LlUKF6MWgCL_tVV5Mu3RYxEQ5tamDCp30jpqPdy69dRFDxKt_vzBEMn31VMLZWNJgVGf1EfdEcDLQSS3xlOCYcMkVGA3CEiUbs8Ej7AM3hV9DV_vXVDgwrbNCokN58wecOHIAqDlxEswgWVu0wXeR8Kk9USfJN14nGWiqdcaE4vsWOf2H6PBB4YScHEQP4AcF873huuHj_SrWd9Y64aXDRC6aAU35TRxN5nfZKHecbTlcm0pwwdef5ucgePlATKdRLd4OP9oFI7m7Kal5fVuEvUUogvSB9PpWu1IyoWYUrnfH5QG6h7J3CcR9TboOP99wCAOx-rsrG_DlFMEbOON_iJ9kHp7swC0hHE-sRTbZKjRFJbe6bHg6yydVZvoSF3msXhVsdvUfXNJ-fsfHzQCcqUShzeS_icLD9REl7-jH246VHQISUzOvnH4bp1xWBxWw29J9swbn3QnGyIW03g8SMAEeEvHEKWjMy3rYbCrRr7IrbS59RaF8gY1Ff935612GFwehoKKAgmwCGxgBAhWQ7VL_iR3NAFqugDnpBwRNA1uJOlqV9G8nzbw5eQjfzd7Mm2tALhGohh8aAnrU3dZghU-Ef76ZA8Bzk4pwCgPXMbVfZKe7LqoIsPyc41QIFygO4OgAfsCmG_08hMfB8I8tIaQWTHR2-DuCs9yBflPl4_X9M11TMwAdcQfm4waXEnTX6ABukDDjBk9B3T1dj-T7oyJzF9BYRKKnT9ae3JCVzOIB9SPdP9IGKjI7gilNr6NigNo6Pj_aUbaHF4mTFGxB05_AYe7ITvgORR-mEac5R7V7bxdnNjnQT5qpRh3dJzxOnJ9XY_7blLqLQ1uPTlRynQY9322rUpk8o0mYewbSy5ksQsgX1HBGaHMKJcq0_RIUP9cf9VLESlKbHkfwxrJEy91seeQreCgHqLYnURpZ_jjNqBpgFOlynhG7NvPVdTCdAHjUBf6alHytE1vLnjhPh94jFYiX756T-4Y647MlwHZql3go1D9EgHRvLEVQ39DTwQbb6USUf3GOuYxQUQczLBhFuAg_SS4KNKqiFYOFgpozgdHJ1A7lKlBbujZ86I4hpAf7bBKftxdEiu0ynligC-q2Grhi2W7399fZc9yru-d4XOsjg_ggsZXkFJkutfcuMUhGXSRquQO8L_dhpc3yPnntAObpUiCwIC1rUd9oYtB7FMk-xHsk9s5YnEUtrIyhgK3Y5pYDH6_2pFdrQuE25F9TTYlcw-OP1OEfmVS6ES7LpQgG7C-JdyoeZRdrlPbdRxFXikkceJjVJoe_rceMBGvA0_6yNRLSveeiZTkgXWLzZjIacF424JvEjD83SvnIYLjl-jx2aeiovS7LW6eB6slYiBngqUAm-4kR3rVqhh3C6ZnOV0RTYKRx9XUBekfwhcyqw1LQAEVinOtDeeEjxujpFwtbMwjLotC6RB7MRvk2xp86OMMdtcD2r3n61WkHqYbaCMUK-ojRJt5Fq7ULAYyWEBdmUsx7lXskq-WZTAKVvgjTXdWHXFxW9hDIMlsVepl-WXAvTMzklGE7yKhS74VvlF-ikPMV9sOz1k30xyGIdFlNFP7A3TF3Le3ajPmtzv3UWdI6EFQcbvlwE5-S-8OaKK_7P7ltsJ2Xh0ju4arOwQSK-TPJQI4z36YUUHyFHePPVWDbYczjSoRKTwSsRpth9F-YzvJ_ib96bKyw0phdTW9JZHCAaJKrrBGtwuOprVEUrohip7N8cUcD1YH-0zEarGSBpxcE1aYs_0Nc1pBmN3Z_VuaY8ax_Wjx6FzX-zX1zYNAY3e6brm8r5gTt_UWeXuHwJocuV01EmfaimjaWVSYJoNeosKcsPcWQnqjXuboXPddjX2Nh7LrnyC2l2En1tLMAOmbgnBnJC8B1dChCeL8cHb6L2hPfYwTxf4cAtu8F9x-_7oAI1wSaWzjqgeqOqP3AJ_YnMebz_oesP0WM3rrIPTn98iDuqt55PaHFE408qaFhhua8afS2GEBjYNBOfOMlfn-UyMWwISle8o28JhKI2XrnhADjs1MfnpgyTxhc7sE9p6917GksARCNtjko2UU5RYwxYynNQOxsWBhnXMvW8kJXuQoBGJBUwENX6EVlZr5xQMO2mirq6IAY4weVRczOvksrv5lVcJtXx6Bfoc7Gfc-QjFmfIkPL4SFG6jN1Y80yR5ayBlNQGzqeRlPGytG11fHrHs5f4I0Kycg_AihSdxjAjrwv9CwTkSyomDCbDmCbG-bfGDvgYjR9W13-TJWwLZSX9vT96vaOX22-_aw2g0WZ-YRoXFnxxQyYsSeeNNJ_2gO-QhMYdwznuTMA1nvL0Ya3487wBgQd5qXqVFeVHbAduFp1QZaqN59kDp4ZG8aKwDhlj2yQQTR696XRw4bZyNr3Rj3ntAmdPJN4BlX-ziunOBpSsSnnhqTZOP-5M2ExH5TRff2hdCredUKBorqpPqV1ipx_MxzcNZmNw32i1_jaDPOdBMaQlfCi6iX-BIDukHDqVLIp7XzvsBV415lLOWfWgUzvKkLyH3OC-EwcgJ6rH96UrtKOYxAMyuPmoaG6ZYepKPRFDBgm33bi_nDpHci4UUxs6Sv6XEcxtnp_n6zLXY4ivZMjlSSYj-45BIXEr6x_GTGGEb4-U1h4COAGtKATceC__Wdg4WUko1owXCQvGhENfF_ovEoTCWrXyUTX2HSHVd4BGGYBWiPUluZeoBKy4CsgXJwNSbyJH7xvT7zNGnari-tZ9FFWfiuQfPT1gTw0Zy-zLICOm3IsJPyFA1djZc3ZTDtX_4D845F4rHaxISWkCjS_ebCfO6YTmZ9BX6MnmkaXtjT69v8DETjmLHI26azSXibxaS2NdIdLRWQCnORhhj-jvFCgH4HOREZ7CIdq46Hd6H9SYcfZCcp8V2brlsjwZhEUJlLBFmIV8b3wBryyb1Vgw2IJH9NKBKU8BhqOtYWwkvmhGQvr0KLNBsbpKyprqgQOM7lwqN9AhdH_hENA8e0qE3FiPlfbkGfBe24oxqafB-BLJQZ-jQHiNEvcOJ1dUxxPT7NboNhYwqcsPaA2OOPGgdRisiX30G4nS79Hfd2e704EMa_ByCByseqa_pl0-1CYnGJmhKUILlHavj0gF9fxvVBYGAUgHiHT1R69z3NRW11aLct_pH2Bsj43ip-_wA3Rmsm1lwTlKs8eipMYaXuVYt9qvy2BTEoLjisqF16PXXTQMAp1av000RrVuyH4Kn1pFtVFioK7z3ESKMFb_6ILz--eXbKKRbltdezjDi1AckUJT41du1d0UizFPuLroCVLv56rdLVYbUPYs3vIg8iOZSi3X5kfhc7yk8gwpa_3Mc86gJ7Elf_H2yIV5FmMGuW4TKs8Ftxq8vphST9EItSXK2j7rY6DAQcdDpLIQrdD5enZmx3w-YCxdXZdIZvophptHGXHSrEaWEwbBRnC0LcPYhAf3sz10U5dqDS-N-tIJz0uDVWN2TWgn8Jm1sAMy2YrMb96aZOiHL-gt7LYOt0NQ2CmKg-Txg3tUzrcR6UM9HIyKceW5L53pe14sYXajBMfIQgZnYyiYf2b7UrMaf86vO7dI-geV5AYUKHn3W9DXJvf0OBAHTV-0qE0DbaSD3phNiYBvzQxV8QkZCPj5qsggApcspAuEVv6lLiC1L8i6UVjPM3RH3oGap511vykOi1pr1ZscIKB-bbyfJ-gFAJQLnVg96s6UVASGnihCeFT5DCMDlzHGodCamgytKSagOObIgG_9vhKMNk2CDXZkhIe3uf7qp-gPHO0qslx-p-w1aybLXt0WkzabAzo_1E14y0Z5xemlAdT_1_zy_na-BxCj7zosWbObsiTJNo4kf7fnGfQ0mwOKiNUMKGw56Hln8kwOBrRVvgy5a0hH8IRxbCRKl5QqqaE3qttWErRPTQGbcg30Z2f_crvg_huvHREvQhs4dtWNgwjhqgo65EVbIhgHwyZKhCKQx9exdsgkADrurbXPiCpQdsVyejLbk25tw88pfdpnUBgaTzPrlqukQNZKb_LLrBj-yelC_MoodtTOIaTLjPsSlMSzmdjBBNnuXBOIYf9En0MrrI33vQcDQDI9PV9AaJQ1sNs2VA4Au5_pOVdYwBwMbDuDKXG4bBPbx9HiE7-I8IrPDuqbpL59NcaMmMcOeJAEDf-pk2w5a4Xq5fSkxBsWOh8fJNrn-Idu97YUB2MpW6DNgGjCuX9xnbFEOfgM8L60BTrkSboWQZ6OD239FK7rFCftVUxOuv8e1dYiwIsNWZOHIJZc7-QZsKDn6EEdhbWxsROn6CwnSuICY58GzsYDgradgeiC1tWDbfj8TQKHe2L9jy2p_rRw3x98aNnfZfGvajgBq7L4j77cDquDyT7I4x1P55GI3Eg8yuA0nOdKkLbo4-7i2cFFb_14xNOyGOLfJnBAKbIsRJ20WZcrVRuu1ve9gZQUReZxCPlsdL59gNNqgKpzYEgO1YAuFF5M9JCWmR3UQKAF2ZEx0kVbU8FLQQUcFZBzfGbwBRa6pCphaSZ8DE-Qzc2Tkbe3QL8QwFa2a3AHWqdh1mK9FTQQHN32chn465Dh3Gj6syzqM3QOZWqAWN_YKkeHaYxA7RCHoNgv--atbqUm4Jni5tGxWKFH32VVr5-htajWA-9tNIIX3bQ7oBm0eSELXBcuBfbZWqD9KfsL5sIurmjDumYZ8kG7UUwlWTPJKqKb86xVJ0yatAI4HYNNNFIpj2izztJt8JCLwP_7NVOR8K6W4Rp6yNw2K94ncsuPZ9Es6aQflQNQZe9yabP8jFspKEkjADCSD1LniYcUjoA7JFtz9XhEFhDvGIB426hVDMwlO5NnD08YmPJgNwk4FyiqVaNuXouy-UDoDIe8RoejLw-zTKepJDIh7yB9HYTLRdXbZ3pfYa0SRAYZeP0lUPsY-MjXMnym-VexFh3O9IXYVvhuhctB0ly_53xTLsEu3AwtSZxQmSYMG_yJFHgpOFn1swHshilvhuOqm-oZV2aeO7635TcK5CZmGvdp3yB5GwRaByNu1joZo0g7SE3j9Q7roe_TtxD06US7IPj9ZQl0pUGmgi1ZZUW5EAMMKrSQluBRpwNQKIZKKGeF6-Qcd8uELud7RhudWLTNDxkri68YwrbaWHQ-Z9QeE6AHO8_bUrGvSbMvyhIxXoCI-zjsaQg_zgaoUBD_Y5mC1044i4TL_BWkY-YjTAgXqyKmnT7PexU33VGkY4GBK3PROitOj785xn4QjL-XxnH1vvrf-LJvWoK4gYqx_vlx_C_DeV0VlWktYtPzaC3P8X4a1A4x-zQyjzmmrX_OAisBjG20-jp5FOLyrs7tqXLZKWT52Zg3oosumdQFDqtlA-jXwJFNX-baIlaqWsKxXvM5Gw_ffnmw-_6bs5xBZ2e8cFPvodXW8sWjNVEjOwbCMku12zBhDnJYSMDQhxBSUGpH02CPhEALKcvvD6Ha6KfdCvus",
+              "expires": 1794836400
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794471241,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "POST",
+        "path": "/copies/ack",
+        "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+        "body": {
+          "cursor": "c_1"
+        }
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "note": "Atlanta loses the Internet. N2CALL-5 polls no more; 15 minutes on, radiopost.org counts it cut off (RP-7 §4.1). Shelter 3 and Facundo call N2CALL-5, which checks them offline and keeps their session records (RP-7 §3.1)."
+    },
+    {
+      "note": "Mail arrives for shelter3@radiopost.org: #501, 'Water truck'."
+    },
+    {
+      "note": "Shelter 3 named N2CALL-5 as usual, and N2CALL-5 is cut off: the route sends the mail to N1CALL-10, as a forward item with a placement signed by radiopost.org (RP-7 §4.2)."
+    },
+    {
+      "at": 1794492200,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+          "expires": 1794492500
+        }
+      }
+    },
+    {
+      "at": 1794492200,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERIQhnQCgWFeoAQECGQfhA3JuMWNhbGxAaGFtcG9zdC5vcmcEaU4xQ0FMTC0xMAVYIBRL5fuWnZWvm2CNCTBkWLslNWXIsOOnGG6zE4nXJExTBhpq5oEABxprXSgACQlYQGrx-DXa2glN9XZcZPcfcGAGmzrpntz_mCnk6mLq9Mtp1zAER7pCVgi5hOnUV541NO4zuOog4AjMAp7qbJIfOAc",
+          "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+          "signature": "VpNC9NoH_tDM9essnD8yu6RnAdaOxDz6m_fJbZlD-V8uLyPbTm0I0c8jLOY7RtxnNJ_lRo3StrIv0vAtKiEDDg"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+          "expires": 1794495800,
+          "address": "n1call@hampost.org",
+          "operator": "N1CALL-10",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "at": 1794492300,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "GET",
+        "path": "/copies?after=&wait=60",
+        "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "cursor": "c_1",
+          "placing": true,
+          "items": [
+            {
+              "kind": "forward",
+              "address": "shelter3@radiopost.org",
+              "serial": 501,
+              "id": "toqspq3c62h3je2simkq",
+              "from": "ana@hampost.org",
+              "subject": "Water truck",
+              "size": 168,
+              "priority": 0,
+              "third_party": false,
+              "air": "AKYBAQJvYW5hQGhhbXBvc3Qub3JnA4F2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwUaavWeiAZrV2F0ZXIgdHJ1Y2sHeGRTaGVsdGVyIDMsIG91ciBjbHViIGNhbiBicmluZyBhIDIgMDAwIGxpdHJlIHdhdGVyIHRydWNrIG9uIFRodXJzZGF5LiBUZWxsIHVzIHdoZXJlIHRvIHBhcmsuIDczLCBBbmEK",
+              "expires": 1795087200,
+              "gateway": "N2CALL-5",
+              "placement": "hEmiATIERPu9X1ygWD2mAQECdnNoZWx0ZXIzQHJhZGlvcG9zdC5vcmcDGQH1BEyboSfDYvaPtJNSQxUFaE4yQ0FMTC01Bhpq_ttgWEB86E2gNN8i3Dfvg7HgYGsFwlLvgGHiwdF_PH_50bpfzayDJB7mKHlTfwQH-EWVrTcFIJHoWWZeDFH6xqSSshsD"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794492301,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/copies/ack",
+        "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+        "body": {
+          "cursor": "c_1"
+        }
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "note": "In N1CALL-10's window N2CALL-5 calls it (session-04.json): the two records go out, the forward item comes in. N1CALL-10 reaches radiopost.org and reports the records with their path (RP-5 §5.6, RP-7 §3.4)."
+    },
+    {
+      "at": 1794493233,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "KdVDtVMXFVJDLCJc-DBQaG1CekuqA0Y2T4Wekk_y9ns",
+          "expires": 1794493533
+        }
+      }
+    },
+    {
+      "at": 1794493233,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERIQhnQCgWFeoAQECGQfhA3JuMWNhbGxAaGFtcG9zdC5vcmcEaU4xQ0FMTC0xMAVYIBRL5fuWnZWvm2CNCTBkWLslNWXIsOOnGG6zE4nXJExTBhpq5oEABxprXSgACQlYQGrx-DXa2glN9XZcZPcfcGAGmzrpntz_mCnk6mLq9Mtp1zAER7pCVgi5hOnUV541NO4zuOog4AjMAp7qbJIfOAc",
+          "nonce": "KdVDtVMXFVJDLCJc-DBQaG1CekuqA0Y2T4Wekk_y9ns",
+          "signature": "nKgf75xODG_yr1Llk0Tu0WsO-uIqHSarv8fc2ovCxJjeJsDP33gYX4sCQy1IX6rGOJbHiMC128xsQGijl7_TAw"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok__S0rLgmgVaVn3GOvq653Nwyi",
+          "expires": 1794496833,
+          "address": "n1call@hampost.org",
+          "operator": "N1CALL-10",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "at": 1794493253,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/reports",
+        "authorization": "Bearer tok__S0rLgmgVaVn3GOvq653Nwyi",
+        "body": {
+          "sessions": [
+            {
+              "statement": "pgF2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwJmTjNDQUxMA2hOMkNBTEwtNQQaavWRqQVIanJ9YGgMXZ0GgUw22vX0mf71xI-urjQ",
+              "signature": "0LWxPU_dNAClSxBV9KGgFUxE3nGYHgLtCYi5BBJGhF2YYOH_0Cs2aDYBKta62WIPZcXydBGguu1E3-E09JtoBQ",
+              "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+              "started": 1794478535,
+              "gateway_session": "fc949b0e8f422b1a",
+              "messages": [
+                {
+                  "id": "g3npl5ez7324jd5ovy2a",
+                  "air": "AKcBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOBb2FuYUBoYW1wb3N0Lm9yZwUaavWPTAZlV2F0ZXIHeGFBbmEsIFNoZWx0ZXIgMyBpcyBvdXQgb2YgZHJpbmtpbmcgd2F0ZXIgZm9yIDEyMCBwZW9wbGUuIENhbiB5b3VyIGNsdWIgaGVscD8gTjNDQUxMIGZvciBTaGVsdGVyIDMKCQE"
+                }
+              ],
+              "pickups": [],
+              "path": [
+                "N2CALL-5",
+                "N1CALL-10"
+              ]
+            },
+            {
+              "statement": "pgF1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnAmZLSzRPREEDaE4yQ0FMTC01BBpq9ZiqBUhRK_13H8N1BQaA",
+              "signature": "cCGmyLm1PvpTzXlqbAoy1T96iosQSWElyDM88HicUscnn_46Zu2hfuly97jTfOZpKghXroIJ8fUO13gezTr5Dw",
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "started": 1794480328,
+              "gateway_session": "281ef218cf31bd3e",
+              "messages": [],
+              "pickups": [
+                421
+              ],
+              "path": [
+                "N2CALL-5",
+                "N1CALL-10"
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "sessions": [
+            {
+              "results": [
+                {
+                  "id": "g3npl5ez7324jd5ovy2a",
+                  "status": "accepted"
+                }
+              ]
+            },
+            {
+              "results": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "A report whose path does not end at the reporting gateway is refused (RP-5 §5.6)."
+    },
+    {
+      "at": 1794493263,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/reports",
+        "authorization": "Bearer tok__S0rLgmgVaVn3GOvq653Nwyi",
+        "body": {
+          "sessions": [
+            {
+              "statement": "pgF1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnAmZLSzRPREEDaE4yQ0FMTC01BBpq9ZiqBUhRK_13H8N1BQaA",
+              "signature": "cCGmyLm1PvpTzXlqbAoy1T96iosQSWElyDM88HicUscnn_46Zu2hfuly97jTfOZpKghXroIJ8fUO13gezTr5Dw",
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "started": 1794480328,
+              "gateway_session": "281ef218cf31bd3e",
+              "messages": [],
+              "pickups": [
+                421
+              ],
+              "path": [
+                "N2CALL-5",
+                "KK4ODA-1"
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "sessions": [
+            {
+              "code": 10,
+              "name": "not-authorized"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "Atlanta's Internet returns. N2CALL-5's poll ends the forwarding: radiopost.org has the forward item at N1CALL-10 dropped (RP-7 §4.1). N2CALL-5 gets the copy of #501 it already holds by radio; the copy of #421, picked up, is dropped."
+    },
+    {
+      "at": 1794500100,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "YnIMfdL74LxF8F0CuKW2UTsDNl77F_AW6aiohypUgGs",
+          "expires": 1794500400
+        }
+      }
+    },
+    {
+      "at": 1794500100,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+          "nonce": "YnIMfdL74LxF8F0CuKW2UTsDNl77F_AW6aiohypUgGs",
+          "signature": "TkVPUSbyD3qWVo3-0hrjDPdUCbK6glbJRGRnbAdf48CJ4DGYcXoJ-3qrbwXIlhGEb4PkMHMwlMNF0pJJlI4-AQ"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_7FDsReE3n0Nfd47g83S1DcTo",
+          "expires": 1794503700,
+          "address": "eoc@radiopost.org",
+          "operator": "N2CALL-5",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "at": 1794500105,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "GET",
+        "path": "/copies?after=c_1&wait=60",
+        "authorization": "Bearer tok_7FDsReE3n0Nfd47g83S1DcTo"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "cursor": "c_3",
+          "placing": true,
+          "items": [
+            {
+              "kind": "copy",
+              "address": "shelter3@radiopost.org",
+              "serial": 501,
+              "id": "toqspq3c62h3je2simkq",
+              "from": "ana@hampost.org",
+              "subject": "Water truck",
+              "size": 168,
+              "priority": 0,
+              "third_party": false,
+              "air": "AKYBAQJvYW5hQGhhbXBvc3Qub3JnA4F2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwUaavWeiAZrV2F0ZXIgdHJ1Y2sHeGRTaGVsdGVyIDMsIG91ciBjbHViIGNhbiBicmluZyBhIDIgMDAwIGxpdHJlIHdhdGVyIHRydWNrIG9uIFRodXJzZGF5LiBUZWxsIHVzIHdoZXJlIHRvIHBhcmsuIDczLCBBbmEK",
+              "expires": 1795087200
+            },
+            {
+              "kind": "drop",
+              "address": "facundo@radiopost.org",
+              "serial": 421
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794500400,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "TfBr6ZDPHEjEd_4ejFm07gnHXoq-1VMN1Vj--BI9PZA",
+          "expires": 1794500700
+        }
+      }
+    },
+    {
+      "at": 1794500400,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERIQhnQCgWFeoAQECGQfhA3JuMWNhbGxAaGFtcG9zdC5vcmcEaU4xQ0FMTC0xMAVYIBRL5fuWnZWvm2CNCTBkWLslNWXIsOOnGG6zE4nXJExTBhpq5oEABxprXSgACQlYQGrx-DXa2glN9XZcZPcfcGAGmzrpntz_mCnk6mLq9Mtp1zAER7pCVgi5hOnUV541NO4zuOog4AjMAp7qbJIfOAc",
+          "nonce": "TfBr6ZDPHEjEd_4ejFm07gnHXoq-1VMN1Vj--BI9PZA",
+          "signature": "XxPAhZ1myw6F5NFcruW20YhoyqssGKZbuk5nkq4vK1q9Vw0SXUJc7_1lnX1ODBrDcAv0p6K_M376xr8zWqevDQ"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_4ZCaC2EKWUg9gz5cxdvp2E4a",
+          "expires": 1794504000,
+          "address": "n1call@hampost.org",
+          "operator": "N1CALL-10",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "at": 1794500405,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "GET",
+        "path": "/copies?after=c_1&wait=60",
+        "authorization": "Bearer tok_4ZCaC2EKWUg9gz5cxdvp2E4a"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "cursor": "c_2",
+          "placing": true,
+          "items": [
+            {
+              "kind": "drop",
+              "address": "shelter3@radiopost.org",
+              "serial": 501
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "placing": [
+    {
+      "at": 1794460500,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "expires": 1794460800
+        }
+      }
+    },
+    {
+      "at": 1794460500,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFWoAQECGQQlA3Flb2NAcmFkaW9wb3N0Lm9yZwRoTjJDQUxMLTUFWCC6b20Y7IK9dQfcRw-q8DUBO_VzdkPs0msbSxvpoXYrCAYaauaBAAcaa10oAAkJWEDwcLQKnDhGXl0DhvtdbKue2jMwjwXgcQ266Ol9AXLng2Oaf6EMnp8hRK94tXnSnHmgA7Gq0bKmfR4FwSZzY8YL",
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "signature": "_skM6EvtmwiH1JvRVsmsyz5VdfWRQHDrwMxBgIPPNWzXKNFEhxRo8zRzyqiHyX9gehHHNlQ4fgl5IabLRYorCg"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+          "expires": 1794464100,
+          "address": "eoc@radiopost.org",
+          "operator": "N2CALL-5",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "note": "Nobody names N2CALL-5 as usual, and no route goes through it: `placing` false."
+    },
+    {
+      "at": 1794460510,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "GET",
+        "path": "/copies?after=&wait=0",
+        "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "cursor": "c_0",
+          "placing": false,
+          "items": []
+        }
+      }
+    },
+    {
+      "note": "Shelter 3 names N2CALL-5 as usual, and twenty minutes on, mail arrives for Shelter 3. N2CALL-5 has not polled since `placing` false: it is not counted cut off, and nothing goes to N1CALL-10."
+    },
+    {
+      "note": "Mail arrives for shelter3@radiopost.org: #501, 'Water truck'."
+    },
+    {
+      "at": 1794461800,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+          "expires": 1794462100
+        }
+      }
+    },
+    {
+      "at": 1794461800,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERIQhnQCgWFeoAQECGQfhA3JuMWNhbGxAaGFtcG9zdC5vcmcEaU4xQ0FMTC0xMAVYIBRL5fuWnZWvm2CNCTBkWLslNWXIsOOnGG6zE4nXJExTBhpq5oEABxprXSgACQlYQGrx-DXa2glN9XZcZPcfcGAGmzrpntz_mCnk6mLq9Mtp1zAER7pCVgi5hOnUV541NO4zuOog4AjMAp7qbJIfOAc",
+          "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+          "signature": "VpNC9NoH_tDM9essnD8yu6RnAdaOxDz6m_fJbZlD-V8uLyPbTm0I0c8jLOY7RtxnNJ_lRo3StrIv0vAtKiEDDg"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+          "expires": 1794465400,
+          "address": "n1call@hampost.org",
+          "operator": "N1CALL-10",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "at": 1794461810,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "GET",
+        "path": "/copies?after=&wait=0",
+        "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "cursor": "c_0",
+          "placing": true,
+          "items": []
+        }
+      }
+    },
+    {
+      "note": "N2CALL-5 polls, `placing` true, takes the copy of #501 and acknowledges it. Then it falls silent. Five minutes on, mail arrives for Shelter 3: its copy waits for N2CALL-5, which never acknowledges it."
+    },
+    {
+      "at": 1794461900,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "GET",
+        "path": "/copies?after=&wait=0",
+        "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "cursor": "c_1",
+          "placing": true,
+          "items": [
+            {
+              "kind": "copy",
+              "address": "shelter3@radiopost.org",
+              "serial": 501,
+              "id": "toqspq3c62h3je2simkq",
+              "from": "ana@hampost.org",
+              "subject": "Water truck",
+              "size": 168,
+              "priority": 0,
+              "third_party": false,
+              "air": "AKYBAQJvYW5hQGhhbXBvc3Qub3JnA4F2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwUaavWeiAZrV2F0ZXIgdHJ1Y2sHeGRTaGVsdGVyIDMsIG91ciBjbHViIGNhbiBicmluZyBhIDIgMDAwIGxpdHJlIHdhdGVyIHRydWNrIG9uIFRodXJzZGF5LiBUZWxsIHVzIHdoZXJlIHRvIHBhcmsuIDczLCBBbmEK",
+              "expires": 1795066510
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794461901,
+      "who": "N2CALL-5",
+      "request": {
+        "method": "POST",
+        "path": "/copies/ack",
+        "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+        "body": {
+          "cursor": "c_1"
+        }
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "note": "Mail arrives for shelter3@radiopost.org: #502, 'Evacuation map'."
+    },
+    {
+      "note": "15 minutes after its last poll N2CALL-5 is cut off: the copy it never acknowledged goes to N1CALL-10, and #501, which it holds, does not."
+    },
+    {
+      "at": 1794462900,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "GET",
+        "path": "/copies?after=&wait=0",
+        "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "cursor": "c_1",
+          "placing": true,
+          "items": [
+            {
+              "kind": "forward",
+              "address": "shelter3@radiopost.org",
+              "serial": 502,
+              "id": "oslbximmtyaj4cxucriq",
+              "from": "eoc@radiopost.org",
+              "subject": "Evacuation map",
+              "size": 184,
+              "priority": 2,
+              "third_party": false,
+              "air": "AKoBAQJxZW9jQHJhZGlvcG9zdC5vcmcDgXZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBIF1ZmFjdW5kb0ByYWRpb3Bvc3Qub3JnBRpq8de8Bm5FdmFjdWF0aW9uIG1hcAd4JlJvdXRlIDMgY2xvc2VkLiBVc2UgdGhlIGF0dGFjaGVkIG1hcC4KCQILAgyBpAFnbWFwLnBkZgJvYXBwbGljYXRpb24vcGRmAxoAJJ8ABEjsqG_K3TDLWA",
+              "expires": 1795067000,
+              "gateway": "N2CALL-5",
+              "placement": "hEmiATIERPu9X1ygWD2mAQECdnNoZWx0ZXIzQHJhZGlvcG9zdC5vcmcDGQH2BEx0lhuhjJ4Angr0FFEFaE4yQ0FMTC01Bhpq_ox4WECddjr--5b3GOlmcuhOdv4Rouc_gLgVHXpVRanmFQDgeZKshr_Ki0hPHnHfevuaXN7fgOrq3npq9y9BuzUqIt0L"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

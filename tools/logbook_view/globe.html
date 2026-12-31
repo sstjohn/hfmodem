@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Station globe · Example</title>
+<link rel="icon" href="data:,">
+<style>body{margin:0} #example{height:100dvh;display:block}</style>
+<section id="example" aria-label="Station globe"></section>
+<script type="module">
+import {mountGlobe, example} from './globe.mjs';
+mountGlobe(document.querySelector('#example'), {example: example(Math.floor(Date.now()/1000))}).open();
+</script>
+</html>

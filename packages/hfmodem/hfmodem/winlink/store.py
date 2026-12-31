@@ -78,7 +78,9 @@ class MailRefused(Exception):
 
 
 class InboxStore:
-    def __init__(self, directories=(), save_to=None):
+    def __init__(self, directories=(), save_to=None, *, room=None):
+        self.room = room
+        self.door = None
         self.save_to = save_to and Path(save_to)
         self.saved: dict[str, Path] = {}
         self.mids: set[str] = set()
@@ -86,6 +88,13 @@ class InboxStore:
         self.partial_paths: dict[str, list[Path]] = {}
         self.resumes: dict[str, int] = {}
         self.discarded: set[str] = set()
+        if room is not None:
+            self.mids.update(r[0] for r in room._rows("""SELECT native FROM message m JOIN copy c ON c.message=m.id
+                WHERE m.form='wl' AND (c.box='in' OR (c.route='hold' AND state NOT IN ('expired','withdrawn'))
+                    OR EXISTS (SELECT 1 FROM rendering WHERE copy=c.id))"""))
+            for mid, data, count in room._rows('SELECT native,data,fruitless FROM partial'):
+                self.partials[mid], self.resumes[mid] = data, count
+            return
         for directory in sorted({Path(p) for p in directories}):
             remove_abandoned(directory)
             for path in sorted(directory.glob('*.b2f')):
@@ -115,6 +124,35 @@ class InboxStore:
                 self.resumes[mid] = max(count, self.resumes.get(mid, 0) if len(data) == held else 0)
                 self.partials[mid] = data
 
+    def begin(self, session, messages):
+        if self.room is None:
+            return messages
+        from ..mailroom.address import Box
+        from ..mailroom.doors import Door
+        me = Box('wl', self.room.mycall or session.mycall)
+        if self.door is None:
+            self.door = Door(self.room, 'wl', me, session.target)
+        carry = session.mycall == self.room.mycall and not (session.receive and session.receive.check)
+        return self.door.winlink(messages, direct=session.role == 'answering' or session.peer_to_peer, carry=carry,
+                                 called=session.role == 'calling')
+
+    def finish(self, session):
+        if self.door is None:
+            return
+        with self.room._change():
+            self.door.finish(session)
+            for mid in self.discarded:
+                self.room.drop_partial(mid)
+            counts = session.resume_counts
+            partials = list(session.unsaved)
+            if session.partial_block:
+                partials.append((session.in_flight[0], session.partial_block))
+            for mid, data in partials:
+                self.room.keep_partial(session.target, mid, data, fruitless=counts.pop(mid, 0))
+            for mid, count in counts.items():
+                self.room._db.execute('UPDATE partial SET fruitless=? WHERE native=? AND data=?',
+                                      (count, mid, self.partials.get(mid)))
+
     def resumable(self, mid):
         """The partial to ask the rest of, or nothing to ask for the whole."""
         if self.resumes.get(mid, 0) >= FRUITLESS_RESUMES:
@@ -123,13 +161,17 @@ class InboxStore:
 
     def defer(self, mid, csize):
         """Why an offered message is to stay with its sender, or '' to take it."""
+        if self.door:
+            known = self.door.known(mid)
+            if known and known.startswith('refused:'):
+                return known[8:]
         return ''
 
     def save(self, message, blob):
         """A Future that is done once the message is safely on disk, or has
         failed to get there. The write outlives the link that brought it."""
         future = Future()
-        if self.save_to is None:
+        if self.save_to is None and self.room is None:
             future.set_result(None)
             return future
 
@@ -146,6 +188,11 @@ class InboxStore:
         return future
 
     def _write(self, message, blob):
+        if self.door is not None:
+            verdict = self.door.arrived((message, blob))
+            if not verdict.ok:
+                raise MailRefused(verdict.why)
+            return self.room.path
         path = self.save_to / f'{file_stem(message.mid)}.b2f'
         if self._holds_another(path, message.mid):
             path = path.with_name(f'{message.mid}~0.b2f')

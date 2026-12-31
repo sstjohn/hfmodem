@@ -2010,7 +2010,8 @@ class AudioVaraIO(_MailSeam, VaraIO):
             self._diagnostic('rx_protocol', text=msg[3:])
         elif msg.startswith('turn granted '):
             self._diagnostic('rx_protocol', text=msg)
-        elif (self._tx_metadata or {}).get('packet_kind') == 'session-control':
+        elif ((self._tx_metadata or {}).get('packet_kind') == 'session-control'
+              or msg.startswith(('delivered ', 'tx per-over response', 'answering again for over #'))):
             self._diagnostic('tx_protocol', text=msg)
         # The traffic classifier labels every burst; a bracket the handshake could
         # not read is not a finding on a live band. The second clause here used to
@@ -2384,7 +2385,7 @@ def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
         if leaving.requested and unfinished():
             if not left:
                 left = True
-                print("  mail: operator QRT — closing the link", flush=True)
+                leaving.notice()
                 client.leave()
                 hs.send_no_more()
             # Behind the answer to our last over, and not across one of the gateway's.
@@ -3188,16 +3189,8 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
             radio = keying.profile(resolve_rig())
             generic = radio.get("audio_chain") == "generic"
             try:
-                rig.set_freq(want)
-                try:
-                    rig.set_mode(radio["mode"], mode_passband(radio, FILTER_HZ))
-                except RigError:
-                    if not generic:
-                        raise
-                st = rig.state()
-                if abs(st['frequency_hz'] - want) > band.QSY_TOLERANCE_HZ:
-                    rig.set_freq(want)      # The mode change can have moved it.
-                    st = rig.state()
+                from hfmodem.core.dialcheck import channel
+                st = channel(rig, want, radio["mode"], mode_passband(radio, FILTER_HZ), generic=generic)
             except (OSError, RigError) as e:
                 print(f"TUNE FAILED: {owner} went away while "
                       f"tuning ({e}) — nothing keyed.")
@@ -3211,7 +3204,7 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
             # Twenty hertz cannot reach another channel: they are 500 apart.
             if generic and st["mode"] != radio["mode"]:
                 print(f"  !! the radio reads {st['mode']}; set {radio['mode']} on it by hand", flush=True)
-            if (abs(st["frequency_hz"] - want) > band.QSY_TOLERANCE_HZ
+            if (st["frequency_hz"] is None or abs(st["frequency_hz"] - want) > band.QSY_TOLERANCE_HZ
                     or st["mode"] != radio["mode"] and not generic):
                 print(f"TUNE DID NOT TAKE: asked for {want} Hz {radio['mode']}, rig reads "
                       f"back {st['frequency_hz']} Hz {st['mode']} — not keying a "
@@ -3272,6 +3265,7 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
     with progress_to_stdout(), goodbye.flight(
             reserve=reserve, waiting=args.pounce_wait > 0 and not args.force,
             stuck=CAT_UNKEY_UNCONFIRMED if args.cat_ptt else goodbye.STUCK) as io.leaving:
+        io.leaving.calling = True
         mail, session = attach_mail(args, hs, io, identity=identity)
         try:
             ok = connect(args.gateway, args.mycall, args.bw, io, args.timeout,
@@ -3279,6 +3273,7 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                          max_cr=args.max_cr, listen_first=args.listen_first,
                          force=args.force, hs=hs, pounce_wait=args.pounce_wait,
                          admission=admission)
+            io.leaving.calling = not ok
             if ok and (width := getattr(io, 'rx_width', None)):
                 accepted = io.connected_info[2] if io.connected_info else hs.bw
                 width.connected('vara', accepted, rxwidth.vara_gap(hs))
@@ -3286,6 +3281,7 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                 print(f"  mail: {args.mycall.upper()} -> {args.gateway.upper()} over "
                       "the held link", flush=True)
                 done = mail_session(hs, io, mail, args.mail_timeout)
+                unsent = session.unsent if done and not args.mail_radiopost else ""
                 # `done` is `_state == _DONE`, and `_fail` sets that state too, so a
                 # session that died reports done. besra printed "exchange complete"
                 # over a failed KY4RY exchange on 2026-08-14 for exactly this, and
@@ -3299,6 +3295,8 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                 elif not done and hs.state is not VaraState.CONNECTED:
                     print("  mail: the link closed before the exchange finished",
                           flush=True)
+                elif unsent:
+                    print(f"  mail: {unsent}", flush=True)
                 elif done:
                     print("  mail: exchange complete", flush=True)
             closed = False
@@ -3391,8 +3389,7 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
               f"(nearest {a.best_call} at {a.best_tones}).", flush=True)
     if mail is not None:
         mail.finish(args.mail_out)
-        sent_all = args.mail_radiopost or len(session.sent_mids) == len(args.mail_send or [])
-        return 0 if ok and done and not session.failure and sent_all else 1
+        return 0 if ok and done and not session.failure and not unsent else 1
     return 0 if ok else 1
 
 

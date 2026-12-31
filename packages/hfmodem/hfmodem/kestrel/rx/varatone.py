@@ -234,26 +234,41 @@ def _derotate(cells: np.ndarray, rec: ToneRecord) -> tuple[np.ndarray, np.ndarra
     return cells[:, C0:] * np.exp(2j * np.pi * g / 128), g >= 0
 
 
-def lock(y0: np.ndarray, rec: ToneRecord) -> tuple[int, float]:
-    """Band 0's t = 0 in the matched-filter output, payload-blind: the energy phase
-    within a symbol, then the symbol start whose grid-row-0 de-rotated increments
-    collapse hardest onto the QPSK lattice, then the energy peak within +-48."""
-    e = np.abs(y0) ** 2
-    n = len(e) // H * H
-    p0 = int(e[:n].reshape(-1, H).mean(0).argmax())
-    v = y0[p0::H]
-    if len(v) < rec.nsym:
+def lock(y: np.ndarray, rec: ToneRecord) -> tuple[int, float]:
+    """Band 0's t = 0 in the matched-filter outputs of the record's leading bands,
+    payload-blind, and band 0's lattice collapse there: band 0's energy phase
+    within a symbol, then the symbol start whose grid de-rotated increments
+    collapse hardest onto the QPSK lattice, then the energy peak within +-48.
+
+    An increment turns by the carrier offset alone, whatever phase the channel
+    gives its band, so the bands' fourth powers add as one sum. An increment
+    under its band's median enters at the square of its share of it, and none
+    counts for more than one: a burst is placed by how many of its cells sit
+    on the lattice, never by how loud something else in the capture is."""
+    stagger = np.array(rec.stagger[:len(y)])
+    span = y.shape[1] - int(stagger.max())
+    e = np.abs(y[0, :span]) ** 2
+    p0 = int(e[:span // H * H].reshape(-1, H).mean(0).argmax())
+    cells = (span - p0 - 1) // H + 1
+    if cells < rec.nsym:
         return p0, 0.0
-    g = grid(1)[0, :rec.nsym - C0]
-    win = np.lib.stride_tricks.sliding_window_view(v, rec.nsym)[:, C0:] * np.exp(2j * np.pi * g / 128)
-    q = _collapse(win, g >= 0)
-    j = int(q.argmax())
+    v = np.stack([y[b, p0 + s:p0 + s + span:H][:cells] for b, s in enumerate(stagger)])
+    g = grid(rec.nb)[:len(y), :rec.nsym - C0]
+    d = v[:, 1:] * np.conj(v[:, :-1])
+    mag = np.maximum(np.abs(d), 1e-30)
+    weight = np.minimum(mag / np.median(mag, axis=1, keepdims=True), 1.0) ** 2
+    fourth = np.lib.stride_tricks.sliding_window_view(
+        (d / mag) ** 4 * weight, rec.nsym - 1, axis=1)[:, :, C0:]
+    turned = np.exp(2j * np.pi * (g[:, 1:] - g[:, :-1]) / 32)[:, None, :]
+    known = ((g[:, 1:] >= 0) & (g[:, :-1] >= 0))[:, None, :]
+    j = int(np.abs(np.sum(fourth * turned, axis=(0, 2), where=known)).argmax())
+    q = _collapse(v[0, j + C0:j + rec.nsym] * np.exp(2j * np.pi * g[0] / 128), g[0] >= 0)
     c = p0 + H * j
     t = H * np.arange(rec.nsym)
     lo = max(-48, -c)
     hi = min(48, len(e) - 1 - c - t[-1])
     c += lo + int(np.argmax([e[c + d + t].sum() for d in range(lo, hi + 1)]))
-    return c, float(q[j])
+    return c, float(q)
 
 
 def sample(y: np.ndarray, rec: ToneRecord, n0: int) -> np.ndarray:
@@ -382,16 +397,13 @@ def _read(x: Audio, rec: ToneRecord, df: float | None = None, *,
           n0: int | None = None) -> _Read:
     if df is None:
         tried = [(x.matched(rec.centres[0], d, rec.pulse), d) for d in _TRIALS]
-        locks = [lock(y, rec) for y, _ in tried]
-        best = int(np.argmax([q for _, q in locks]))
-        (y0, df), (n0, q) = tried[best], locks[best]
+        y0, df = max(tried, key=lambda trial: lock(trial[0][None], rec)[1])
     else:
         y0 = x.matched(rec.centres[0], df, rec.pulse)
-        if n0 is None:
-            n0, q = lock(y0, rec)
-        else:
-            q = None
     y = np.stack([y0] + [x.matched(c, df, rec.pulse) for c in rec.centres[1:]])
+    q = None
+    if n0 is None:
+        n0, q = lock(y, rec)
     cells = sample(y, rec, n0)
     if q is None:
         q = float(band_scores(cells, rec)[0])

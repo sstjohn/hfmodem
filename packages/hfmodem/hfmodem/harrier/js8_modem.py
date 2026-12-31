@@ -20,6 +20,7 @@ import numpy as np
 from hfmodem.harrier import js8
 from hfmodem.harrier.js8_message import FIRST, Assembler
 from hfmodem.harrier.js8_station import Js8Station, Over
+from hfmodem.harrier.slot import Decoder
 
 #: The level of our signal against full scale.
 PEAK = 0.8
@@ -29,6 +30,16 @@ _LATE_S = 0.7
 #: A frame is handed to the station this long before it is due, at most and at least.
 _AHEAD_S, _LEAST_S = 0.6, 0.25
 _LEAD_S = 1.0
+
+
+def _decode(visit, name, begun, audio, rate, start, emit):
+    frames = []
+    if audio is not None:
+        label = f"js8 slot={begun:.3f} pass={name}"
+        emit((f"{label} begin={time.time():.6f}",))
+        frames = js8.decode(js8.SPEEDS[name], audio, rate, start=start)
+        emit((f"{label} end={time.time():.6f}",))
+    emit((visit, name, begun, frames))
 
 
 class Js8Modem:
@@ -42,6 +53,9 @@ class Js8Modem:
         self.contact, self.resting = contact, resting
         self.station = station or Js8Station()
         self.station.admit = self._admit
+        self.timing = lambda line: None
+        self._visit = 0
+        self.decoder = self._decoder()
         self.authority = self.fence = None
         self.speeds = tuple(js8.SPEEDS.values())
         self._parts = {s.name: Assembler(s.signal.slot_s, s.signal.spacing_hz) for s in self.speeds}
@@ -113,8 +127,12 @@ class Js8Modem:
     def _admit(self) -> bool:
         return self.contact is None or self.contact.admit(authority=self.authority, fence=self.fence)
 
+    def _decoder(self):
+        return Decoder(lambda message: self.station.observe("say", message), _decode, depth=16)
+
     def _run(self) -> None:
         try:
+            self.decoder.start()
             while not self._stop.is_set():
                 try:
                     first = self._queue.get(timeout=0.05)
@@ -126,6 +144,8 @@ class Js8Modem:
                         self._take(self._queue.get_nowait())
                 self.step()
         finally:
+            self.decoder.close()
+            self.decoder = self._decoder()
             self.station.end("the modem stopped", say=False)
             if self.contact is not None:
                 self.contact.close()
@@ -163,9 +183,12 @@ class Js8Modem:
         self.station.tidy(now, self._over if self._frames else None)
         if resting:
             self._done.clear()
+            self._visit += 1
+            self._receive(now)
             return
         for speed in self.speeds:
             self._listen(speed, now)
+        self._receive(now)
         self._send()
         if self.contact is not None:
             self.contact.release_if(lambda: self.station.idle and not self._frames)
@@ -181,16 +204,27 @@ class Js8Modem:
         start = self._index(begun)
         stop = min(self._end, start + round(signal.slot_s * self.card_rate))
         first = max(self._end - len(self._audio), start - round(_LEAD_S * self.card_rate))
-        parts = self._parts[speed.name]
+        audio = None
         ours = sum(max(0, min(b, stop) - max(a, start)) for a, b in self._spans)
         if stop - max(first, start) > 0.6 * signal.duration_s * self.card_rate and ours < 0.5 * (stop - start):
             offset = first - (self._end - len(self._audio))
             audio = self._audio[offset:offset + stop - first]
-            for d in js8.decode(speed, audio, self.card_rate, start=start - first):
+        self.decoder.put(0, self._visit, speed.name, begun, audio, self.card_rate, start - first)
+
+    def _receive(self, now):
+        for item in self.decoder.poll():
+            if len(item) == 1:
+                self.timing(item[0])
+                continue
+            visit, name, begun, frames = item
+            if visit != self._visit:
+                continue
+            parts, speed = self._parts[name], js8.SPEEDS[name]
+            for d in frames:
                 for m in parts.hear(begun + d.dt_s, d.hz, d.snr_db, d.payload, d.flags, d.frame):
                     self.station.hear(m, speed, now)
-        for m in parts.expire(begun):
-            self.station.hear(m, speed, now)
+            for m in parts.expire(begun):
+                self.station.hear(m, speed, now)
 
     def _send(self) -> None:
         over = self._over
@@ -204,6 +238,10 @@ class Js8Modem:
         signal = over.speed.signal
         slot = int((now + _LEAST_S - signal.start_s) // signal.slot_s) + 1
         due = slot * signal.slot_s + signal.start_s
+        if self._frames and slot > self._slot + 1:
+            missed = now + _LEAST_S - ((self._slot + 1) * signal.slot_s + signal.start_s)
+            self.station.observe("say", f"computer too late by {missed * 1000:.0f} ms, restarting message")
+            self._frames = []
         if due - now > _AHEAD_S:
             return
         if not self._frames or slot != self._slot + 1:
@@ -213,6 +251,7 @@ class Js8Modem:
         hz = over.hz
         self.opening = bool(flags & FIRST)
         audio = PEAK * js8.waveform(over.speed, payload, flags, hz, RATE)
+        self.due = due
         at = self._index(due)
         self.sending = True
         try:

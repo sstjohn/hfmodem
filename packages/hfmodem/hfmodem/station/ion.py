@@ -8,6 +8,7 @@ from hfmodem.kahu import draft, link as frames, tables, transmit, words
 from hfmodem.kahu.receiver import Receiver
 from hfmodem.kahu.session import Session
 
+from .bursts import carrying
 from .aether import AetherModem, Runtime as GrantedRuntime
 
 
@@ -58,6 +59,17 @@ class Runtime(GrantedRuntime):
 
     def _session_heard(self, heard):
         before = self.session.size
+        if not heard.partial and not heard.failed and frames.read_user(heard.user).session == 0:
+            for raw in heard.frames:
+                try:
+                    frame = frames.read(raw) if raw else None
+                except ValueError:
+                    continue
+                if frame and frame.kind == 0xfe and not frame.flags and not frame.field:
+                    observer = self.modem and self.modem.observer
+                    if report := getattr(observer, 'modem_public_frame', None):
+                        report(frame.payload, heard.snr_db)
+                    return
         self.session.heard(heard, self._origin / draft.RATE)
         if not heard.partial:
             self._heard.append((heard, self.session.size - before))
@@ -87,7 +99,14 @@ class Runtime(GrantedRuntime):
             self._parts = len(burst.frames)
             self._asked = next((what for what in ('call', 'data', 'ACK poll', 'disconnect')
                                 if line.startswith(what)), None)
+            if line.startswith(('ACK,', 'full ACK,')):
+                line += f' ack={self.session._receive_at}+{sum(map(len, self.session._held.values()))}'
             self._say('tx', line)
+
+    def _about(self, turn):
+        burst, = turn
+        read = map(frames.read, burst.frames)
+        return carrying(b''.join(frame.payload for frame in read if frame.kind == frames.DATA))
 
     def _make_audio(self, turn):
         burst, = turn

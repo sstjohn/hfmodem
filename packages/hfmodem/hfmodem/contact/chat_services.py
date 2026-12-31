@@ -9,11 +9,15 @@ class Readiness:
     reason: str = ''
 
 
+def board_available(session):
+    core = getattr(getattr(session, 'bbs', None), 'core', None)
+    return core is not None and getattr(core, 'available', True)
+
+
 def hosting(session):
     """Whether this station has a board or files of its own to offer."""
     catalog = getattr(getattr(session, 'bbs_host', None), 'catalog', None)
-    return (getattr(getattr(session, 'bbs', None), 'core', None) is not None
-            or catalog is not None and catalog.usable)
+    return board_available(session) or catalog is not None and catalog.usable
 
 
 def readiness(session, service, *, generation=None, advertisement=False, reply=False, settled=False,
@@ -37,7 +41,7 @@ def readiness(session, service, *, generation=None, advertisement=False, reply=F
     if not link.profile.permits(channel, service, operator=ours):
         reasons.append('this channel is not set up for that service')
     if not advertisement and service != 'bbs' and c.unmarked:
-        reasons.append(f'{session.peer} has shown no chat program')
+        reasons.append(f'{session.peer} has sent no CHAT records')
     if not (advertisement or reply) and session.on_calling_channel():
         reasons.append('still on the calling frequency')
     if settled and (session.flow.state != 'connected' or session._opening

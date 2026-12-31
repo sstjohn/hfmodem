@@ -196,13 +196,13 @@ def sid_capabilities(sid: str) -> set[str]:
 
 
 _CMS_CONNECTED = re.compile(r"\*\*\* \S+ connected to cms\.?")
-
-
-def _verdict(line: str) -> bool:
-    said = line.casefold()
-    return (said.startswith(("invalid login challenge response", "login failed"))
-            or "attempts remaining" in said
-            or (said.startswith("*** ") and not _CMS_CONNECTED.fullmatch(said)))
+_GREETING_REFUSAL = re.compile(
+    r"\*\*\* +(?:\[\d+\] +)?(?:"
+    r"(?:trimode is )?unable to|\S+ not connected to cms|unknown client types|"
+    r"invalid login challenge response|(?:secure )?login failed|timeout|"
+    r"(?:protocol )?error|b2 command|unexpected response to proposal|"
+    r"transfer failed|rejected|disconnecting)\b"
+)
 
 
 def _cut_short_connected(tail: str) -> bool:
@@ -244,6 +244,7 @@ class Packed(NamedTuple):
     blob: bytes
     usize: int
     recipients: tuple[str, ...]
+    original_mid: str = ""
 
 
 class _Outbound:
@@ -326,7 +327,7 @@ class B2FSession:
                  client_sid: str = CLIENT_SID, comment: bool = True,
                  outbox: list[Message | Packed] | None = None, receive=None,
                  inbox_store: InboxStore | None = None,
-                 greeting_sid_first: bool = False, forward=()):
+                 greeting_sid_first: bool = False, forward=(), contact=None):
         assert role in ("calling", "answering")
         self.mycall = mycall.upper()
         self.role = role
@@ -336,6 +337,7 @@ class B2FSession:
         self.client_sid = client_sid
         self.comment = comment
         self.greeting_sid_first = greeting_sid_first
+        self.contact = contact
         self.forward = tuple(dict.fromkeys((self.mycall, *forward)))
         self.inbox: list[Message] = []
         self.inbox_store = inbox_store if inbox_store is not None else InboxStore()
@@ -387,7 +389,10 @@ class B2FSession:
         #: Every line either end spoke, in order: `(ours, text, protocol)`.
         self._script: list[tuple[bool, str, bool]] = []
 
-        self._out = [_Outbound(m) for m in (outbox or [])]
+        self._out = []
+        self._queue = outbox or []
+        if self.role == 'answering' or self.inbox_store.room is None:
+            self._out = [_Outbound(m) for m in self.inbox_store.begin(self, self._queue)]
         self._queued_total = 0
         self.identification: LinkIdentification | None = None
         self._buf = bytearray()
@@ -444,6 +449,14 @@ class B2FSession:
         it. A refused or deferred one never reaches `sent_mids`, and an operator
         reading a summary needs to see it  [see client.summarize]."""
         return [m for m in self._out if m.offered]
+
+    @property
+    def unsent(self) -> str:
+        """Offers without a body to send, from the outbox selected at the greeting."""
+        reasons = {"pending": "not reached", "duplicate": "already held", "proposal-error": "unreadable offer"}
+        mids = [f"{one_line(m.mid)} ({reasons.get(m.status, m.status)})"
+                for m in self._out if m.status not in ("sent", "held")]
+        return "not sent: " + ", ".join(mids) if mids else ""
 
     def traffic(self) -> Traffic:
         """What has moved so far, as values nothing changes afterwards."""
@@ -676,10 +689,22 @@ class B2FSession:
         if self.receive:
             self.receive.close()
 
+    def _verdict(self, line: str) -> bool:
+        said = line.casefold()
+        if (said.startswith(("invalid login challenge response", "login failed"))
+                or "attempts remaining" in said):
+            return True
+        if not said.startswith("*** ") or _CMS_CONNECTED.fullmatch(said):
+            return False
+        # Before the SID, gateways also decorate their welcome with stars.
+        if self._state == _GREETING and not self.remote_sid:
+            return bool(_GREETING_REFUSAL.match(said))
+        return True
+
     def greeting_stalled(self) -> None:
         """The far end went quiet before its prompt; say what it left us with."""
         tail = _readable(self._buf.decode("latin-1"))
-        if not tail.startswith(';') and _verdict(tail) and not _cut_short_connected(tail):
+        if not tail.startswith(';') and self._verdict(tail) and not _cut_short_connected(tail):
             self._refused(tail)
         elif self.remote_sid:
             self._fail("gateway SID arrived without a prompt (CMS side?)")
@@ -710,7 +735,7 @@ class B2FSession:
             return ""
         said = self._buf if self._rx_head is None else self._broken_off().partition(b"\r")[0]
         tail = _readable(said[:_MAX_LINE].decode("latin-1"))
-        return tail if re.match(r"\*\*\* \S", tail) and _verdict(tail) else ""
+        return tail if re.match(r"\*\*\* \S", tail) and self._verdict(tail) else ""
 
     def error_ended(self) -> None:
         """No more of that line is coming: take it as it stands."""
@@ -793,7 +818,7 @@ class B2FSession:
         resumed stream handed this layer `FWIHJM$]`, the tail of a SID line it
         already held, on 2026-11-07, and the session it ended had a turn left.
         """
-        if _verdict(line):
+        if self._verdict(line):
             self._refused(line)
             return
         if self._in_props:
@@ -865,6 +890,10 @@ class B2FSession:
         if "B2" not in sid_capabilities(self.remote_sid):
             self._fail(f"no B2 support in remote SID {self.remote_sid!r}")
             return
+        if self.inbox_store.room is not None:
+            self._out = [_Outbound(m) for m in self.inbox_store.begin(self, self._queue)]
+        if self.contact:
+            self._out += map(_Outbound, self.contact.begin(self, cms=not self.peer_to_peer))
         lines = [f";FW: {self.mycall}", self.sid]
         if self.challenge and self.password:
             if _decimal(self.challenge) is None:
@@ -888,6 +917,8 @@ class B2FSession:
         if line.startswith("[") and line.endswith("]"):
             self.remote_sid = line
             self.log(f"remote SID {line}")
+            if self.contact and not self.contact.network:
+                self._out += map(_Outbound, self.contact.begin(self, cms=False))
         elif line.startswith(";") or line.startswith("*"):
             # Comments are recorded, never passed to free-text/error handling.
             self.log(f"handshake: {line}")
@@ -978,6 +1009,8 @@ class B2FSession:
                     self._fail(f"offset {offset} beyond {m.mid}'s {len(m.blob)} bytes")
                     return
                 self._send_body(m, offset, out)
+                if self.inbox_store.door:
+                    self.inbox_store.door.progress(m.mid)
                 m.status = "held" if verdict == "held" else "sent"
                 self.sent_mids.append(m.mid)
                 self.log(f"{m.mid}: {'held' if verdict == 'held' else 'accepted'} by "
@@ -1399,6 +1432,8 @@ class B2FSession:
             self.inbox_store.mids.add(msg.mid)
             self.log(f"received {prop.mid}: {msg.subject!r}")
         self.confirm()
+        if self.contact:
+            self.contact.settle(self)
         why = "; ".join(failures)
         if why and self._state == _DONE and not self.failure:
             self.failure = why

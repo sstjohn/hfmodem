@@ -201,6 +201,7 @@ def test_paired_launcher_stdout_screen_and_canonical_logs(tools, monkeypatch, tm
                 fake.client.close()
         monkeypatch.setattr(launch.Client, 'open', client)
         def drive(session, stream):
+            session.air.clock = lambda: 1793145600.
             (terminal if adapted else reference['terminal'])(session, stream)
         monkeypatch.setattr(launch, 'logging_say', logging_say if adapted else reference['logging_say'])
         monkeypatch.setattr(launch, 'terminal', drive)
@@ -222,9 +223,23 @@ def test_paired_launcher_stdout_screen_and_canonical_logs(tools, monkeypatch, tm
     wire_lines = [line for line in adapted[5].splitlines(keepends=True) if b' TX record to host: ' in line]
     assert wire_lines == [f'2026-10-28T00:00:00Z TX record to host: {payload!r}\n'.encode()
                           for payload in adapted[7]]
-    kept = b''.join(line for line in adapted[5].splitlines(keepends=True) if line not in wire_lines)
-    # The log quotes what either operator said; the screen, compared above, does not.
-    assert b' queued: "' in kept and kept.replace(b'"', b'') == direct[5].replace(b'"', b'')
+    # The reference logger copies the screen. The canonical log keeps the host notices
+    # and the quoted queue record, without display columns or line wrapping.
+    assert all(line.startswith(b'2026-10-28T00:00:00Z ') for line in adapted[5].splitlines())
+    kept = [line.split(b' ', 1)[1] for line in adapted[5].splitlines(keepends=True) if line not in wire_lines]
+    old = [line.split(b' ', 1)[1] for line in direct[5].splitlines(keepends=True)]
+    start = old.index(b'INFO     00:00:00 verbose on: every transmission sent and heard\n')
+    assert kept[:start] == old[:start]
+    assert kept[start:] == [
+        b'verbose on: every transmission sent and heard\n',
+        b'Status: peer N0XYZ; 7105.000 kHz (calling frequency); 500 Hz; linked. VMail parking on; '
+        b'relay notices on; 0 pending; expiry 30 days; limits 100/destination, 1000 total\n',
+        b'Operation: linked on the calling frequency, idling\n', b'Data: nothing waiting to send\n',
+        b'Auto-answer: on; calls are answered (/auto off stops that)\n', b'/qsy SLOT moves off it\n',
+        b'Operation: closing the link; /stop drops it now\n', b'Data: text queued\n', b'queued: "73<DISC>"\n',
+        b'Data: nothing waiting to send\n', b'closing: disconnecting\n',
+        b'Operation: not linked; monitoring; auto-answer on\n', b'N0XYZ disconnected; keying line reads LOW\n',
+        b'did not get through: hello\n', b'monitoring 7105.000 kHz at 500 Hz, auto-answer on\n']
     assert adapted[6:] == direct[6:]
     assert direct[0] == 'BAND 40 m 7105000 Hz\n'
     assert b'"kind": "contact"' in direct[4]

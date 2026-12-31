@@ -756,6 +756,33 @@ def test_the_close_verdict_always_names_an_outcome():
             "the session wrapper no longer greps the marker the child prints")
 
 
+@pytest.mark.parametrize("deferred", [False, True])
+def test_mail_result_counts_the_station_outbox_without_named_files(tmp_path, capsys, monkeypatch, deferred):
+    import sys
+    from hfmodem.winlink import receive
+
+    message = compose("W9SSJ", "K7ABC", "report", b"text", mid="OWN000000001")
+    session = B2FSession("W9SSJ", target="K7ABC", outbox=[message])
+    monkeypatch.setattr(receive, "calling_session", lambda *args, **kw: session)
+
+    def exchange(hs, io, client, timeout):
+        client.link_up()
+        client.on_link_data(b"[RMS-1.0-B2FHM$]\rK7ABC>\r")
+        client.on_link_data(b"FS L\r" if deferred else b"FS Y\r")
+        client.on_link_data(b"FF\r")
+        return client.done
+
+    monkeypatch.setattr(kc, "connect", lambda *args, **kw: True)
+    monkeypatch.setattr(kc, "disconnect_session", lambda *args: True)
+    monkeypatch.setattr(kc, "mail_session", exchange)
+    monkeypatch.setattr(sys, "argv", ["kestrel_connect", "--gateway", "K7ABC", "--mycall", "W9SSJ",
+                                     "--dry-run", "--no-record", "--mail-fetch", "--mail-out", str(tmp_path)])
+    assert kc.main() == int(deferred)
+    out = capsys.readouterr().out
+    assert ("mail: not sent: OWN000000001 (deferred)" in out) == deferred
+    assert ("mail: exchange complete" in out) != deferred
+
+
 def test_onair_mail_dry_run_reports_its_stage(tmp_path):
     """The keying tool end to end on its radioless path: flags parse, the
     session attaches, the run completes with no rig and no audio device, and

@@ -22,7 +22,7 @@ WITH_SSID = tuple(mode for mode in MODES if mode not in TYPED)
 
 
 def connect(listener, mode, called='W9SSJ'):
-    if mode in VARA_HOSTS:
+    if mode in VARA_HOSTS or mode == 'sabir':
         return listener.receive(mode, 'line', f'CONNECTED K1ABC {called} 500')
     if mode in TYPED:
         return listener.receive(mode, 'line', f'CONNECTED K1ABC {called} 50')
@@ -200,11 +200,11 @@ def test_answering_stops_and_resumes_in_one_mode_or_all(desk):
     desk.answer(False)
     assert {mode: next(c for c in reversed(desk.commands[mode]) if not c.startswith('MY')) for mode in MODES} == {
         **dict.fromkeys(MODES, 'LISTEN OFF'), 'pactor': 'CONTYPE 0', 'ardop': 'LISTEN FALSE', 'js8': 'LISTEN FALSE',
-        'sitor': 'LISTEN FALSE'}
+        'sitor': 'LISTEN FALSE', 'sabir': 'LISTEN FALSE'}
     desk.answer(True)
     assert {mode: desk.commands[mode][-1] for mode in MODES} == {
         **dict.fromkeys(MODES, 'LISTEN ON'), 'pactor': 'CONTYPE 3', 'ardop': 'LISTEN TRUE', 'js8': 'LISTEN TRUE',
-        'sitor': 'LISTEN TRUE'}
+        'sitor': 'LISTEN TRUE', 'sabir': 'LISTEN TRUE', 'ohf2800': 'LISTEN CQ'}
     assert all(row['calls'][0] == 'W9SSJ' for row in desk.answering().values())
 
 
@@ -223,7 +223,7 @@ def test_the_display_names_the_contact_and_rests_the_others(desk, mode, monkeypa
 def test_ten_callers_in_a_row_across_modes_each_get_their_service(desk):
     asked = [('mail', b'[Pat-0.16-B2FHM$]\r'), ('bbs', b'hello\r'), ('chat', b'5 <AWQ>')]
     for n in range(10):
-        mode, (name, words) = MODES[n % len(MODES)], asked[n % 3]
+        mode, (name, words) = tuple(MODES)[n % len(MODES)], asked[n % 3]
         link = connect(desk, mode)
         desk.receive(mode, 'data', words)
         assert link.service == name and link.read() == words
@@ -337,7 +337,7 @@ def test_no_service_leaves_answering_disabled(listener, mode):
     assert connect(listener, mode) is None
     assert not listener.incoming
     assert listener.commands[mode] == [{'pactor': 'CONTYPE 0', 'ardop': 'LISTEN FALSE', 'js8': 'LISTEN FALSE',
-        'sitor': 'LISTEN FALSE'}.get(mode, 'LISTEN OFF')]
+        'sitor': 'LISTEN FALSE', 'sabir': 'LISTEN FALSE'}.get(mode, 'LISTEN OFF')]
 
 
 def test_services_arm_their_calls_as_they_start_and_stop(listener):

@@ -4,7 +4,7 @@
 import {ask, el as make, watch} from './run.mjs';
 import {addView} from './views.mjs';
 
-const SOURCES = ['our receiver', 'PSKReporter', 'WSPRnet', 'Reverse Beacon Network'];
+const SOURCES = ['our receiver', 'PSKReporter', 'WSPRnet', 'ohfd.org', 'FreeDV Reporter', 'Reverse Beacon Network'];
 const AGES = [[1, 'Last hour'], [3, 'Last 3 hours'], [24, 'Last day'], [168, 'Last 7 days'], [720, 'Last 30 days']];
 const MODE_NAMES = {pactor: 'PACTOR', vara: 'VARA', ardop: 'ARDOP', rpr: 'Robust Packet', packet: 'HF packet'};
 const EVIDENCE = {
@@ -319,7 +319,7 @@ class RunBar {
 
 /** `vara-chat` as "VARA chat", and `hear-ft8` as "FT8"; the beacons are a plain word. */
 export const signalName = name => name === 'hear-beacons' ? 'beacons'
-  : name.replace('hear-', '').toUpperCase().replace('-CHAT', ' chat');
+  : name.replace('hear-', '').toUpperCase().replace('-CHAT', ' chat').replace(/^(FREEDV|RADEV2)$/, 'RADE V2').replace(/^PACEV1$/, 'PACE V1');
 const stepName = s => s.do === 'sound' ? `${s.signal.startsWith('hear-') ? 'Listen for' : 'Sound with'} ${signalName(s.signal)} on ${s.band_m} m`
   : `Call ${s.call ?? ''} on ${s.band_m} m, ${MODE_NAMES[s.mode] ?? s.mode}`;
 
@@ -346,8 +346,10 @@ function steps(plan, {running, order, skip} = {}) {
 
 export function sendWord(s) {
   if (s.why_not) return `Nothing on ${s.band_m} m: ${s.why_not}`;
+  if (!s.times && s.dial_reason) return `${s.dial_reason}. Listens on USB. Sends nothing.`;
   if (!s.times) return `Listens on dial ${mhz(s.dial_hz)} MHz. Sends nothing.`;
   return `Sends \u201c${s.text}\u201d ${s.times === 1 ? 'once' : `${s.times} times`}, ${duration(s.seconds)} each, between ${mhz(s.low_hz)} and ${mhz(s.high_hz)} MHz`
+    + (s.dial_reason ? `, USB dial ${s.dial_reason}` : ['ohfd', 'radev2', 'pacev1', 'freedv'].includes(s.signal) ? `, dial ${mhz(s.dial_hz)} MHz USB` : '')
     + (s.power_w ? `, at ${s.power_w} W.` : ', at the power the radio is set to.');
 }
 
@@ -490,7 +492,7 @@ export async function mount(setup) {
       this.modes = el('div', {className: 'ticks'}, setup.modes.map(m => box(MODE_NAMES[m.name] ?? m.name, {value: m.name, checked: true})));
       this.task = pick('Task', Object.keys(TASKS).filter(t => t in setup.goals).map(t => [t, TASKS[t]]));
       this.minutes = el('input', {type: 'number', min: 1, max: 1440, value: 60}); this.tries = el('input', {type: 'number', min: 1, max: 9, value: 2});
-      this.signals = signalBoxes(true);
+      this.signals = el('div', {}, signalBoxes(true), el('b', {}, 'Listen only'), signalBoxes(false));
       this.power = power(); this.report = report();
       this.chosen = el('div'); this.plan = el('div'); this.past = el('div');
       this.form = el('form', {onsubmit: event => { event.preventDefault(); this.make(); }, oninput: () => this.mark()}, el('h2', {}, 'New campaign'), this.chosen,

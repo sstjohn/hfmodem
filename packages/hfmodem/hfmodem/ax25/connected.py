@@ -179,6 +179,8 @@ class Connection:
 
     def _start_close(self):
         if self._close and not self.pending and not self.offered and self.state is State.CONNECTED:
+            if self._ack_at is not None:
+                self._rr()
             self._deadline = None
             self.retries = 0
             self._state(State.DISCONNECTING)

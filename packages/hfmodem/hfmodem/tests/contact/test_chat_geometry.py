@@ -14,7 +14,7 @@ from hfmodem.contact.pchat import CALLING_HZ as PCHAT_HZ
 
 @pytest.mark.parametrize('band', CALLING_HZ)
 @pytest.mark.parametrize('form', [f for f in FORMS.values() if f.nominal_hz <= 500])
-def test_every_narrow_form_fits_every_varac_slot(band, form):
+def test_every_narrow_form_fits_every_narrow_chat_slot(band, form):
     channel = builtin(f'varac{band}')
     for _, dial in channel.slot_dials:
         assert placement(channel, form, dial) == []
@@ -35,7 +35,7 @@ def test_builtins_keep_wire_slot_numbers_and_physical_offsets():
                                           for n in DEFAULT_CODEC.slots)
 
 
-def test_scl_cf_protects_the_p4_extent_at_plus_750():
+def test_wide_chat_cf_protects_the_p4_extent_at_plus_750():
     channel = builtin('scl20')
     form = FORMS['p1-unproto-200']
     warnings = placement(channel, form, channel.dial_hz + 750)
@@ -50,7 +50,7 @@ def test_scl_cf_protects_the_p4_extent_at_plus_750():
 
 
 @pytest.mark.parametrize('form', [f for f in FORMS.values() if f.nominal_hz > 500])
-def test_wide_forms_warn_about_varac_ceiling(form):
+def test_wide_forms_warn_about_narrow_chat_ceiling(form):
     channel = builtin('varac40')
     assert placement(channel, form, channel.slot_dials[0][1])[0] == (
         f'{form.name} is {form.nominal_hz} Hz wide; {channel.id} allows 500 Hz')
@@ -70,12 +70,19 @@ def test_checks_run_in_order_and_warn_without_changing_channel():
 def test_caps_per_builtin_channel(band):
     if band in CALLING_HZ:
         assert modem_caps(builtin(f'varac{band}')) == dict(
-            vara='BW500', ardop='500MAX', pactor=1, mercury='BW500', data2g='BW500', aether='BW500', ion=None,
-             js8=50, rpr='BW500', packet='BW500', sitor=500)
+            vara='BW500', ardop='500MAX', pactor=1, mercury='BW500', data2g='BW500', aether='BW500', ion=None, modem73=None, ohf2800='BW500',
+             js8=50, rpr='BW500', packet='BW500', sitor=500, sabir='BW500')
     if band in PCHAT_HZ:
         assert modem_caps(builtin(f'scl{band}')) == dict(
-            vara='BW2300', ardop='2000MAX', pactor=4, mercury='BW2300', data2g='BW1200', aether='BW500', ion=None,
-             js8=50, rpr='BW500', packet='BW500', sitor=500)
+            vara='BW2300', ardop='2000MAX', pactor=4, mercury='BW2300', data2g='BW1200', aether='BW500', ion=None, modem73=None, ohf2800='BW500',
+             js8=50, rpr='BW500', packet='BW500', sitor=500, sabir='BW1500')
+
+
+def test_pactor_two_leaves_room_for_the_opening_call():
+    channel = builtin('vchat20')
+    assert modem_caps(channel)['pactor'] == 1
+    assert modem_caps(channel, answer_bw=500)['pactor'] == 2
+    assert modem_caps(replace(channel, spacing_hz=500), answer_bw=500)['pactor'] == 1
 
 
 def test_caps_use_measured_edges_as_well_as_nominal_class():
@@ -84,10 +91,10 @@ def test_caps_use_measured_edges_as_well_as_nominal_class():
     assert modem_caps(channel)['mercury'] == 'BW2750'
     cramped = replace(channel, spacing_hz=2000)
     assert modem_caps(cramped) == dict(
-        vara='BW500', ardop='1000MAX', pactor=1, mercury='BW500', data2g='BW500', aether='BW500', ion=None,
-             js8=50, rpr='BW500', packet='BW500', sitor=500)
+        vara='BW500', ardop='1000MAX', pactor=1, mercury='BW500', data2g='BW500', aether='BW500', ion=None, modem73=None, ohf2800='BW500',
+             js8=50, rpr='BW500', packet='BW500', sitor=500, sabir='BW500')
     assert modem_caps(replace(channel, slot_width_hz=100, spacing_hz=750)) == dict.fromkeys(
-        ('vara', 'ardop', 'pactor', 'mercury', 'data2g', 'aether', 'ion', 'rpr', 'packet', 'sitor')) | {'js8': 50}
+        ('vara', 'ardop', 'pactor', 'mercury', 'data2g', 'aether', 'ion', 'ohf2800', 'modem73', 'rpr', 'packet', 'sitor', 'sabir')) | {'js8': 50}
 
 
 def test_extent_bound_and_neighbour_windows_include_asymmetric_edges():
@@ -164,7 +171,7 @@ def test_an_old_custom_plan_without_slots_keeps_its_explicit_empty_plan(tmp_path
     assert (channel.slot_width_hz, channel.spacing_hz) == (500, 750)
 
 
-def test_pactor_chat_keeps_an_empty_slot_plan_while_placement_sees_scl_slots():
+def test_pactor_chat_keeps_an_empty_slot_plan_while_placement_sees_wide_chat_slots():
     channel = builtin('scl20')
     assert channel.slots == ()
     assert [hz - channel.calling_hz for _, hz in channel.slot_dials] == [
@@ -184,3 +191,16 @@ def test_generated_slots_warn_when_the_dial_or_emission_crosses_the_band_edge():
     bottom = replace(channel, dial_hz=14_000_000, calling_hz=14_000_000)
     assert any(w.startswith('band edge:') for w in placement(
         bottom, '4FSK.500.100', dict(bottom.slot_dials)[1]))
+
+
+def test_sabir_uses_only_forms_inside_the_slot_and_neighbour_windows():
+    from hfmodem.contact.chat_channels import CARRIERS
+    mode = CARRIERS['sabir']
+    narrow, wide = builtin('vchat20'), builtin('pchat20')
+    assert mode.ceiling(narrow) == 'BW500'
+    assert mode.ceiling(wide) == 'BW1500'
+    assert mode.ceiling(replace(wide, slot_width_hz=2750, spacing_hz=3000)) == 'BW2750'
+    assert mode.ceiling(replace(narrow, slot_width_hz=200)) is None
+    for _, dial in narrow.slot_dials:
+        assert not placement(narrow, mode.form('call', 500), dial)
+        assert placement(narrow, mode.form('call', 1500), dial)

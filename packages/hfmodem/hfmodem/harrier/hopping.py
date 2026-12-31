@@ -161,13 +161,15 @@ def run(air, plan: Plan | Rounds, dials: dict[int, int], texts, hz: float, *, fi
         if not air.mode.clocked:
             slot = air.next_slot()
         if sends:
-            air.until(air.begins(slot) + air.mode.start_s - 2 * READY_S, heard)
-            if air.stopped:
-                break
             try:
                 if not air.ramp:
                     air.set_power()
                 text = air.next_text(texts, air.sent if air.ramp and air.mode.clocked else sent[band])
+                if air.mode.clocked and hasattr(air, "prepare"):
+                    air.prepare(text, hz)
+                air.until(air.begins(slot) + air.mode.start_s - 2 * READY_S, heard)
+                if air.stopped:
+                    break
                 air.say(f"{at}  sending {f'at {spell_power(air.watts)}: ' if air.ramp else ''}{text}")
                 sent[band] += air.send(text, slot, hz)
             except (RigError, BurstInvalidated) as error:
@@ -181,4 +183,6 @@ def run(air, plan: Plan | Rounds, dials: dict[int, int], texts, hz: float, *, fi
         slot = max(slot + 1, air.next_slot())
     if times and not plan.send:
         air.say("no band is left to send on")
+    if hasattr(air, "finish"):
+        air.finish(heard)
     return air.sent

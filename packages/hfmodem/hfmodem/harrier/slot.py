@@ -9,11 +9,16 @@ at any second, and `Heard.slot` is when it did.
 """
 from __future__ import annotations
 
+import multiprocessing
+import queue
 import re
+import threading
+from collections import deque
 from dataclasses import dataclass, replace
 
 import numpy as np
 
+from hfmodem.core import childproc
 from hfmodem.core.band import AMATEUR_HF_BANDS
 from hfmodem.harrier import ft8, message, ohfd, ohfd_message, wspr, wspr_message
 from hfmodem.harrier.calls import Calls
@@ -135,6 +140,7 @@ def render(mode: Mode, bits: int, hz: float, rate: int) -> Transmission:
         tones = wspr.symbols(bits)
         return Transmission(mode, bits, tones, wspr.waveform(tones, hz, rate))
     if mode in OHFD:
+        ohfd_message.check_send(bits)
         speed = ohfd.SPEEDS[int(mode.name[4:])]
         tones = ohfd.symbols(bits, speed.seconds)
         return Transmission(mode, bits, tones, speed.waveform(tones, hz, rate))
@@ -143,7 +149,8 @@ def render(mode: Mode, bits: int, hz: float, rate: int) -> Transmission:
 
 
 def decode(mode: Mode, audio: np.ndarray, rate: int, *, slot: float = 0.0, start: int = 0,
-           calls: Calls | None = None, dial_hz: float | None = None) -> list[Heard]:
+           calls: Calls | None = None, dial_hz: float | None = None,
+           focus_hz: float | None = None) -> list[Heard]:
     """Who was heard in the slot that begins at sample `start` of `audio`, at Unix time `slot`.
 
     Pass the same `calls` from slot to slot: it puts names to hashed callsigns. For OHFD,
@@ -157,9 +164,10 @@ def decode(mode: Mode, audio: np.ndarray, rate: int, *, slot: float = 0.0, start
         return [Heard("wspr", slot, d.message.text, d.bits, d.message.call, "", d.message.grid,
                       d.snr_db, d.hz, d.dt_s, d.sure, d.drift_hz, d.message.power_dbm, dial_hz)
                 for d in wspr.decode(audio, rate, start=start, calls=calls)]
+    band = {} if focus_hz is None else dict(low_hz=focus_hz - 5, high_hz=focus_hz + 6)
     return [Heard("ft8", slot, d.message.text, int("".join(map(str, d.bits)), 2), d.message.call,
                   d.message.to, d.message.grid, d.snr_db, d.hz, d.dt_s, dial_hz=dial_hz)
-            for d in ft8.decode(audio, rate, start=start, calls=calls)]
+            for d in ft8.decode(audio, rate, start=start, calls=calls, **band)]
 
 
 class Listener:
@@ -188,7 +196,8 @@ class Listener:
         #: How late signals begin by the clock given, once that looks wrong.
         self.clock_off_s: float | None = None
         self._empty = 0
-        self._audio = np.zeros(0, dtype=np.float32)
+        self._blocks = deque()
+        self._samples = 0
         self._now = 0.0
         self._last: int | None = None
 
@@ -199,7 +208,10 @@ class Listener:
             self._now = now - (len(samples) - at - len(block)) / self.rate
             if self._last is None:
                 self._last = self._ended(self._now - len(block) / self.rate)
-            self._audio = np.concatenate([self._audio, block])[-self._keep:].astype(np.float32)
+            self._blocks.append(np.array(block, dtype=np.float32))
+            self._samples += len(block)
+            while self._samples - len(self._blocks[0]) >= self._keep:
+                self._samples -= len(self._blocks.popleft())
             slot = self._ended(self._now)
             if slot < self._last - 1:       # the clock was set back
                 self._last = slot
@@ -218,29 +230,36 @@ class Listener:
     def _decode(self, slot: int) -> list[Heard]:
         self._last = slot
         begun = slot * self.mode.slot_s
-        start = len(self._audio) - round((self._now - begun) * self.rate)
-        if len(self._audio) - max(start, 0) < 0.6 * self.mode.duration_s * self.rate:
+        size = min(self._samples, self._keep)
+        start = size - round((self._now - begun) * self.rate)
+        if size - max(start, 0) < 0.6 * self.mode.duration_s * self.rate:
             return []
         lead = min(start, round(self._LEAD_S * self.rate))
-        heard = decode(self.mode, self._audio[start - lead:] if lead > 0 else self._audio, self.rate,
-                       slot=begun, start=lead, calls=self.calls, dial_hz=self.dial_hz)
+        return self._read(begun, start, lead)
+
+    def _read(self, begun, start, lead, *, focus_hz=None, check_clock=True):
+        audio = np.concatenate(self._blocks)[-self._keep:]
+        heard = decode(self.mode, audio[start - lead:] if lead > 0 else audio, self.rate,
+                       slot=begun, start=lead, calls=self.calls, dial_hz=self.dial_hz, focus_hz=focus_hz)
+        if not check_clock:
+            return heard
         self._empty = 0 if heard else self._empty + 1
         if len(heard) >= self._TOGETHER:
             off = float(np.median([h.dt_s for h in heard]))
             self.clock_off_s = off if abs(off) > self._OFF_S else None
         elif self._empty == self._EMPTY:
             self._empty = 0
-            self.clock_off_s = self._elsewhere(start)
+            self.clock_off_s = self._elsewhere(audio, start)
         return heard if self.clock_off_s is None else [replace(h, timed=False) for h in heard]
 
-    def _elsewhere(self, start: int) -> float | None:
+    def _elsewhere(self, audio, start: int) -> float | None:
         """How late the signals begin that lie outside their slots, if there are any."""
         for before in self._ELSEWHERE_S[self.mode.name]:
             at = start - before * self.rate
             if at < 0:
                 continue
             until = at + round(self.mode.slot_s * self.rate)
-            off = [h.dt_s - before for h in decode(self.mode, self._audio[at:until], self.rate) if h.sure]
+            off = [h.dt_s - before for h in decode(self.mode, audio[at:until], self.rate) if h.sure]
             if off:
                 half = self.mode.slot_s / 2
                 return (float(np.median(off)) + half) % self.mode.slot_s - half
@@ -270,10 +289,139 @@ class Anytime:
 
     def _heard(self, decodes: list[ohfd.Decode]) -> list[Heard]:
         return [Heard(f"ohfd{d.seconds}", self._now - (self._samples - d.begun) / self.rate, d.message.text,
-                      d.info, d.message.call, "", d.message.grid, d.snr_db, d.hz, None, drift_hz=d.drift_hz,
+                      d.info, d.message.call, d.message.to, d.message.grid, d.snr_db, d.hz, None, drift_hz=d.drift_hz,
                       power_dbm=d.message.power_dbm, dial_hz=self.dial_hz) for d in decodes]
 
 
 def clock_remark(off_s: float) -> str:
     return (f"signals begin {abs(off_s):.1f} s {'late' if off_s > 0 else 'early'}: "
             f"the clock that times the slots looks {'fast' if off_s > 0 else 'slow'}")
+
+
+def _serve(pipe, read):
+    try:
+        while (job := pipe.recv()) is not None:
+            read(*job, pipe.send)
+            pipe.send(None)
+    except (EOFError, OSError):
+        pass
+    finally:
+        pipe.close()
+
+
+def _worker(pipes, readers):
+    childproc.lower_priority(10)
+    childproc.end_with_owner()
+    # A late partner can become readable while the band is still being searched.
+    threads = [threading.Thread(target=_serve, args=pair, daemon=True) for pair in zip(pipes, readers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+
+class Decoder:
+    """One process per receiver. Each search has its own pipe and bounded input.
+    Only the couriers wait for the child, even if it stops mid-transfer.
+    Hand-stepped recordings run the same searches on the recording's clock."""
+
+    def __init__(self, say, *readers, depth=512):
+        self.depth = depth
+        self.say, self.readers = say, readers
+        self._jobs = []
+        self._results = queue.SimpleQueue()
+        self._closing = threading.Event()
+        self.process = None
+        self.failed = False
+        self.pending = 0
+
+    def __enter__(self):
+        try:
+            self.start()
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def start(self):
+        ctx = multiprocessing.get_context("spawn")
+        parents, children = zip(*(ctx.Pipe() for _ in self.readers))
+        self.process = ctx.Process(target=_worker, args=(children, self.readers), daemon=True)
+        try:
+            childproc.start_single_threaded(self.process)
+        finally:
+            for child in children:
+                child.close()
+        for pipe in parents:
+            jobs = queue.Queue(maxsize=self.depth)
+            thread = threading.Thread(target=self._exchange, args=(jobs, pipe), daemon=True)
+            thread.start()
+            self._jobs.append((jobs, thread))
+
+    def _exchange(self, jobs, pipe):
+        try:
+            with pipe:
+                while not self._closing.is_set():
+                    job = jobs.get()
+                    pipe.send(job)
+                    if job is None:
+                        return
+                    while (item := pipe.recv()) is not None:
+                        self._results.put(item)
+                    self._results.put(None)
+        except (EOFError, OSError):
+            if not self._closing.is_set():
+                self._results.put("decoder stopped")
+
+    def put(self, lane, *job):
+        if self.failed:
+            return
+        if self.process is None:
+            self.readers[lane](*job, self._results.put)
+            return
+        try:
+            self._jobs[lane][0].put_nowait(job)
+            self.pending += 1
+        except queue.Full:
+            self._fail("decoder fell behind")
+
+    def _fail(self, why):
+        if not self.failed:
+            self.failed = True
+            self.say(f"{why}, reception stopped")
+
+    def poll(self):
+        if self.process is not None and not self.process.is_alive():
+            self._fail("decoder stopped")
+        while True:
+            try:
+                item = self._results.get_nowait()
+            except queue.Empty:
+                return
+            if item is None:
+                self.pending -= 1
+            elif isinstance(item, str):
+                self._fail(item)
+            else:
+                yield item
+
+    def close(self):
+        self._closing.set()
+        for jobs, _ in self._jobs:
+            try:
+                jobs.put_nowait(None)
+            except queue.Full:
+                pass
+        if self.process is not None and self.process.pid is not None:
+            self.process.join(.1)
+            if self.process.is_alive():
+                self.process.terminate()
+                self.process.join(.2)
+            if self.process.is_alive():
+                self.process.kill()
+                self.process.join()
+            for _, thread in self._jobs:
+                thread.join()

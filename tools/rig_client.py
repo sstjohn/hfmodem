@@ -241,12 +241,20 @@ class Rig:
             scale_w = power_scale(profile, command, saved=scale_w)
             if not scale_w:
                 return None
+            def read():
+                try:
+                    return float(RigctldCat._reading(command("l RFPOWER"), "Level Value")) * scale_w
+                except (OSError, RigError, ValueError):
+                    return None
+
+            got = read()
+            if watts is None or got == watts:
+                return got
             try:
-                if watts is not None:
-                    command(f"L RFPOWER {watts / scale_w:g}")
-                return float(RigctldCat._reading(command("l RFPOWER"), "Level Value")) * scale_w
-            except (OSError, RigError, ValueError):
+                command(f"L RFPOWER {watts / scale_w:g}")
+            except (OSError, RigError):
                 return None
+            return read()
 
     # -- PTT -------------------------------------------------------------------
     @property

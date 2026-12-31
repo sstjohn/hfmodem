@@ -162,9 +162,41 @@ sender clips the crests of its slower formats, which a receiver would otherwise 
 noise. besra makes the same clipping again from the words it has read and leaves it out of
 the ratio it reports.
 
+If the signal jumps between two steady levels in a group of carrier symbols, besra
+can read both parts at a common level. When all the words check, it measures the
+signal and noise at the levels received.
+
 A transmission whose words could not be read is reported at no more than 1 dB above what its
 format needs. One whose words were sound but empty is reported at least 4 dB below that need.
 Either report is marked as not measured on data.
+
+Some stations report weak signals a few dB low. After two complete
+deliveries with a low estimate, besra tries a faster format if it can.
+An empty delivery map without a level leaves the estimate alone.
+
+## Silence after an empty delivery map
+
+When besra hears a data heading but reads no words, it sends an empty delivery
+map. Before polling, it leaves time for the other station to try again, wait
+for an answer and poll. A signal on the channel restarts the full wait.
+
+The answerer waits longer so the caller can poll first. These times are
+in seconds at 2000 Hz with the default keying limit. If besra hears VOX
+tones from the other station, it allows another half second for the answer.
+
+| Measured level | Time allowed for the retry | Caller waits | Answerer waits |
+|---|---:|---:|---:|
+| 3 dB or more | 23 | 39.9 | 51.8 |
+| −4 dB to below 3 dB | 28 | 44.9 | 56.8 |
+| Weaker, unknown or stale | 47 | 63.9 | 75.8 |
+
+The retry allowances leave 3 dB for a drop in signal. On the air, the
+longest transmission with data at 0 dB or better took 21.6 seconds.
+From −5 to −1 dB none took more than 20 seconds. Both times include
+the turn from one station to the other.
+
+When besra reads any words, it keeps the ordinary wait and holds the first
+poll until the channel is quiet. Later polls keep their usual timing.
 
 ## Data formats
 
@@ -183,6 +215,25 @@ Any station can read all of the formats in this table. besra sends these:
 - At 500 Hz, one transmission in format 42 that goes unanswered ends its use on that link.
 
 Data is received in every format at every width.
+
+besra starts on carriers. It sends about six seconds of data in a format
+that has yet to deliver a word on this link. One word can take longer.
+If another 1.5 seconds would finish the message, it sends the rest in the
+same turn. When trying a new QAM format for a longer message or stepping
+up after a delivery, it allows 5 dB to spare for 16-QAM and 7 dB for
+64-QAM and 256-QAM.
+
+If no words arrive, the next carrier transmission is short too. The sender
+tries a sturdier format if one is available. It waits for two complete
+deliveries before trying the failed format or one that needs more signal.
+Each repeat failure adds two more deliveries to the wait. A complete
+delivery with a report at least 4 dB above the one at the loss ends the
+wait early. The sender usually steps up one carrier format at a time.
+
+After a fade takes the sender down to format 24, a complete delivery with
+3 dB to spare for a faster format lets it skip steps. If the next block
+also arrives in full, the sender uses that measurement directly. Both
+reports must be measurements on data.
 
 ## Tone formats
 
@@ -205,9 +256,7 @@ and 391 to 674 at the two wider settings. A setting of 42 seconds allows even a 
 word with an answer in front. besra sends one tone word at a time. It can receive two
 consecutive words of format 42 lasting 57.772 seconds.
 
-besra starts on carriers. It discounts one loss immediately after a complete
-success. When it counts a whole transmission as lost, it tries a sturdier
-carrier format, aiming for at most 10 seconds. Tones follow a loss in two cases.
+Tones follow a loss in two cases.
 
 - The transmission, its retry and the polls after each all went unanswered. Any
   reply ends this case, and the next data goes on carriers.
@@ -436,7 +485,7 @@ The first two rows are contacts on the air; the others are simulated audio.
 | Format 42 frames at 2000 and 2400 Hz | The reference frames in `burst_vectors.json` | [T] |
 | Contacts at 2000 and 2400 Hz on a path fading at 8 Hz, with a peer that hears format 42 and one that does not | besra alone | [T] |
 | Encrypted contacts, lost transmissions included, with a stand-in cipher | besra alone | [T] |
-| The words keyed without a cipher, and when | The same script on a link without the plug-in point | [T] |
+| The words keyed without a cipher, and when | The same script with a provider that offers no cipher | [T] |
 | Frames of every kind read mistuned and through noise | besra's own transmitter | [T] |
 
 `test_burst.py`, `test_burst_choices.py`, `test_burst_frames.py`, `test_burst_wide.py`, `test_burst_edges.py`,

@@ -277,7 +277,10 @@ def test_queued_receive_cannot_prove_a_reselected_generation(voice_owner, stage4
     select(owner)
     raw(owner)
     session = owner.session
-    session._capture(np.full((4800, 1), .125, np.float32), 4800, NS(), False)
+    now = stage4.clock.now
+    stage4.clock.now += .1
+    times = NS(inputBufferAdcTime=now, currentTime=stage4.clock.now)
+    session._capture(np.full((4800, 1), .125, np.float32), 4800, times, False)
     owner.terminal.key('c')
     select(owner)
     class Segments:

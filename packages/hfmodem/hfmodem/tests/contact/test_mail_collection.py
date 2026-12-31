@@ -220,6 +220,8 @@ def test_corrupt_notification_store_is_preserved(tmp_path):
     d = Desk(mailbox=tmp_path)
     path = tmp_path / 'relay-notices.json'
     path.write_text('{bad', encoding='utf-8')
+    d.mailbox.close()
+    d.mailbox.bind(d.host.client.mycall, d.mailbox.clock, d.host.client.clock)
     notice(d)
     d.do('/vmail pending')
     assert path.read_text(encoding='utf-8') == '{bad' and not d.kinds('vmail_notice')
@@ -408,6 +410,8 @@ def test_collection_with_unavailable_notice_store_warns_and_calls(tmp_path, monk
     d = Desk(mailbox=tmp_path, **{'CONNECT W9SSJ N0BBS': ['OK', 'CONNECTED W9SSJ N0BBS 500']})
     path = tmp_path / 'relay-notices.json'
     path.write_text('{bad', encoding='utf-8')
+    d.mailbox.close()
+    d.mailbox.bind(d.host.client.mycall, d.mailbox.clock, d.host.client.clock)
     if failure == 'unreadable':
         def fail():
             raise OSError('notice store unreadable')

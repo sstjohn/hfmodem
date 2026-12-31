@@ -44,6 +44,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from hfmodem.core import devices, keying
+from hfmodem.core import busy as _busy  # noqa: F401  levels reads it during a call, too late to load it
 from hfmodem.core.audio import AudioError, StationAudio, StreamLane
 from hfmodem.core.cat import CatDesync, QueryRefused
 from hfmodem.core.config import StationConfig

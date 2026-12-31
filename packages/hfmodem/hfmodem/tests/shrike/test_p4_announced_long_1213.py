@@ -271,3 +271,297 @@ def test_row04_ws8eoc_0110_no_key_inside_the_announced_sl3_long():
                 if e['audio_start'] < n(46.80) and e['audio_end'] > n(43.511)]
     assert any(at == pytest.approx(46.936, abs=.005) and e['kind'] == Kind.WORD
                for at, e in sent)
+
+
+def station(monkeypatch, samples):
+    from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
+
+    stream = Stream(samples)
+    stream.transmit = True
+    stream.wall = 0
+    stream.sample_now = lambda: max(stream.pos, stream.wall)
+    stream.key_notice, stream._blk, stream.tx_latency_n = n(.060), 128, n(.007)
+    stream.clamp_late = lambda at: max(0, stream.sample_now() + stream.key_notice - at)
+    tx = Tx(stream)
+    tx.settle = .040
+    tx.p4_probe.emissions.clear()
+    opts = tx.p4_link_options
+    opts.p4_link_timeout = len(samples)/FS
+    opts.p4_answer_offset, opts.p4_long_answer_offset = .925, 3.425
+    opts.p4_breakin, opts.p4_data = 'stock', 'long'
+    opts.tx_timing_plan = TxTimingPlan('ftdx10', 'replay', 7., 'rig-profile', 'replay',
+        'generic', 336, 0, False, 30., 1440, 'replay lead', '', '', 7.)
+    rx = tx.sessrx.p4
+    rx.cfo_hz = 0.
+    rx.expect_peer_packets(FS)
+
+    def charge(obj, name, ms):
+        method = getattr(obj, name)
+        def run(*a, **kw):
+            result = method(*a, **kw)
+            stream.wall = stream.sample_now() + round(ms*FS/1000)
+            return result
+        monkeypatch.setattr(obj, name, run)
+
+    return stream, tx, rx, charge
+
+
+def run_station(stream, tx):
+    from contextlib import ExitStack
+    from hfmodem.shrike import onair
+
+    with ExitStack() as stack:
+        flights.declared(stack, stream)
+        onair._run_p4_link(tx, stream, onair._MasterGrid(
+            0, n(1.25), 0, packet_n=36000, cs_n=12000, d_max_n=4800), role='irs')
+    return tx.p4_probe
+
+
+def seed_receiver(monkeypatch, rx, slot):
+    from hfmodem.shrike import p4turn
+
+    rx.clock.slack_s = .035
+    rx._had_irs_emission = True
+    rx.peer_onset = FS-n(1.25)
+    initialize = p4turn.P4Turn.__init__
+
+    def seed(turn, *args, **kwargs):
+        initialize(turn, *args, **kwargs)
+        turn._open_receive_epoch(0)
+        if slot == 'breakin':
+            turn._next = p4turn.Proposal(Kind.BODY, n(.075), status=0x40,
+                                         state=p4turn.State.IRS_BREAKIN)
+        else:
+            turn._next = p4turn.Proposal(Kind.WORD, n(.675), word='V27',
+                                         state=p4turn.State.IRS_ANSWER)
+        turn.keyed()
+        if slot in ('breakin', 'control'):
+            turn.peer_watch = p4turn.PeerWatch(rx.peer_onset, n(1.25), 0., 1)
+            rx.sync_peer_watch(turn.peer_watch)
+
+    monkeypatch.setattr(p4turn.P4Turn, '__init__', seed)
+
+
+@pytest.mark.parametrize('slot', ['normal', 'breakin', 'control', 'unread-body'])
+def test_short_answer_precedes_recovery(monkeypatch, slot):
+    import numpy as np
+    from hfmodem.shrike import p4breakintx, p4hold, p4robusttx, p4shorttx
+
+    samples = np.zeros(n(2.22), np.float32)
+    data = bytes(range(40))
+    if slot == 'normal':
+        packet = p4shorttx.short_packet(data, 0)
+    elif slot == 'control':
+        packet = p4robusttx.robust_short(13)
+    else:
+        packet = p4breakintx.changeover_packet(b'', 0x40, word_render='stock')
+        if slot == 'unread-body':
+            packet[n(.32):] = 0
+    samples[FS:FS+len(packet)] = packet
+    stream, tx, rx, charge = station(monkeypatch, samples)
+    seed_receiver(monkeypatch, rx, slot)
+    charge(stream, 'take_until', 5)
+    charge(rx, 'prepare_packet', 20)
+    charge(rx, 'read_partial', 24 if slot != 'control' else 40)
+    charge(rx, 'read_window', 85)
+    decode = p4hold.BreakinHold._decode_normal
+    attempts = []
+
+    def recover(hold, scores, *, iterations):
+        if iterations == 1:
+            hold._normal_crc_valid = False
+            return None
+        attempts.append(bool(tx.slots_used))
+        stream.wall = stream.sample_now()+n(.820)
+        return decode(hold, scores, iterations=iterations)
+
+    monkeypatch.setattr(p4hold.BreakinHold, '_decode_normal', recover)
+    probe = run_station(stream, tx)
+    decision, = [e for e in probe.link_events if e['event'] == 'Decision']
+    assert decision['now_sample'] <= decision['planning_at']
+    sent, = [e for e in probe.link_events if e['event'] == 'Keyed']
+    assert abs(sent['at']-n(1.925)) < n(.002)
+    assert not [e for e in probe.link_events if e['event'] == 'Refused']
+    frames = [h for h in probe.heard if h.get('crc_ok')]
+    if slot == 'normal':
+        assert attempts == [True]
+        assert [h['data'] for h in frames] == [data.hex()]
+    if slot == 'unread-body':
+        assert not frames
+    if slot == 'control':
+        assert sent['word'] == 'X27'
+    if slot == 'breakin':
+        assert [h['status'] for h in frames] == [0x40]
+
+
+def test_failed_first_body_pass_retains_the_checked_bytes_after_keying(monkeypatch):
+    import numpy as np
+    from hfmodem.shrike import p4breakin, p4breakintx
+
+    data = bytes(range(31))
+    samples = np.zeros(n(2.22), np.float32)
+    packet = p4breakintx.changeover_packet(data, 0, word_render='stock')
+    samples[FS:FS+len(packet)] = packet
+    stream, tx, rx, charge = station(monkeypatch, samples)
+    seed_receiver(monkeypatch, rx, 'unread-body')
+    charge(stream, 'take_until', 5)
+    charge(rx, 'read_window', 85)
+    decode = p4breakin.decode_scores
+    calls = []
+
+    def recover(scores, *, iterations=8):
+        calls.append((iterations, bool(tx.slots_used)))
+        if iterations > 1:
+            return decode(scores, iterations=iterations)
+
+    monkeypatch.setattr(p4breakin, 'decode_scores', recover)
+    probe = run_station(stream, tx)
+    assert calls == [(1, False), (8, True)]
+    assert [h['data'] for h in probe.heard if h.get('crc_ok')] == [data.hex()]
+    decision, = [e for e in probe.link_events if e['event'] == 'Decision']
+    assert decision['now_sample'] <= decision['planning_at']
+
+
+def test_ws8eoc_short_answers_keep_their_deadlines(monkeypatch):
+    """12-30 15:01Z. Ten v13, then v49 with three copies per announced slot."""
+    import numpy as np
+    from hfmodem.shrike import p4oracle, p4robusttx
+
+    controls = [13]*10 + [49]*34
+    samples = np.zeros(n(1.25*len(controls) + .95), np.float32)
+    for i, value in enumerate(controls):
+        start = FS + i*n(1.25)
+        packet = p4robusttx.robust_short(value, 'A' if i in (0, 10) else 'B')
+        samples[start:start+len(packet)] = packet
+
+    stream, tx, rx, charge = station(monkeypatch, samples)
+    # Station capture lag and split of the 33.5 ms short read. Both the
+    # full bracket and the tracked repeat get the full field allowance.
+    charge(stream, 'take_until', 5)
+    charge(rx, 'prepare_packet', 12)
+    charge(rx, 'read_partial', 1.5)
+    charge(p4oracle, 'tracked_short', 24)
+    charge(p4oracle, 'robust_at', 24)
+    charge(rx, 'read_window', 17.3)
+    charge(rx, 'read_turn_word', 44.6)
+    charge(rx, 'prepare_sf8', 96.1)
+    run_station(stream, tx)
+    events = tx.p4_probe.link_events
+    decisions = [e for e in events if e['event'] == 'Decision']
+    sent = [e for e in events if e['event'] == 'Keyed']
+    assert not [e for e in events if e['event'] in ('Refused', 'slot-fault')]
+    assert [e['word'] for e in sent] == ['X27']*10 + ['U27']*12
+    assert len(decisions) == len(sent)
+    for decision, key, i in zip(decisions, sent, [*range(10), *range(10, len(controls), 3)]):
+        assert decision['now_sample'] <= decision['planning_at']
+        assert abs(key['at'] - n(1.925 + i*1.25)) < n(.002)
+        assert not {'read_window', 'read_turn_word', 'sf8_prepare'} & decision['work_ms'].keys()
+
+
+def test_tracked_short_requires_the_current_header_value_and_coherence():
+    import numpy as np
+    from hfmodem.shrike import p4oracle, p4robusttx
+
+    def packet(value, header):
+        field = p4robusttx.robust_short(value, header)
+        audio = np.zeros(FS)
+        audio[n(.1):n(.1)+len(field)] = field
+        return audio
+
+    at = n(.1)
+    assert p4oracle.tracked_short(packet(49, 'A'), FS, at, 0., 49) is None
+    assert p4oracle.tracked_short(packet(13, 'B'), FS, at, 0., 49) is None
+    assert p4oracle.tracked_short(np.zeros(FS), FS, at, 0., 49) is None
+    copy = packet(49, 'B')
+    assert p4oracle.tracked_short(copy[:n(.85)], FS, at, 0., 49) is None
+    copy += .8 * np.sin(2*np.pi*2250*np.arange(FS)/FS)
+    field = p4oracle.tracked_short(copy, FS, at, 0., 49)
+    assert (field['p4_hdr'], field['p4_value'], field['p4_walsh_peak']) == ('B', 49, 64)
+
+
+def test_prepared_y27_still_requires_a_complete_checked_body():
+    import numpy as np
+    from hfmodem.shrike import p4breakintx
+
+    data = bytes(range(31))
+    packet = p4breakintx.changeover_packet(data, 0, word_render='stock')
+    for intact in (True, False):
+        audio = np.zeros(2*FS)
+        audio[FS:FS+len(packet)] = packet
+        if not intact:
+            audio[FS+n(.32):] = 0
+        rx = P4Receiver(FS, admitted=True, breakin=True, cfo_hz=0.)
+        rx.enable_hold()
+        rx.expect_peer_packets(FS)
+        rx.clock.slack_s = .035
+        early = FS+n(.400)
+        prepared = rx.prepare_packet(audio[:early], 0)
+        rx.read_partial(audio[:early], 0, deadline=early, packet_head=prepared)
+        head = rx.prepare_body(audio[:early], 0)
+        assert head.word == 'Y27' and not head.provisional
+        assert not any(o.frame for o in rx.observations)
+        end = head.stream_sample+n(.805)
+        rx.read_window(audio[n(.2):end], n(.2), whole=True, body_head=head)
+        frames = [o.frame.data for o in rx.observations if o.frame]
+        assert frames == ([data] if intact else [])
+
+
+@pytest.mark.parametrize('level', [5, 6])
+@pytest.mark.parametrize('changed', [False, True])
+def test_prepared_normal_keeps_the_complete_frames_and_rejects_stale_samples(level, changed):
+    import numpy as np
+    from hfmodem.shrike import p4shorttx
+
+    data = bytes(range(40 if level == 5 else 84))
+    packet = p4shorttx.short_packet(data, 0, speedlevel=level)
+    audio = np.zeros(2*FS)
+    audio[FS:FS+len(packet)] = packet
+    rx = P4Receiver(FS, admitted=True, breakin=True, cfo_hz=0.)
+    rx.enable_hold()
+    rx.expect_peer_packets(FS)
+    rx._had_irs_emission = True
+    rx.peer_onset = FS-n(1.25)
+    rx.clock.slack_s = .035
+    prefix = audio[:FS+n(.700)].copy()
+    if changed:
+        prefix[FS:FS+n(.400)] = 0
+    rx.prepare_normal_short(prefix, 0)
+    assert not rx.observations
+    records = rx.read_partial(audio, 0, deadline=FS+n(.810))
+    normal, = (r.observation for r in records if r.observation.kind == Kind.NORMAL)
+    assert normal.frame.data == data
+    assert normal.frame.status.byte == 0
+    assert rx._short_prefix is None
+
+
+def test_failed_normal_pass_uses_the_time_left_before_keying(monkeypatch):
+    import numpy as np
+    from hfmodem.shrike import p4hold, p4shorttx
+
+    samples = np.zeros(n(2.22), np.float32)
+    data = bytes(range(40))
+    packet = p4shorttx.short_packet(data, 0)
+    samples[FS:FS+len(packet)] = packet
+    stream, tx, rx, charge = station(monkeypatch, samples)
+    seed_receiver(monkeypatch, rx, 'normal')
+    charge(stream, 'take_until', 5)
+    charge(rx, 'read_partial', 4)
+    decode = p4hold.BreakinHold._decode_normal
+    attempts = []
+
+    def recover(hold, scores, *, iterations):
+        attempts.append((iterations, bool(tx.slots_used)))
+        stream.wall = stream.sample_now()+n(.001*iterations)
+        if iterations == 1:
+            hold._normal_crc_valid = False
+            return None
+        return decode(hold, scores, iterations=iterations)
+
+    monkeypatch.setattr(p4hold.BreakinHold, '_decode_normal', recover)
+    probe = run_station(stream, tx)
+    assert attempts == [(1, False), (8, False)]
+    decision, = [e for e in probe.link_events if e['event'] == 'Decision']
+    assert decision['now_sample'] <= decision['planning_at']
+    sent, = [e for e in probe.link_events if e['event'] == 'Keyed']
+    assert sent['current_slot_accepted']
+    assert [h['data'] for h in probe.heard if h.get('crc_ok')] == [data.hex()]

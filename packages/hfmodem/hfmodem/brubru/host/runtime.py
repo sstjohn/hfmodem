@@ -14,6 +14,7 @@ import threading
 import time
 
 from hfmodem.ax25.connected import Connection
+from hfmodem.ax25.frame import parse
 from hfmodem.core.recording import inherit_boundaries
 from hfhost.waits import join, result
 
@@ -49,6 +50,7 @@ class PacketRuntime:
                 receive_epoch=self._incoming_epoch, authority=authority, fence=fence)
         self.engine.listen = False
         self._attachment = None
+        self._answering_data = False
         self._transmission = None
         self._generation = None
         self._commands = queue.Queue(maxsize=64)
@@ -193,10 +195,17 @@ class PacketRuntime:
         except queue.Full:
             self._rf_overflow.set()
 
-    def _tell(self, way, raw):
+    def _tell(self, way, raw, *, outstanding=False, heard=False):
         packet = getattr(getattr(self._attachment, 'host', None), 'packet', None)
-        if packet is not None:
-            packet(way, raw)
+        if packet is None:
+            return
+        if way == 'rx':
+            if heard and not parse(raw).control & 1:
+                self._answering_data = True
+            packet(way, raw, heard and outstanding)
+        else:
+            packet(way, raw, self._answering_data)
+            self._answering_data = False
 
     def _transmit(self, raw):
         if self._transmission is not None or self._stop.is_set():
@@ -269,9 +278,11 @@ class PacketRuntime:
             if self.contact is not None and channel_epoch != self.contact.receive_boundary[0]:
                 continue
             self._incoming_epoch = channel_epoch
-            self._tell('rx', raw)
             try:
+                before = self.engine.frames_heard
+                outstanding = bool(self.engine.offered)
                 self.engine.on_frame(raw)
+                self._tell('rx', raw, outstanding=outstanding, heard=self.engine.frames_heard > before)
             finally:
                 self._incoming_epoch = None
         if self._attachment is not None:

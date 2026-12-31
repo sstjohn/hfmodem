@@ -1,0 +1,1753 @@
+{
+  "radiopost_vectors": "Enrolling by radio: key fingerprints, a code's tag, APPLY, APPLIED and the relay",
+  "format": 1,
+  "specs": {
+    "RP-1": "§7.6",
+    "RP-3": "§5.11, §5.12",
+    "RP-5": "§6.7, §6.11",
+    "RP-0": "§5"
+  },
+  "made_by": "tools/vectors/make.py",
+  "fingerprints": [
+    {
+      "key": "po:radiopost.org",
+      "public_hex": "7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06",
+      "kid_hex": "fbbd5f5c",
+      "fingerprint": "fbbd 5f5c 4b59 770c"
+    },
+    {
+      "key": "po:hampost.org",
+      "public_hex": "bbf337a4acde6dac1125727f744e6728ebcf8602c49774f4be43a63cad75b7b4",
+      "kid_hex": "84219d00",
+      "fingerprint": "8421 9d00 f37f c6d8"
+    }
+  ],
+  "tags": [
+    {
+      "code": "7Q4F-AZ9K",
+      "device": "device:lena",
+      "device_hex": "5f10ce7c78a030d06f7de675d916222494ce38a7401f71bea627002445c9338d",
+      "address": "lena@radiopost.org",
+      "operator": "N6CALL",
+      "tag_hex": "3fbfa417ba03938d0408df850b34d4b6"
+    },
+    {
+      "code": "7Q4F-AZ9L",
+      "device": "device:lena",
+      "device_hex": "5f10ce7c78a030d06f7de675d916222494ce38a7401f71bea627002445c9338d",
+      "address": "lena@radiopost.org",
+      "operator": "N6CALL",
+      "tag_hex": "448a9bf7fa4d8920f9e7d352c0a7fe73"
+    },
+    {
+      "code": "7Q4F-AZ9K",
+      "device": "device:ruth",
+      "device_hex": "2bf5b5112c8153fc3a15248202a61858f0040479654b99f09824340a2308a68e",
+      "address": "ruth@radiopost.org",
+      "operator": "N7CALL",
+      "tag_hex": "f561903d2960280aededc00fd25fe9eb"
+    }
+  ],
+  "pdus": [
+    {
+      "name": "APPLY, a new application",
+      "diagnostic": "{0: 12, 1: [1, 1], 2: \"KK4ODA-1\", 3: \"N7CALL\", 4: \"ruth@radiopost.org\", 5: \"N7CALL\", 6: \"Ruth Bell\", 7: h'2bf5b5112c8153fc3a15248202a61858f0040479654b99f09824340a2308a68e', 8: h'4bce5a2566708aae43ba7881ab0359bd64c184cd0788cc19eb5f5d53e4675f39b5b70e4f2c5edbaf5c989e8d04b282c77f60bddbc5fb820baf45b8617a6d3d01'}",
+      "pdu_hex": "a9000c0182010102684b4b344f44412d3103664e3743414c4c04727275746840726164696f706f73742e6f726705664e3743414c4c0669527574682042656c6c0758202bf5b5112c8153fc3a15248202a61858f0040479654b99f09824340a2308a68e0858404bce5a2566708aae43ba7881ab0359bd64c184cd0788cc19eb5f5d53e4675f39b5b70e4f2c5edbaf5c989e8d04b282c77f60bddbc5fb820baf45b8617a6d3d01",
+      "frame_hex": "00a6a9000c0182010102684b4b344f44412d3103664e3743414c4c04727275746840726164696f706f73742e6f726705664e3743414c4c0669527574682042656c6c0758202bf5b5112c8153fc3a15248202a61858f0040479654b99f09824340a2308a68e0858404bce5a2566708aae43ba7881ab0359bd64c184cd0788cc19eb5f5d53e4675f39b5b70e4f2c5edbaf5c989e8d04b282c77f60bddbc5fb820baf45b8617a6d3d01"
+    },
+    {
+      "name": "APPLIED, pending",
+      "diagnostic": "{0: 13, 1: 0, 2: h'eb6087150165f8400cc27e6dddda6ec5', 3: 1797086430, 6: [h'7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06'], 7: \"https://po.radiopost.org/rp/v1\", 8: 1794494431}",
+      "pdu_hex": "a7000d01000250eb6087150165f8400cc27e6dddda6ec5031a6b1d5cde068158207660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c0607781e68747470733a2f2f706f2e726164696f706f73742e6f72672f72702f7631081a6af5cfdf",
+      "frame_hex": "0068a7000d01000250eb6087150165f8400cc27e6dddda6ec5031a6b1d5cde068158207660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c0607781e68747470733a2f2f706f2e726164696f706f73742e6f72672f72702f7631081a6af5cfdf"
+    },
+    {
+      "name": "APPLY, asking after an application",
+      "diagnostic": "{0: 12, 1: [1, 1], 2: \"KK4ODA-1\", 3: \"N7CALL\", 10: h'eb6087150165f8400cc27e6dddda6ec5'}",
+      "pdu_hex": "a5000c0182010102684b4b344f44412d3103664e3743414c4c0a50eb6087150165f8400cc27e6dddda6ec5",
+      "frame_hex": "002ba5000c0182010102684b4b344f44412d3103664e3743414c4c0a50eb6087150165f8400cc27e6dddda6ec5"
+    },
+    {
+      "name": "APPLIED, approved",
+      "diagnostic": "{0: 13, 1: 1, 2: h'eb6087150165f8400cc27e6dddda6ec5', 4: h'8449a201320444fbbd5f5ca05854a801010219041a03727275746840726164696f706f73742e6f726704664e3743414c4c0558202bf5b5112c8153fc3a15248202a61858f0040479654b99f09824340a2308a68e061a6af5ddd2071a6b6c84d209035840ccd92aa8337e985f0a8abdd0fe7563c184659b8ab6d799db4b710ae3a781ab83f83fc75ca127cf4bcc5df29e9906510deb91775c1cdc8328c6c4da51707d8000', 6: [h'7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06'], 7: \"https://po.radiopost.org/rp/v1\", 8: 1794501601}",
+      "pdu_hex": "a7000d01010250eb6087150165f8400cc27e6dddda6ec50458a48449a201320444fbbd5f5ca05854a801010219041a03727275746840726164696f706f73742e6f726704664e3743414c4c0558202bf5b5112c8153fc3a15248202a61858f0040479654b99f09824340a2308a68e061a6af5ddd2071a6b6c84d209035840ccd92aa8337e985f0a8abdd0fe7563c184659b8ab6d799db4b710ae3a781ab83f83fc75ca127cf4bcc5df29e9906510deb91775c1cdc8328c6c4da51707d8000068158207660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c0607781e68747470733a2f2f706f2e726164696f706f73742e6f72672f72702f7631081a6af5ebe1",
+      "frame_hex": "0109a7000d01010250eb6087150165f8400cc27e6dddda6ec50458a48449a201320444fbbd5f5ca05854a801010219041a03727275746840726164696f706f73742e6f726704664e3743414c4c0558202bf5b5112c8153fc3a15248202a61858f0040479654b99f09824340a2308a68e061a6af5ddd2071a6b6c84d209035840ccd92aa8337e985f0a8abdd0fe7563c184659b8ab6d799db4b710ae3a781ab83f83fc75ca127cf4bcc5df29e9906510deb91775c1cdc8328c6c4da51707d8000068158207660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c0607781e68747470733a2f2f706f2e726164696f706f73742e6f72672f72702f7631081a6af5ebe1"
+    },
+    {
+      "name": "APPLY, with a code's tag",
+      "diagnostic": "{0: 12, 1: [1, 1], 2: \"KK4ODA-1\", 3: \"N6CALL\", 4: \"lena@radiopost.org\", 5: \"N6CALL\", 7: h'5f10ce7c78a030d06f7de675d916222494ce38a7401f71bea627002445c9338d', 8: h'3a8e0c0ccee7cf68be9fdfe2344955a49e9a1d6365f52677899d0aba6b524501a04eb220f772f447a650d48edfe787462c091ebac37056d0c33992c04929b40a', 9: h'bfcfe14aaf72c7e6560f049fe9cecd7e'}",
+      "pdu_hex": "a9000c0182010102684b4b344f44412d3103664e3643414c4c04726c656e6140726164696f706f73742e6f726705664e3643414c4c0758205f10ce7c78a030d06f7de675d916222494ce38a7401f71bea627002445c9338d0858403a8e0c0ccee7cf68be9fdfe2344955a49e9a1d6365f52677899d0aba6b524501a04eb220f772f447a650d48edfe787462c091ebac37056d0c33992c04929b40a0950bfcfe14aaf72c7e6560f049fe9cecd7e",
+      "frame_hex": "00ada9000c0182010102684b4b344f44412d3103664e3643414c4c04726c656e6140726164696f706f73742e6f726705664e3643414c4c0758205f10ce7c78a030d06f7de675d916222494ce38a7401f71bea627002445c9338d0858403a8e0c0ccee7cf68be9fdfe2344955a49e9a1d6365f52677899d0aba6b524501a04eb220f772f447a650d48edfe787462c091ebac37056d0c33992c04929b40a0950bfcfe14aaf72c7e6560f049fe9cecd7e"
+    },
+    {
+      "name": "APPLIED, approved at once",
+      "diagnostic": "{0: 13, 1: 1, 2: h'be35b7c754238c3c5fb1356763db18cb', 4: h'8449a201320444fbbd5f5ca05854a801010219041b03726c656e6140726164696f706f73742e6f726704664e3643414c4c0558205f10ce7c78a030d06f7de675d916222494ce38a7401f71bea627002445c9338d061a6af5f2e8071a6b6c99e8090358405f005ce8d8ef3e4c08182addfadbaa9492e6009c7601a7a5bd0b6c256de148df5d2dd96028e073a48d6a5463eae39bc5ae6707ecddd32e59e4dc89ce3e45c60e', 6: [h'7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06'], 7: \"https://po.radiopost.org/rp/v1\", 8: 1794503401}",
+      "pdu_hex": "a7000d01010250be35b7c754238c3c5fb1356763db18cb0458a48449a201320444fbbd5f5ca05854a801010219041b03726c656e6140726164696f706f73742e6f726704664e3643414c4c0558205f10ce7c78a030d06f7de675d916222494ce38a7401f71bea627002445c9338d061a6af5f2e8071a6b6c99e8090358405f005ce8d8ef3e4c08182addfadbaa9492e6009c7601a7a5bd0b6c256de148df5d2dd96028e073a48d6a5463eae39bc5ae6707ecddd32e59e4dc89ce3e45c60e068158207660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c0607781e68747470733a2f2f706f2e726164696f706f73742e6f72672f72702f7631081a6af5f2e9",
+      "frame_hex": "0109a7000d01010250be35b7c754238c3c5fb1356763db18cb0458a48449a201320444fbbd5f5ca05854a801010219041b03726c656e6140726164696f706f73742e6f726704664e3643414c4c0558205f10ce7c78a030d06f7de675d916222494ce38a7401f71bea627002445c9338d061a6af5f2e8071a6b6c99e8090358405f005ce8d8ef3e4c08182addfadbaa9492e6009c7601a7a5bd0b6c256de148df5d2dd96028e073a48d6a5463eae39bc5ae6707ecddd32e59e4dc89ce3e45c60e068158207660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c0607781e68747470733a2f2f706f2e726164696f706f73742e6f72672f72702f7631081a6af5f2e9"
+    }
+  ],
+  "sizes": {
+    "APPLY, a new application": 168,
+    "APPLIED, pending": 106,
+    "APPLY, asking after an application": 45,
+    "APPLIED, approved": 267,
+    "APPLY, with a code's tag": 175,
+    "APPLIED, approved at once": 267
+  },
+  "rule": "As in api-office.json: each exchange is a request to the post office at its clock and its answer, compared as JSON values. KK4ODA-1 is the gateway on the air; its requests are what it makes of each APPLY, and `pdus` what was said on the air, as RP-0 §4 encodes it.",
+  "story": [
+    {
+      "at": 1794494400,
+      "who": "KK4ODA-1",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "expires": 1794494700
+        }
+      }
+    },
+    {
+      "at": 1794494400,
+      "who": "KK4ODA-1",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+          "expires": 1794498000,
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA-1",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "note": "Ruth, N7CALL, has no Internet. She calls KK4ODA-1 and sends APPLY; the gateway passes it on with its token."
+    },
+    {
+      "at": 1794494430,
+      "who": "KK4ODA-1",
+      "request": {
+        "method": "POST",
+        "path": "/radio-applications",
+        "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+        "body": {
+          "as": "N7CALL",
+          "address": "ruth@radiopost.org",
+          "operator": "N7CALL",
+          "name": "Ruth Bell",
+          "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+          "signature": "S85aJWZwiq5DuniBqwNZvWTBhM0HiMwZ619dU-RnXzm1tw5PLF7br1yYno0EsoLHf2C928X7gguvRbhhem09AQ"
+        }
+      },
+      "response": {
+        "status": 202,
+        "body": {
+          "application": "ap_62CHFQFl-EAMwn5t3dpuxQ",
+          "status": "pending",
+          "expires": 1797086430
+        }
+      }
+    },
+    {
+      "note": "Facundo, the operator, sees it marked as heard by radio, and approves."
+    },
+    {
+      "at": 1794498000,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+          "expires": 1794498300
+        }
+      }
+    },
+    {
+      "at": 1794498000,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+          "nonce": "aZeRIPs6_nT6xq2kbFAKOgx7qRkaZ0K4d_m7aM0sEzE",
+          "signature": "CRY6neeITdLNaSrWskLn2f5gA8jKs0YXg4s82LFk2JHD6P5oUZhStjUKaoMT5sgDC8Gro9uX74q5SSqybIuWDA"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_38H0mfFcFVqcB3qclpAbWVUK",
+          "expires": 1794501600,
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "flags": 3,
+          "office": true
+        }
+      }
+    },
+    {
+      "at": 1794498001,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/office/applications",
+        "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "applications": [
+            {
+              "application": "ap_62CHFQFl-EAMwn5t3dpuxQ",
+              "status": "pending",
+              "address": "ruth@radiopost.org",
+              "operator": "N7CALL",
+              "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+              "received": 1794494430,
+              "by_radio": "KK4ODA-1",
+              "as": "N7CALL",
+              "name": "Ruth Bell",
+              "expires": 1797086430
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at": 1794498002,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/office/applications/ap_62CHFQFl-EAMwn5t3dpuxQ",
+        "authorization": "Bearer tok_38H0mfFcFVqcB3qclpAbWVUK",
+        "body": {
+          "decision": "approve"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "application": "ap_62CHFQFl-EAMwn5t3dpuxQ",
+          "status": "approved",
+          "address": "ruth@radiopost.org",
+          "operator": "N7CALL",
+          "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+          "received": 1794494430,
+          "by_radio": "KK4ODA-1",
+          "as": "N7CALL",
+          "name": "Ruth Bell",
+          "decided": 1794498002,
+          "flags": 3
+        }
+      }
+    },
+    {
+      "note": "Ruth calls again and asks after it by its ID; the gateway asks the post office."
+    },
+    {
+      "at": 1794501600,
+      "who": "KK4ODA-1",
+      "request": {
+        "method": "GET",
+        "path": "/applications/ap_62CHFQFl-EAMwn5t3dpuxQ"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "application": "ap_62CHFQFl-EAMwn5t3dpuxQ",
+          "status": "approved",
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3JydXRoQHJhZGlvcG9zdC5vcmcEZk43Q0FMTAVYICv1tREsgVP8OhUkggKmGFjwBAR5ZUuZ8JgkNAojCKaOBhpq9d3SBxprbITSCQNYQMzZKqgzfphfCoq90P51Y8GEZZuKtteZ20txCuOngauD-D_HXKEnz0vMXfKemQZRDeuRd1wc3IMoxsTaUXB9gAA"
+        }
+      }
+    },
+    {
+      "note": "Her credential logs in (here over the Internet, to show it is a credential)."
+    },
+    {
+      "at": 1794501700,
+      "who": "Ruth's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+          "expires": 1794502000
+        }
+      }
+    },
+    {
+      "at": 1794501700,
+      "who": "Ruth's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3JydXRoQHJhZGlvcG9zdC5vcmcEZk43Q0FMTAVYICv1tREsgVP8OhUkggKmGFjwBAR5ZUuZ8JgkNAojCKaOBhpq9d3SBxprbITSCQNYQMzZKqgzfphfCoq90P51Y8GEZZuKtteZ20txCuOngauD-D_HXKEnz0vMXfKemQZRDeuRd1wc3IMoxsTaUXB9gAA",
+          "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+          "signature": "2K15PFyil5GxvQLPv1PfFES-CuciMFRb-sh-_Acl0l-3LNRBvv_8D-1vsEuW3NtG5dukcH2TkL2oZbAD4Q5ADg"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+          "expires": 1794505300,
+          "address": "ruth@radiopost.org",
+          "operator": "N7CALL",
+          "flags": 3
+        }
+      }
+    },
+    {
+      "note": "Facundo makes a code for Lena, N6CALL, and reads it to her on the voice net."
+    },
+    {
+      "at": 1794502390,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "Jy_yEkCf0Po8EzLdQehMnq6A57xoLgdu1EHU_RSAr2Q",
+          "expires": 1794502690
+        }
+      }
+    },
+    {
+      "at": 1794502390,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+          "nonce": "Jy_yEkCf0Po8EzLdQehMnq6A57xoLgdu1EHU_RSAr2Q",
+          "signature": "HGMqPRGsRefoHUOUA7fb67qnKeM4j6TaQG6DaYb7cxJXj9pPfxEWeSBS0XoXA_TlUJGdJhG9tcw7JkQIX4WSCA"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_bAP6nBtUpGOPknuY8QuFvpXB",
+          "expires": 1794505990,
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA",
+          "flags": 3,
+          "office": true
+        }
+      }
+    },
+    {
+      "at": 1794502400,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/office/codes",
+        "authorization": "Bearer tok_bAP6nBtUpGOPknuY8QuFvpXB",
+        "body": {
+          "address": "lena@radiopost.org",
+          "operator": "N6CALL"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "code": "VGG8-7YE5",
+          "address": "lena@radiopost.org",
+          "operator": "N6CALL",
+          "flags": 3,
+          "expires": 1795107200
+        }
+      }
+    },
+    {
+      "note": "Lena's client proves the code with a tag and is enrolled in one call."
+    },
+    {
+      "at": 1794503390,
+      "who": "KK4ODA-1",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "I2vUuzDA58xjIuwZCncC1HUKshe1128VcgdhvDQwfqQ",
+          "expires": 1794503690
+        }
+      }
+    },
+    {
+      "at": 1794503390,
+      "who": "KK4ODA-1",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+          "nonce": "I2vUuzDA58xjIuwZCncC1HUKshe1128VcgdhvDQwfqQ",
+          "signature": "Z5AX-u-ZR-tn4KiJHwSAuC_QX-67PsOVadsHFvuaBDYBQ_6jESSrGASAk21R8x2fTODQ_mXdvmql9nDLBWRiDQ"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_waKizgSzG8A0xMltEwxCn3G_",
+          "expires": 1794506990,
+          "address": "facundo@radiopost.org",
+          "operator": "KK4ODA-1",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "at": 1794503400,
+      "who": "KK4ODA-1",
+      "request": {
+        "method": "POST",
+        "path": "/radio-applications",
+        "authorization": "Bearer tok_waKizgSzG8A0xMltEwxCn3G_",
+        "body": {
+          "as": "N6CALL",
+          "address": "lena@radiopost.org",
+          "operator": "N6CALL",
+          "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+          "signature": "Oo4MDM7nz2i-n9_iNElVpJ6aHWNl9SZ3iZ0KumtSRQGgTrIg93L0R6ZQ1I7f54dGLAkeusNwVtDDOZLASSm0Cg",
+          "tag": "v8_hSq9yx-ZWDwSf6c7Nfg"
+        }
+      },
+      "response": {
+        "status": 202,
+        "body": {
+          "application": "ap_vjW3x1QjjDxfsTVnY9sYyw",
+          "status": "approved",
+          "credential": "hEmiATIERPu9X1ygWFSoAQECGQQbA3JsZW5hQHJhZGlvcG9zdC5vcmcEZk42Q0FMTAVYIF8Qznx4oDDQb33mddkWIiSUzjinQB9xvqYnACRFyTONBhpq9fLoBxprbJnoCQNYQF8AXOjY7z5MCBgq3frbqpSS5gCcdgGnpb0LbCVt4UjfXS3ZYCjgc6SNalRj6uObxa5nB-zd0y5Z5NyJzj5Fxg4"
+        }
+      }
+    },
+    {
+      "at": 1794503500,
+      "who": "Facundo's laptop",
+      "request": {
+        "method": "GET",
+        "path": "/office/status",
+        "authorization": "Bearer tok_bAP6nBtUpGOPknuY8QuFvpXB"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "accounts": 3,
+          "applications": 0,
+          "codes": 0,
+          "sessions": 0
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "what": "applications closed, no tag",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N7CALL",
+              "address": "ruth@radiopost.org",
+              "operator": "N7CALL",
+              "name": "Ruth Bell",
+              "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+              "signature": "S85aJWZwiq5DuniBqwNZvWTBhM0HiMwZ619dU-RnXzm1tw5PLF7br1yYno0EsoLHf2C928X7gguvRbhhem09AQ"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "applications closed, a code's tag",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "expires": 1794494710
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "signature": "1QxRwE8d_kktAeQWmIttwufV8hxxq1WsxywIbXoxGA2Btb_VSXT64JjetiZIavY_jRovPWFiUkuLVZQr229UAg"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+              "expires": 1794498010,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494411,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+            "body": {
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "KMF9-5NY6",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "flags": 3,
+              "expires": 1795099211
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N6CALL",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+              "signature": "Oo4MDM7nz2i-n9_iNElVpJ6aHWNl9SZ3iZ0KumtSRQGgTrIg93L0R6ZQ1I7f54dGLAkeusNwVtDDOZLASSm0Cg",
+              "tag": "hfbcuy7TgTHDcPlyNJLKhg"
+            }
+          },
+          "response": {
+            "status": 202,
+            "body": {
+              "application": "ap_YVS3MkeisJHIFzfMYUCUEw",
+              "status": "approved",
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3JsZW5hQHJhZGlvcG9zdC5vcmcEZk42Q0FMTAVYIF8Qznx4oDDQb33mddkWIiSUzjinQB9xvqYnACRFyTONBhpq9c_8BxprbHb8CQNYQPCGcFxXXm0l2EJM6JS8IyUc9QN7IhRVutc_A-pZx7EAANPPta87pGf31nb36JDXztYoHh_JgtmUi4XU7r7gVA0"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "no name and no tag",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N7CALL",
+              "address": "ruth@radiopost.org",
+              "operator": "N7CALL",
+              "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+              "signature": "S85aJWZwiq5DuniBqwNZvWTBhM0HiMwZ619dU-RnXzm1tw5PLF7br1yYno0EsoLHf2C928X7gguvRbhhem09AQ"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a contact address, which is not sent by radio",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N7CALL",
+              "address": "ruth@radiopost.org",
+              "operator": "N7CALL",
+              "name": "Ruth Bell",
+              "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+              "signature": "S85aJWZwiq5DuniBqwNZvWTBhM0HiMwZ619dU-RnXzm1tw5PLF7br1yYno0EsoLHf2C928X7gguvRbhhem09AQ",
+              "contact": "r@example.com"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "type": "about:blank",
+              "title": "Malformed",
+              "status": 400,
+              "code": 2,
+              "name": "malformed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "signed for another gateway",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N7CALL",
+              "address": "ruth@radiopost.org",
+              "operator": "N7CALL",
+              "name": "Ruth Bell",
+              "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+              "signature": "hzfhiAIKxxKz11Vsyz4dxJRN9UBoUAhqcjg1CtZ6B48x9ko0VJGvQW63I3gX6T882lmc33Iv8r0IQr7ayaiKAg"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "type": "about:blank",
+              "title": "Signature invalid",
+              "status": 422,
+              "code": 8,
+              "name": "signature-invalid"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "signed for the post office's base URL, as online",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "address": "ruth@radiopost.org",
+              "operator": "N7CALL",
+              "name": "Ruth Bell",
+              "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+              "signature": "3ZcgfsuwgeGL__XODw2L2cMYqT4d6PxFzbAVnfZueVTDR-Wl3j3JsGaqcWZeu68V7aqruPO-T-P3O_8aH4qYDg",
+              "as": "N7CALL"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "type": "about:blank",
+              "title": "Signature invalid",
+              "status": 422,
+              "code": 8,
+              "name": "signature-invalid"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a client's token, not a gateway's",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494430,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "expires": 1794494730
+            }
+          }
+        },
+        {
+          "at": 1794494430,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "signature": "1QxRwE8d_kktAeQWmIttwufV8hxxq1WsxywIbXoxGA2Btb_VSXT64JjetiZIavY_jRovPWFiUkuLVZQr229UAg"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+              "expires": 1794498030,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+            "body": {
+              "as": "N7CALL",
+              "address": "ruth@radiopost.org",
+              "operator": "N7CALL",
+              "name": "Ruth Bell",
+              "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+              "signature": "S85aJWZwiq5DuniBqwNZvWTBhM0HiMwZ619dU-RnXzm1tw5PLF7br1yYno0EsoLHf2C928X7gguvRbhhem09AQ"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a tag heard on the air, sent again with another device key",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "expires": 1794494710
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "signature": "1QxRwE8d_kktAeQWmIttwufV8hxxq1WsxywIbXoxGA2Btb_VSXT64JjetiZIavY_jRovPWFiUkuLVZQr229UAg"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+              "expires": 1794498010,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494411,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+            "body": {
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "KMF9-5NY6",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "flags": 3,
+              "expires": 1795099211
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N6CALL",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+              "signature": "Oo4MDM7nz2i-n9_iNElVpJ6aHWNl9SZ3iZ0KumtSRQGgTrIg93L0R6ZQ1I7f54dGLAkeusNwVtDDOZLASSm0Cg",
+              "tag": "hfbcuy7TgTHDcPlyNJLKhg"
+            }
+          },
+          "response": {
+            "status": 202,
+            "body": {
+              "application": "ap_YVS3MkeisJHIFzfMYUCUEw",
+              "status": "approved",
+              "credential": "hEmiATIERPu9X1ygWFSoAQECGQQaA3JsZW5hQHJhZGlvcG9zdC5vcmcEZk42Q0FMTAVYIF8Qznx4oDDQb33mddkWIiSUzjinQB9xvqYnACRFyTONBhpq9c_8BxprbHb8CQNYQPCGcFxXXm0l2EJM6JS8IyUc9QN7IhRVutc_A-pZx7EAANPPta87pGf31nb36JDXztYoHh_JgtmUi4XU7r7gVA0"
+            }
+          }
+        },
+        {
+          "at": 1794494520,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N6CALL",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "device": "PgA8JVr_fhdNaq-KE9nlTRD-yYhpTQ8Cfe15v_946a0",
+              "signature": "FmkUMgEpQ_FNtO3TxO_IeBG15LeHm443tAedSk5Ufugw-uGBANClPyMcfsU4fwM1G-XNJEg9dWmugcuw6rsVCA",
+              "tag": "hfbcuy7TgTHDcPlyNJLKhg"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a code spent by a tagged application refused for its signature",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "expires": 1794494710
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "signature": "1QxRwE8d_kktAeQWmIttwufV8hxxq1WsxywIbXoxGA2Btb_VSXT64JjetiZIavY_jRovPWFiUkuLVZQr229UAg"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+              "expires": 1794498010,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494411,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+            "body": {
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "KMF9-5NY6",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "flags": 3,
+              "expires": 1795099211
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N6CALL",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+              "signature": "S85aJWZwiq5DuniBqwNZvWTBhM0HiMwZ619dU-RnXzm1tw5PLF7br1yYno0EsoLHf2C928X7gguvRbhhem09AQ",
+              "tag": "hfbcuy7TgTHDcPlyNJLKhg"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "type": "about:blank",
+              "title": "Signature invalid",
+              "status": 422,
+              "code": 8,
+              "name": "signature-invalid"
+            }
+          }
+        },
+        {
+          "at": 1794494520,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N6CALL",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+              "signature": "Oo4MDM7nz2i-n9_iNElVpJ6aHWNl9SZ3iZ0KumtSRQGgTrIg93L0R6ZQ1I7f54dGLAkeusNwVtDDOZLASSm0Cg",
+              "tag": "hfbcuy7TgTHDcPlyNJLKhg"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a tag of a code expired",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "expires": 1794494710
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "signature": "1QxRwE8d_kktAeQWmIttwufV8hxxq1WsxywIbXoxGA2Btb_VSXT64JjetiZIavY_jRovPWFiUkuLVZQr229UAg"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+              "expires": 1794498010,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494411,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+            "body": {
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "KMF9-5NY6",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "flags": 3,
+              "expires": 1795099211
+            }
+          }
+        },
+        {
+          "at": 1795185600,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "expires": 1795185900
+            }
+          }
+        },
+        {
+          "at": 1795185600,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "vmdvpCy_FJm0Mg0AS9NkG2XYUtuAteM_HZ3qraEKbZQ",
+              "signature": "8mu2hTa-7-i8708DAxwr2Ckn4D-X0fuaiTf50fCQhT2EPdaL_pT24Ekbm642oxWuiTOiM3uofRCB4jGF_0JOAw"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+              "expires": 1795189200,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1795185601,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_OeCtJA0eRBqZPFc_vIXQAJ1s",
+            "body": {
+              "as": "N6CALL",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+              "signature": "Oo4MDM7nz2i-n9_iNElVpJ6aHWNl9SZ3iZ0KumtSRQGgTrIg93L0R6ZQ1I7f54dGLAkeusNwVtDDOZLASSm0Cg",
+              "tag": "hfbcuy7TgTHDcPlyNJLKhg"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "a code's tag for another address",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "expires": 1794494710
+            }
+          }
+        },
+        {
+          "at": 1794494410,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFeoAQECGQQRA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEZktLNE9EQQVYIONHzRHPhpswVmjl_4_FN4toJ_R5oYwqGZj21OhKGcZBBhpq5oEABxprXSgACQNYQNTcZ3tMenxmvs1eoqaKU-45fqeSL-vfuu4MFq9GeM7umuF11yWDTlneQNMTczJW2JzZM6s_rBQnP1X4mfwIBwo",
+              "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+              "signature": "1QxRwE8d_kktAeQWmIttwufV8hxxq1WsxywIbXoxGA2Btb_VSXT64JjetiZIavY_jRovPWFiUkuLVZQr229UAg"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+              "expires": 1794498010,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA",
+              "flags": 3,
+              "office": true
+            }
+          }
+        },
+        {
+          "at": 1794494411,
+          "who": "Facundo's laptop",
+          "request": {
+            "method": "POST",
+            "path": "/office/codes",
+            "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+            "body": {
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "code": "KMF9-5NY6",
+              "address": "lena@radiopost.org",
+              "operator": "N6CALL",
+              "flags": 3,
+              "expires": 1795099211
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N6CALL",
+              "address": "lena2@radiopost.org",
+              "operator": "N6CALL",
+              "device": "XxDOfHigMNBvfeZ12RYiJJTOOKdAH3G-picAJEXJM40",
+              "signature": "Oo4MDM7nz2i-n9_iNElVpJ6aHWNl9SZ3iZ0KumtSRQGgTrIg93L0R6ZQ1I7f54dGLAkeusNwVtDDOZLASSm0Cg",
+              "tag": "hfbcuy7TgTHDcPlyNJLKhg"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Not authorized",
+              "status": 403,
+              "code": 10,
+              "name": "not-authorized"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "an operator's callsign, no tag",
+      "exchanges": [
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/challenge"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "expires": 1794494700
+            }
+          }
+        },
+        {
+          "at": 1794494400,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/auth/token",
+            "body": {
+              "credential": "hEmiATIERPu9X1ygWFmoAQECGQQbA3VmYWN1bmRvQHJhZGlvcG9zdC5vcmcEaEtLNE9EQS0xBVggL2s9kPkHedoS8O1-BJo5ldNc8ngoQyraV2NU22EELJsGGmrmnSAHGmtdRCAJCVhAnaMKb4t0WaorLA7yyD3ph2yYQilUl_b2sVTzUIOmLavcuGSYPcGX2kYz68-txE8WMaWJEhR4o6aSg6YLUIdvAg",
+              "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+              "signature": "Qp-GcqyOA6MkvNc1pXQYYOPnkDYsGASaGu2f01VjmdOP2JYUL4n5YvGrTKnd99doVAW2RYQu2VW_957uNuhtCQ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+              "expires": 1794498000,
+              "address": "facundo@radiopost.org",
+              "operator": "KK4ODA-1",
+              "flags": 9
+            }
+          }
+        },
+        {
+          "at": 1794494460,
+          "who": "KK4ODA-1",
+          "request": {
+            "method": "POST",
+            "path": "/radio-applications",
+            "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+            "body": {
+              "as": "N7CALL",
+              "address": "ruth@radiopost.org",
+              "operator": "KK4ODA",
+              "name": "Ruth Bell",
+              "device": "K_W1ESyBU_w6FSSCAqYYWPAEBHllS5nwmCQ0CiMIpo4",
+              "signature": "S85aJWZwiq5DuniBqwNZvWTBhM0HiMwZ619dU-RnXzm1tw5PLF7br1yYno0EsoLHf2C928X7gguvRbhhem09AQ"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "type": "about:blank",
+              "title": "Refused by policy",
+              "status": 403,
+              "code": 13,
+              "name": "refused-by-policy",
+              "operates": "KK4ODA"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

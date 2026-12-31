@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.core.config import Ptt
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.station import hosts
 from hfmodem.station.arbiter import TxArbiter
@@ -26,7 +27,7 @@ class End:
         self.station = SimpleNamespace(
             audio=self.card, lanes={}, rig=Rig(self.card),
             cfg=SimpleNamespace(declared_power_w=10, protocols={}, profile=None, station=SimpleNamespace(mycall=call),
-                                rig=SimpleNamespace(power_w=10, max_key_s=30., ptt=SimpleNamespace(settle_s=0))))
+                                rig=SimpleNamespace(power_w=10, max_key_s=30., ptt=Ptt(settle_s=0))))
         self.station.arbiter = TxArbiter(self.card, self.station.rig)
         self.link = self.station.lanes[mode] = LINKS[mode](self.station)
         self.card._lanes.append(self.link.lane)
@@ -81,7 +82,7 @@ class End:
 
 
 @pytest.mark.realtime
-@pytest.mark.parametrize('mode, width', [('vara', 2750), ('data2g', 2300)])
+@pytest.mark.parametrize('mode, width', [('vara', 2750), ('data2g', 2300), ('ohf2800', 2800), ('ohf2800', 500), ('modem73', 2400)])
 def test_a_session_delivers_both_ways_and_says_so_at_both_ends(mode, width):
     out, back = random.Random(1).randbytes(900), random.Random(2).randbytes(700)
     with Air() as air:

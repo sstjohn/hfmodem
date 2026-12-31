@@ -278,8 +278,9 @@ def report(launcher, child, session, wav, log, stream, *, root=None):
 
 class LegacyEvidence:
     def __init__(self):
-        data = Path(os.environ.get('HFMODEM_DATA_DIR', ROOT / 'operator-data'))
-        self.session = data / 'captures' / datetime.now().strftime('onair-%m%d-%H%M')
+        from hfmodem.core.recording_policy import capture_root
+        from . import rigsource
+        self.session = capture_root(rigsource.station_config()) / datetime.now().strftime('onair-%m%d-%H%M')
         self.binding = []
 
     @contextmanager

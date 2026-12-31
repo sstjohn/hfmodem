@@ -40,7 +40,7 @@ def check_char(inner: bytes) -> bytes:
 
 
 def envelope(type: int | str, sender: str, aux: str = "", data: str = "") -> bytes:
-    """A beacon (1), CQ (2) or broadcast (3) envelope; a broadcast's data is already Base64."""
+    """A beacon (1), CQ (2), broadcast (3) or gateway (5) envelope; a broadcast's data is already Base64."""
     fields = [str(type), sender, aux, data]
     if any(c in f for f in fields for c in "<>|") or not all(f.isascii() and f.isprintable() for f in fields):
         raise ValueError("envelope fields are printable ASCII without < > |")
@@ -128,7 +128,7 @@ class Envelope:
         return beacon_tag(safe_text(self.fields[2])) if self.type == b"1" else None
 
     def render(self) -> str:
-        meaning = {b"1": "Beacon", b"2": "CQ", b"3": "Broadcast", b"4": "Broadcast"}.get(self.type, "Envelope")
+        meaning = {b"1": "Beacon", b"2": "CQ", b"3": "Broadcast", b"4": "Broadcast", b"5": "Gateway"}.get(self.type, "Envelope")
         text = f"{meaning} {safe_text(self.sender)}  {safe_text(self.raw)}"
         if tag := self.tag:
             text += f"  rank {tag.rank} services {tag.services}"

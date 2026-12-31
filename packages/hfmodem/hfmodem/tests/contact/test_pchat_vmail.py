@@ -4,6 +4,7 @@ import ast
 
 import pytest
 
+from hfmodem.mailroom.chat import ChatRows
 from hfmodem.contact import vchat as v
 from hfmodem.tests.contact.test_mail_collection import notice
 from hfmodem.tests.contact.test_pchat_qsy import CF, PROFILE, linked, move, receive
@@ -27,7 +28,7 @@ def test_synthetic_counted_vmail_in_p1_sized_chunks_saves_before_smr(tmp_path, p
     replies = []
     def reply(data):
         if data == b'7 <SMR>~#':
-            replies.append(v.Mailbox(tmp_path).read(1))
+            replies.append(ChatRows(tmp_path).read(1))
         d.host.lines('BUFFER 0')
     d.host.data.respond = reply
     for start in range(0, len(frame), 8):

@@ -1,0 +1,603 @@
+{
+  "radiopost_vectors": "Post office links: keys by fingerprint, proofs, recipients and mail handed over",
+  "format": 1,
+  "specs": {
+    "RP-7": "§4.5",
+    "RP-5": "§5.10",
+    "RP-3": "§5.1, §5.4",
+    "RP-1": "§7.6"
+  },
+  "made_by": "tools/vectors/make.py",
+  "fingerprints": [
+    {
+      "what": "radiopost.org's key, its fingerprint typed at hampost.org",
+      "offered_hex": [
+        "7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06"
+      ],
+      "typed": [
+        "fbbd 5f5c 4b59 770c"
+      ],
+      "held_hex": [],
+      "expect": [
+        "7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06"
+      ]
+    },
+    {
+      "what": "hampost.org's key offered where only radiopost.org's was typed",
+      "offered_hex": [
+        "bbf337a4acde6dac1125727f744e6728ebcf8602c49774f4be43a63cad75b7b4"
+      ],
+      "typed": [
+        "fbbd 5f5c 4b59 770c"
+      ],
+      "held_hex": [],
+      "expect": []
+    },
+    {
+      "what": "radiopost.org's key held already, sent again",
+      "offered_hex": [
+        "7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06"
+      ],
+      "typed": [
+        "fbbd 5f5c 4b59 770c"
+      ],
+      "held_hex": [
+        "7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06"
+      ],
+      "expect": [
+        "7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06"
+      ]
+    },
+    {
+      "what": "radiopost.org's retired key beside its current one",
+      "offered_hex": [
+        "73ea95617a6ca0cc58d77bb3e08f1322f78eb2295e37e7586edece7b8fe175bc",
+        "7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06"
+      ],
+      "typed": [
+        "fbbd 5f5c 4b59 770c"
+      ],
+      "held_hex": [],
+      "expect": [
+        "7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06"
+      ]
+    },
+    {
+      "what": "nothing typed",
+      "offered_hex": [
+        "7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06"
+      ],
+      "typed": [],
+      "held_hex": [],
+      "expect": []
+    }
+  ],
+  "proof_cases": [
+    {
+      "what": "Shelter 3's record, as N2CALL-5 sends it",
+      "proof_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d35",
+      "sender": "N2CALL-5",
+      "me": "N1CALL-10",
+      "inward": false,
+      "post_offices": [
+        "hampost.org",
+        "radiopost.org"
+      ],
+      "expect": "ok"
+    },
+    {
+      "what": "Facundo's record, a pickup only",
+      "proof_hex": "a8000b0158a78449a201320444fbbd5f5ca05857a80101021904110375666163756e646f40726164696f706f73742e6f726704664b4b344f4441055820e347cd11cf869b305668e5ff8fc5378b6827f479a18c2a1998f6d4e84a19c641061a6ae68100071a6b5d280009035840d4dc677b4c7a7c66becd5ea2a68a53ee397ea7922febdfbaee0c16af4678ceee9ae175d725834e59de40d313733256d89cd933ab3fac14273f55f899fc08070a02583ca60175666163756e646f40726164696f706f73742e6f726702664b4b344f444103684e3243414c4c2d35041a6af598aa0548512bfd771fc3750506800358407021a6c8b9b53efa53cd796a6c0a32d53f7a8a8b10496125c8333cf0789c52c7279ffe3a66eda17ee972f7b8d37ce6692a0857ae8209f1f50ed7781ecd3af90f041a6af598c80548281ef218cf31bd3e0681684e3243414c4c2d3507811901a5",
+      "sender": "N2CALL-5",
+      "me": "N1CALL-10",
+      "inward": false,
+      "post_offices": [
+        "hampost.org",
+        "radiopost.org"
+      ],
+      "expect": "refused-by-policy"
+    },
+    {
+      "what": "a path that does not end at the caller",
+      "proof_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d35",
+      "sender": "KK4ODA-1",
+      "me": "N1CALL-10",
+      "inward": false,
+      "post_offices": [
+        "hampost.org",
+        "radiopost.org"
+      ],
+      "expect": "refused-by-policy"
+    },
+    {
+      "what": "the statement changed after signing",
+      "proof_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602583da601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d0680035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d35",
+      "sender": "N2CALL-5",
+      "me": "N1CALL-10",
+      "inward": false,
+      "post_offices": [
+        "hampost.org",
+        "radiopost.org"
+      ],
+      "expect": "signature-invalid"
+    },
+    {
+      "what": "radiopost.org's key not kept at hampost.org",
+      "proof_hex": "a7000b0158a88449a201320444fbbd5f5ca05858a801010219043503767368656c7465723340726164696f706f73742e6f726704664e3343414c4c0558205f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18061a6ae68100071a6b5d280009075840e4c763d15015487b6cd0244dc562cbba391cb2d750c581eb8cd4a252f93d93b7a3f417aecc6f618131919cf7b702932c777d0268612a78d37738f7692047930602584aa601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34035840d0b5b13d4fdd3400a54b1055f4a1a0154c44de71981e02ed0988b9041246845d9860e1ffd02b366836012ad6bad9620f65c5f27411a0baed44dfe134f49b6805041a6af591c70548fc949b0e8f422b1a0681684e3243414c4c2d35",
+      "sender": "N2CALL-5",
+      "me": "N1CALL-10",
+      "inward": false,
+      "post_offices": [
+        "hampost.org"
+      ],
+      "expect": "unknown-post-office"
+    },
+    {
+      "what": "Ana's record, as MSG key 7 carries it",
+      "proof_hex": "a60158a18449a20132044484219d00a05851a80101021907d1036f616e614068616d706f73742e6f726704664e3043414c4c055820d6581a6a7a13d846a88b2d203b1dfb87e35bc2c0b4503ac13f56bca2e80ace9c061a6ae68100071a6b5d2800090358406bdd64bd22d2c2810b6d76a47ccabf95b7d263f59d78177d4ed4b739ec6085f7c8637ca66d9a434cba971cbd5bcc53e90e8d0c6df7cdb10f6c2f50e8a8de9b01025844a6016f616e614068616d706f73742e6f726702664e3043414c4c03694e3143414c4c2d3130041a6af59ec905486ef1a30e6a0b473406814c9ba127c362f68fb493524315035840868f78480350552f8fab2fcad09d6b8683c946af1a55151f0299d4e8e15a5a546b82a14354192fa1c7082e13e942632f7954bb3d7963fd2e16b884b2b0735d05041a6af59ee70548a83c6aca9f1a33c60681694e3143414c4c2d3130",
+      "sender": "N1CALL-10",
+      "me": "N2CALL-5",
+      "inward": true,
+      "post_offices": [
+        "hampost.org",
+        "radiopost.org"
+      ],
+      "expect": "ok"
+    },
+    {
+      "what": "Ana's record by her credential's hash",
+      "proof_hex": "a6025844a6016f616e614068616d706f73742e6f726702664e3043414c4c03694e3143414c4c2d3130041a6af59ec905486ef1a30e6a0b473406814c9ba127c362f68fb493524315035840868f78480350552f8fab2fcad09d6b8683c946af1a55151f0299d4e8e15a5a546b82a14354192fa1c7082e13e942632f7954bb3d7963fd2e16b884b2b0735d05041a6af59ee70548a83c6aca9f1a33c60681694e3143414c4c2d31300948d8e10895c495b3bf",
+      "sender": "N1CALL-10",
+      "me": "N2CALL-5",
+      "inward": true,
+      "post_offices": [
+        "hampost.org",
+        "radiopost.org"
+      ],
+      "expect": "malformed"
+    },
+    {
+      "what": "Ana's record with pickups",
+      "proof_hex": "a70158a18449a20132044484219d00a05851a80101021907d1036f616e614068616d706f73742e6f726704664e3043414c4c055820d6581a6a7a13d846a88b2d203b1dfb87e35bc2c0b4503ac13f56bca2e80ace9c061a6ae68100071a6b5d2800090358406bdd64bd22d2c2810b6d76a47ccabf95b7d263f59d78177d4ed4b739ec6085f7c8637ca66d9a434cba971cbd5bcc53e90e8d0c6df7cdb10f6c2f50e8a8de9b01025844a6016f616e614068616d706f73742e6f726702664e3043414c4c03694e3143414c4c2d3130041a6af59ec905486ef1a30e6a0b473406814c9ba127c362f68fb493524315035840868f78480350552f8fab2fcad09d6b8683c946af1a55151f0299d4e8e15a5a546b82a14354192fa1c7082e13e942632f7954bb3d7963fd2e16b884b2b0735d05041a6af59ee70548a83c6aca9f1a33c60681694e3143414c4c2d313007811901a5",
+      "sender": "N1CALL-10",
+      "me": "N2CALL-5",
+      "inward": true,
+      "post_offices": [
+        "hampost.org",
+        "radiopost.org"
+      ],
+      "expect": "malformed"
+    },
+    {
+      "what": "Ana's record with a path that does not end at the partner",
+      "proof_hex": "a60158a18449a20132044484219d00a05851a80101021907d1036f616e614068616d706f73742e6f726704664e3043414c4c055820d6581a6a7a13d846a88b2d203b1dfb87e35bc2c0b4503ac13f56bca2e80ace9c061a6ae68100071a6b5d2800090358406bdd64bd22d2c2810b6d76a47ccabf95b7d263f59d78177d4ed4b739ec6085f7c8637ca66d9a434cba971cbd5bcc53e90e8d0c6df7cdb10f6c2f50e8a8de9b01025844a6016f616e614068616d706f73742e6f726702664e3043414c4c03694e3143414c4c2d3130041a6af59ec905486ef1a30e6a0b473406814c9ba127c362f68fb493524315035840868f78480350552f8fab2fcad09d6b8683c946af1a55151f0299d4e8e15a5a546b82a14354192fa1c7082e13e942632f7954bb3d7963fd2e16b884b2b0735d05041a6af59ee70548a83c6aca9f1a33c60682694e3143414c4c2d3130684e3443414c4c2d32",
+      "sender": "N1CALL-10",
+      "me": "N2CALL-5",
+      "inward": true,
+      "post_offices": [
+        "hampost.org",
+        "radiopost.org"
+      ],
+      "expect": "refused-by-policy"
+    }
+  ],
+  "message_cases": [
+    {
+      "what": "Shelter 3's message to Ana, at hampost.org",
+      "message_hex": "a7010102767368656c7465723340726164696f706f73742e6f726703816f616e614068616d706f73742e6f7267051a6af58f4c06655761746572077861416e612c205368656c7465722033206973206f7574206f66206472696e6b696e6720776174657220666f72203132302070656f706c652e2043616e20796f757220636c75622068656c703f204e3343414c4c20666f72205368656c74657220330a0901",
+      "statement_hex": "a601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34",
+      "domains": [
+        "hampost.org"
+      ],
+      "expect": "ok"
+    },
+    {
+      "what": "Ana's message to Shelter 3, at radiopost.org",
+      "message_hex": "a60101026f616e614068616d706f73742e6f72670381767368656c7465723340726164696f706f73742e6f7267051a6af59e88066b576174657220747275636b0778645368656c74657220332c206f757220636c75622063616e206272696e672061203220303030206c6974726520776174657220747275636b206f6e2054687572736461792e2054656c6c20757320776865726520746f207061726b2e2037332c20416e610a",
+      "statement_hex": "a6016f616e614068616d706f73742e6f726702664e3043414c4c03694e3143414c4c2d3130041a6af59ec905486ef1a30e6a0b473406814c9ba127c362f68fb493524315",
+      "domains": [
+        "radiopost.org"
+      ],
+      "expect": "ok"
+    },
+    {
+      "what": "a message the record does not name",
+      "message_hex": "a6010102767368656c7465723340726164696f706f73742e6f7267038175666163756e646f40726164696f706f73742e6f7267051a6af5cd68066a537061726b20706c7567077866466163756e646f2c20746865207368656c74657227732067656e657261746f72206e65656473206120737061726b20706c75672e2043616e20796f75206272696e67206f6e6520746f6d6f72726f773f204e3343414c4c20666f72205368656c74657220330a",
+      "statement_hex": "a601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34",
+      "domains": [
+        "hampost.org"
+      ],
+      "expect": "not-authorized"
+    },
+    {
+      "what": "Shelter 3's message to Ana, at radiopost.org: no recipient there",
+      "message_hex": "a7010102767368656c7465723340726164696f706f73742e6f726703816f616e614068616d706f73742e6f7267051a6af58f4c06655761746572077861416e612c205368656c7465722033206973206f7574206f66206472696e6b696e6720776174657220666f72203132302070656f706c652e2043616e20796f757220636c75622068656c703f204e3343414c4c20666f72205368656c74657220330a0901",
+      "statement_hex": "a601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af591a905486a727d60680c5d9d06814c36daf5f499fef5c48faeae34",
+      "domains": [
+        "radiopost.org"
+      ],
+      "expect": "refused-by-policy"
+    },
+    {
+      "what": "Shelter 3's message to Bo and a Gmail address, at hampost.org",
+      "message_hex": "a6010102767368656c7465723340726164696f706f73742e6f726703826e626f4068616d706f73742e6f726771736f6d656f6e6540676d61696c2e636f6d051a6af590780668426c616e6b657473077856426f2c2063616e20796f757220636c756220737061726520353020626c616e6b65747320666f72205368656c74657220333f20436f707920746f206f757220636f756e747920636f6e746163742e204e3343414c4c0a",
+      "statement_hex": "a601767368656c7465723340726164696f706f73742e6f726702664e3343414c4c03684e3243414c4c2d35041a6af59401054840b70efe498cf66206824c39b9b668bac7b700829d8b874c9e237b5e4c5657931f469a5f",
+      "domains": [
+        "hampost.org"
+      ],
+      "expect": "ok"
+    }
+  ],
+  "messages": {
+    "shelter3-to-bo-and-gmail": "a6010102767368656c7465723340726164696f706f73742e6f726703826e626f4068616d706f73742e6f726771736f6d656f6e6540676d61696c2e636f6d051a6af590780668426c616e6b657473077856426f2c2063616e20796f757220636c756220737061726520353020626c616e6b65747320666f72205368656c74657220333f20436f707920746f206f757220636f756e747920636f6e746163742e204e3343414c4c0a",
+    "shelter3-to-nobody": "a6010102767368656c7465723340726164696f706f73742e6f72670381726e6f626f64794068616d706f73742e6f7267051a6af590b40667416e796f6e653f077836497320616e796f6e652061742068616d706f73742e6f72672072656164696e67207468697320616464726573733f204e3343414c4c0a"
+  },
+  "post_office": [
+    {
+      "at": 1794496793,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "expires": 1794497093
+        }
+      }
+    },
+    {
+      "at": 1794496793,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERIQhnQCgWFeoAQECGQfhA3JuMWNhbGxAaGFtcG9zdC5vcmcEaU4xQ0FMTC0xMAVYIBRL5fuWnZWvm2CNCTBkWLslNWXIsOOnGG6zE4nXJExTBhpq5oEABxprXSgACQlYQGrx-DXa2glN9XZcZPcfcGAGmzrpntz_mCnk6mLq9Mtp1zAER7pCVgi5hOnUV541NO4zuOog4AjMAp7qbJIfOAc",
+          "nonce": "rqxtxkEnRCP3aSbii22Q3qIGrjC-Abo3u4odjImO0yc",
+          "signature": "UuVHne6Parpnm_xo1ZgnHkNxIwYH9GUmYokm2RKhojM_XJO8htoG5rH6NOSa5tcMABe-mG_f9lDldGDip1TOAw"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_gHcVqC4ApeGkiQ7Tgp044f34",
+          "expires": 1794500393,
+          "address": "n1call@hampost.org",
+          "operator": "N1CALL-10",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "note": "After session-06 N1CALL-10 hands Shelter 3's message to hampost.org with its proof, and lists it complete once hampost.org has answered `accepted` (RP-7 §4.5)."
+    },
+    {
+      "at": 1794496803,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/relayed",
+        "authorization": "Bearer tok_gHcVqC4ApeGkiQ7Tgp044f34",
+        "body": {
+          "messages": [
+            {
+              "air": "AKcBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOBb2FuYUBoYW1wb3N0Lm9yZwUaavWPTAZlV2F0ZXIHeGFBbmEsIFNoZWx0ZXIgMyBpcyBvdXQgb2YgZHJpbmtpbmcgd2F0ZXIgZm9yIDEyMCBwZW9wbGUuIENhbiB5b3VyIGNsdWIgaGVscD8gTjNDQUxMIGZvciBTaGVsdGVyIDMKCQE",
+              "proof": {
+                "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+                "statement": "pgF2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwJmTjNDQUxMA2hOMkNBTEwtNQQaavWRqQVIanJ9YGgMXZ0GgUw22vX0mf71xI-urjQ",
+                "signature": "0LWxPU_dNAClSxBV9KGgFUxE3nGYHgLtCYi5BBJGhF2YYOH_0Cs2aDYBKta62WIPZcXydBGguu1E3-E09JtoBQ",
+                "started": 1794478535,
+                "session": "fc949b0e8f422b1a",
+                "path": [
+                  "N2CALL-5"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "results": [
+            {
+              "id": "g3npl5ez7324jd5ovy2a",
+              "status": "accepted"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "The link's next session carries it again (the RECEIPT was lost): `duplicate`, filed once."
+    },
+    {
+      "at": 1794500393,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+          "expires": 1794500693
+        }
+      }
+    },
+    {
+      "at": 1794500393,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERIQhnQCgWFeoAQECGQfhA3JuMWNhbGxAaGFtcG9zdC5vcmcEaU4xQ0FMTC0xMAVYIBRL5fuWnZWvm2CNCTBkWLslNWXIsOOnGG6zE4nXJExTBhpq5oEABxprXSgACQlYQGrx-DXa2glN9XZcZPcfcGAGmzrpntz_mCnk6mLq9Mtp1zAER7pCVgi5hOnUV541NO4zuOog4AjMAp7qbJIfOAc",
+          "nonce": "qDHrLf-NrMWfaCOoClbU8mMP7XQDR4U4H9sfHd1VrCw",
+          "signature": "ZpO7KipjIXgQLQeEB1YmLwyS9gzkURYyGG-u8MPESNJ1m6-E4ODMNTIKWmvs9G1vn5XpaOKuNHUU10aXGy3CCQ"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+          "expires": 1794503993,
+          "address": "n1call@hampost.org",
+          "operator": "N1CALL-10",
+          "flags": 9
+        }
+      }
+    },
+    {
+      "at": 1794500403,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/relayed",
+        "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+        "body": {
+          "messages": [
+            {
+              "air": "AKcBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOBb2FuYUBoYW1wb3N0Lm9yZwUaavWPTAZlV2F0ZXIHeGFBbmEsIFNoZWx0ZXIgMyBpcyBvdXQgb2YgZHJpbmtpbmcgd2F0ZXIgZm9yIDEyMCBwZW9wbGUuIENhbiB5b3VyIGNsdWIgaGVscD8gTjNDQUxMIGZvciBTaGVsdGVyIDMKCQE",
+              "proof": {
+                "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+                "statement": "pgF2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwJmTjNDQUxMA2hOMkNBTEwtNQQaavWRqQVIanJ9YGgMXZ0GgUw22vX0mf71xI-urjQ",
+                "signature": "0LWxPU_dNAClSxBV9KGgFUxE3nGYHgLtCYi5BBJGhF2YYOH_0Cs2aDYBKta62WIPZcXydBGguu1E3-E09JtoBQ",
+                "started": 1794478535,
+                "session": "fc949b0e8f422b1a",
+                "path": [
+                  "N2CALL-5"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "results": [
+            {
+              "id": "g3npl5ez7324jd5ovy2a",
+              "status": "duplicate"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "Shelter 3's message to Bo and a Gmail address: hampost.org files it for Bo alone. radiopost.org keeps the Gmail address in its outgoing mail (RP-5 §7.10). The message to an address that is no account at hampost.org is refused."
+    },
+    {
+      "at": 1794500413,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/relayed",
+        "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+        "body": {
+          "messages": [
+            {
+              "air": "AKYBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOCbmJvQGhhbXBvc3Qub3JncXNvbWVvbmVAZ21haWwuY29tBRpq9ZB4BmhCbGFua2V0cwd4VkJvLCBjYW4geW91ciBjbHViIHNwYXJlIDUwIGJsYW5rZXRzIGZvciBTaGVsdGVyIDM_IENvcHkgdG8gb3VyIGNvdW50eSBjb250YWN0LiBOM0NBTEwK",
+              "proof": {
+                "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+                "statement": "pgF2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwJmTjNDQUxMA2hOMkNBTEwtNQQaavWUAQVIQLcO_kmM9mIGgkw5ubZouse3AIKdi4dMniN7XkxWV5MfRppf",
+                "signature": "8Vp0vJudP-hw1jJhEgltSiQcGhbxd7JsDwuuJmornpInZrTXlfCCF3cvfZJIaurIsOMwVky7Tk1PgbwuR71wAQ",
+                "started": 1794479135,
+                "session": "0cd709c6f27f4103",
+                "path": [
+                  "N2CALL-5"
+                ]
+              }
+            },
+            {
+              "air": "AKYBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOBcm5vYm9keUBoYW1wb3N0Lm9yZwUaavWQtAZnQW55b25lPwd4NklzIGFueW9uZSBhdCBoYW1wb3N0Lm9yZyByZWFkaW5nIHRoaXMgYWRkcmVzcz8gTjNDQUxMCg",
+              "proof": {
+                "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+                "statement": "pgF2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwJmTjNDQUxMA2hOMkNBTEwtNQQaavWUAQVIQLcO_kmM9mIGgkw5ubZouse3AIKdi4dMniN7XkxWV5MfRppf",
+                "signature": "8Vp0vJudP-hw1jJhEgltSiQcGhbxd7JsDwuuJmornpInZrTXlfCCF3cvfZJIaurIsOMwVky7Tk1PgbwuR71wAQ",
+                "started": 1794479135,
+                "session": "0cd709c6f27f4103",
+                "path": [
+                  "N2CALL-5"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "results": [
+            {
+              "id": "hg43m2f2y63qbau5rodq",
+              "status": "accepted"
+            },
+            {
+              "id": "tyrxwxsmkzlzgh2gtjpq",
+              "status": "refused",
+              "code": 13,
+              "name": "refused-by-policy",
+              "text": "for no account here"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "Proofs that do not cover their message, each refused at its first failure."
+    },
+    {
+      "at": 1794500423,
+      "who": "N1CALL-10",
+      "request": {
+        "method": "POST",
+        "path": "/relayed",
+        "authorization": "Bearer tok_nrAE4HmjRoMr3kBoGs0KWXrc",
+        "body": {
+          "messages": [
+            {
+              "air": "AKcBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOBb2FuYUBoYW1wb3N0Lm9yZwUaavWPTAZlV2F0ZXIHeGFBbmEsIFNoZWx0ZXIgMyBpcyBvdXQgb2YgZHJpbmtpbmcgd2F0ZXIgZm9yIDEyMCBwZW9wbGUuIENhbiB5b3VyIGNsdWIgaGVscD8gTjNDQUxMIGZvciBTaGVsdGVyIDMKCQE",
+              "proof": {
+                "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+                "statement": "pgF2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwJmTjNDQUxMA2hOMkNBTEwtNQQaavWRqQVIanJ9YGgMXZ0GgA",
+                "signature": "0LWxPU_dNAClSxBV9KGgFUxE3nGYHgLtCYi5BBJGhF2YYOH_0Cs2aDYBKta62WIPZcXydBGguu1E3-E09JtoBQ",
+                "started": 1794478535,
+                "session": "fc949b0e8f422b1a",
+                "path": [
+                  "N2CALL-5"
+                ]
+              }
+            },
+            {
+              "air": "AKYBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOBdWZhY3VuZG9AcmFkaW9wb3N0Lm9yZwUaavXNaAZqU3BhcmsgcGx1Zwd4ZkZhY3VuZG8sIHRoZSBzaGVsdGVyJ3MgZ2VuZXJhdG9yIG5lZWRzIGEgc3BhcmsgcGx1Zy4gQ2FuIHlvdSBicmluZyBvbmUgdG9tb3Jyb3c_IE4zQ0FMTCBmb3IgU2hlbHRlciAzCg",
+              "proof": {
+                "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+                "statement": "pgF2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwJmTjNDQUxMA2hOMkNBTEwtNQQaavWRqQVIanJ9YGgMXZ0GgUw22vX0mf71xI-urjQ",
+                "signature": "0LWxPU_dNAClSxBV9KGgFUxE3nGYHgLtCYi5BBJGhF2YYOH_0Cs2aDYBKta62WIPZcXydBGguu1E3-E09JtoBQ",
+                "started": 1794478535,
+                "session": "fc949b0e8f422b1a",
+                "path": [
+                  "N2CALL-5"
+                ]
+              }
+            },
+            {
+              "air": "AKcBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOBb2FuYUBoYW1wb3N0Lm9yZwUaavWPTAZlV2F0ZXIHeGFBbmEsIFNoZWx0ZXIgMyBpcyBvdXQgb2YgZHJpbmtpbmcgd2F0ZXIgZm9yIDEyMCBwZW9wbGUuIENhbiB5b3VyIGNsdWIgaGVscD8gTjNDQUxMIGZvciBTaGVsdGVyIDMKCQE"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "results": [
+            {
+              "id": "g3npl5ez7324jd5ovy2a",
+              "status": "refused",
+              "code": 8,
+              "name": "signature-invalid",
+              "text": "its sender's proof does not cover it here"
+            },
+            {
+              "id": "3ic5zafw7yhvse5zt5iq",
+              "status": "refused",
+              "code": 10,
+              "name": "not-authorized",
+              "text": "its sender's proof does not cover it here"
+            },
+            {
+              "id": "g3npl5ez7324jd5ovy2a",
+              "status": "refused",
+              "code": 2,
+              "name": "malformed",
+              "text": "no proof of its sender"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "note": "Only a gateway hands mail in so: Ana's own token is refused (RP-5 §2)."
+    },
+    {
+      "at": 1794500433,
+      "who": "Ana's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/challenge"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "KdVDtVMXFVJDLCJc-DBQaG1CekuqA0Y2T4Wekk_y9ns",
+          "expires": 1794500733
+        }
+      }
+    },
+    {
+      "at": 1794500433,
+      "who": "Ana's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/auth/token",
+        "body": {
+          "credential": "hEmiATIERIQhnQCgWFGoAQECGQfRA29hbmFAaGFtcG9zdC5vcmcEZk4wQ0FMTAVYINZYGmp6E9hGqIstIDsd-4fjW8LAtFA6wT9WvKLoCs6cBhpq5oEABxprXSgACQNYQGvdZL0i0sKBC212pHzKv5W30mP1nXgXfU7UtznsYIX3yGN8pm2aQ0y6lxy9W8xT6Q6NDG33zbEPbC9Q6KjemwE",
+          "nonce": "KdVDtVMXFVJDLCJc-DBQaG1CekuqA0Y2T4Wekk_y9ns",
+          "signature": "RjpJQEACZ48JvnuaBH3B3z_Gt9Nx_j0Rtk8kxJrTCawEFVP3Nd_GN--0-5mbNEP7mRltJc2KtE3aF6qU6i6TAA"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "tok__S0rLgmgVaVn3GOvq653Nwyi",
+          "expires": 1794504033,
+          "address": "ana@hampost.org",
+          "operator": "N0CALL",
+          "flags": 3
+        }
+      }
+    },
+    {
+      "at": 1794500443,
+      "who": "Ana's laptop",
+      "request": {
+        "method": "POST",
+        "path": "/relayed",
+        "authorization": "Bearer tok__S0rLgmgVaVn3GOvq653Nwyi",
+        "body": {
+          "messages": [
+            {
+              "air": "AKcBAQJ2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwOBb2FuYUBoYW1wb3N0Lm9yZwUaavWPTAZlV2F0ZXIHeGFBbmEsIFNoZWx0ZXIgMyBpcyBvdXQgb2YgZHJpbmtpbmcgd2F0ZXIgZm9yIDEyMCBwZW9wbGUuIENhbiB5b3VyIGNsdWIgaGVscD8gTjNDQUxMIGZvciBTaGVsdGVyIDMKCQE",
+              "proof": {
+                "credential": "hEmiATIERPu9X1ygWFioAQECGQQ1A3ZzaGVsdGVyM0ByYWRpb3Bvc3Qub3JnBGZOM0NBTEwFWCBfHY7YHDVavR3J7ZgAglth-pNqZhVWVI-pJHZuGC57GAYaauaBAAcaa10oAAkHWEDkx2PRUBVIe2zQJE3FYsu6ORyy11DFgeuM1KJS-T2Tt6P0F67Mb2GBMZGc97cCkyx3fQJoYSp403c492kgR5MG",
+                "statement": "pgF2c2hlbHRlcjNAcmFkaW9wb3N0Lm9yZwJmTjNDQUxMA2hOMkNBTEwtNQQaavWRqQVIanJ9YGgMXZ0GgUw22vX0mf71xI-urjQ",
+                "signature": "0LWxPU_dNAClSxBV9KGgFUxE3nGYHgLtCYi5BBJGhF2YYOH_0Cs2aDYBKta62WIPZcXydBGguu1E3-E09JtoBQ",
+                "started": 1794478535,
+                "session": "fc949b0e8f422b1a",
+                "path": [
+                  "N2CALL-5"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "type": "about:blank",
+          "title": "Not authorized",
+          "status": 403,
+          "code": 10,
+          "name": "not-authorized"
+        }
+      }
+    }
+  ]
+}

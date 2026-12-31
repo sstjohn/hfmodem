@@ -2,13 +2,14 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Caller clock and the answer slots of a Mercury contact."""
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from math import inf
 import secrets
 
 import numpy as np
 
 from hfmodem.core import mark
+from hfmodem.core.contact_end import CallAnswer
 from . import frames as f
 from .blocks import BadBlock, Reader, Writer
 from .modem import WAVEFORMS, tones
@@ -24,6 +25,7 @@ class Burst:
     latest: float = inf
     pattern: tuple = ()
     control: "Burst | None" = None
+    source: bytes | None = field(default=None, compare=False, repr=False)
 
     @property
     def duration(self):
@@ -176,11 +178,20 @@ class Session:
         self.hangups, self.closing, self.number = 0, False, -1
         self.opened = self.closes = -inf
 
-    def close(self):
+    def close(self, *, sign_off=False):
         if self.state == "linked":
             self.closing = True
+            self.signing_off |= sign_off
         elif self.state in ("calling", "answering"):
             self.finish()
+
+    def hang_up(self, now):
+        """Close without waiting for the bytes the peer has not confirmed."""
+        self.close()
+        if self.state == "linked" and self.caller:
+            # sent() still has to book the answer slot if a burst is in progress.
+            self.departing = True
+            self.place(max(now, self.when))
 
     def setup(self, width, mode, nonce, rung, snr, peer_deaf, peer_tones):
         ladder = LADDERS[width]
@@ -195,9 +206,11 @@ class Session:
         self.deaf = not self.lowest and (mode in (NARROW, WIDE) and not self.caller or snr < -7.5 or self.tones)
         self.peer_deaf, self.peer_tones = peer_deaf, peer_tones
         self.level, self.peer_level = snr, None
+        self.departing = self.signing_off = False
         self.grant = rung
         self.proven = self.last_data = self.repeated = None
         self.confirmed, self.barren = None, 0
+        self.repair_below = None
         self.failures = [0]*len(ladder)
         self.retry_at = [-inf]*len(ladder)
         self.floor_misses = 0
@@ -284,14 +297,15 @@ class Session:
         if a >> 5 != 6 or not a & 3 or not session & 127:
             return
         width = min(self.width, f.WIDTHS[a & 3])
+        revision = a >> 2 & 3
         only = bool(a & 16)
         if session & 128:
             if self.state != "calling" and not (self.state == "idle" and self.expired and now < self.expired):
                 return
             if session != 128+self.session or data[2:6] != f.address(self.source)+f.address(self.target):
                 return
-            if a & 12:
-                self.finish("different Mercury revision")
+            if revision != f.REVISION:
+                self.finish(CallAnswer(f"{self.target} answered with a different version of Mercury"))
                 return
             rung = data[8] & 7
             if data[8] & 240 or rung == 7 or data[8] & 8 and rung or any(data[10:]):
@@ -307,13 +321,17 @@ class Session:
             self.connected()
             self.place(end+.7)
             return
-        if not self.listening or a & 12 or now > end-.2+MODES[name].delay:
+        if not self.listening or now > end-.2+MODES[name].delay:
             return
         target = next((c for c in self.calls if f.address(c) == data[2:4]), None)
         if not target:
             return
         source = f.decode_call(data[4:])
         if self.active and (self.caller or source != self.source):
+            return
+        if revision != f.REVISION:
+            self.events.append(("warning", f"{source} calls with Mercury revision {revision}. "
+                                f"We use revision {f.REVISION}."))
             return
         repeat = self.active and session == self.session
         if self.active and not repeat:
@@ -371,13 +389,50 @@ class Session:
             message = replace(message, base=0, needs=(0,)*8, gap=0, loss=0)
         return self.short(self.control_mode(), message.pack(), self.seed)
 
+    def data_rung(self, reply_count):
+        """A change outside the grant needs a separate control frame to tune the receiver."""
+        small = self.pending <= self.size-4 or not self.tx.queue and self.tx.needed == 1
+        ceiling = self.grant
+        if self.repair_below is not None:
+            ceiling = min(ceiling, self.repair_below-1)
+        elif not small or self.peer_level is None:
+            return self.grant
+        if self.peer_tones or self.peer_deaf or self.tones:
+            return self.grant
+        if self.peer_level is not None:
+            ceiling = min(ceiling, self.tracking_limit(self.peer_level))
+        prefix = self.control_mode()
+        costs = {}
+        for rung in range(ceiling+1):
+            name = self.ladder[rung]
+            mode = MODES[name]
+            announce = (rung and rung != self.grant) or reply_count is not None and (not rung or mode.payload < 48)
+            limit = self.limit
+            air = mode.samples/RATE+.3
+            if announce:
+                if not self.can_send(prefix):
+                    continue
+                limit -= MODES[prefix].air+.3
+                air += MODES[prefix].samples/RATE+.3
+            if self.can_send(name) and fits(mode, limit):
+                costs[rung] = air if small else -rung
+        return min(costs, key=costs.get, default=self.grant)
+
     def round(self, *, reply_count=None):
         """A reply count of zero acknowledges the peer without asking for more."""
+        announce = False
+        if self.caller and not self.retry and not self.pattern_after:
+            rung = self.data_rung(reply_count)
+            if rung != self.grant:
+                self.grant, self.count = rung, 1
+                announce = bool(rung)
+                if announce and reply_count is None:
+                    reply_count = 0
         name = self.ladder[self.grant]
         mode = MODES[name]
         if not self.can_send(name):
             return
-        embedded = reply_count is not None and self.caller and self.grant != 0 and mode.payload >= 48
+        embedded = not announce and reply_count is not None and self.caller and self.grant != 0 and mode.payload >= 48
         prefix = None
         limit = self.limit
         if reply_count is not None and not embedded:
@@ -406,10 +461,16 @@ class Session:
                                 bool(self.tx.queue), 0 if self.caller else self.slot,
                                 self.pattern_after, self.deaf, report if embedded and not j else None).pack(mode.payload)
                          for j, group in enumerate(groups))
+        self.repair_below = None
+        # A short pattern or a blind fallback leaves two rounds covered by one report.
+        self.provisional = self.pattern_after or bool(self.retry)
         self.pattern_after = False
         self.last_round = self.number, self.grant, len(groups)
         self.rounds += 1
-        return Burst(name, payloads, self.seed, control=control)
+        # Only systematic pieces carry source bytes. The rest are parity.
+        source = b"".join(b"".join(part.pieces)[:max(0, (part.k-part.index)*self.size-part.fill-4)]
+                          for group in groups for part in group)
+        return Burst(name, payloads, self.seed, control=control, source=source)
 
     def feedback(self, msg):
         """Return whether the peer confirmed anything or named another rung."""
@@ -423,11 +484,21 @@ class Session:
                 self.peer_report = report
                 self.progress = self.last
             before, needed = self.pending, self.tx.needed
+            expected = needed
+            if self.retry and msg.loss:
+                for i, n in self.credit.items():
+                    block = self.tx.window[i]
+                    expected -= min(n, block.need, len(block.source))
             self.tx.confirm(msg)
             if self.pending != before:
                 self.events.append(("buffer", self.pending))
             if self.last_round and (self.pending < before or self.tx.needed < needed):
                 self.confirmed, useful = self.last_round[1], True
+                self.repair_below = None
+            if self.retry and msg.loss and self.tx.needed > expected:
+                # A bare status on the first probe does not establish a working data rung.
+                if msg.count or msg.more or not self.provisional and (self.confirmed is not None or self.rx.delivered):
+                    self.repair_below = self.last_round[1]
             if not msg.count and msg.hint and msg.rung not in (0, self.grant):
                 self.grant, self.count, useful = msg.rung, 1, True
         if msg.count and msg.kind != 1:
@@ -453,6 +524,8 @@ class Session:
                 if any(raw[7:]):
                     return
                 self.disconnect_heard(end, now)
+            elif name in (CONTROL, WIDE, NARROW) and raw[0] in (0xe0, 0xe1, 0xe2, 0xe3):
+                self.events.append(("public_frame", raw, db))
             elif name in (CONTROL, WIDE, NARROW):
                 try:
                     self.negotiate(name, raw[:14], db, end, now)
@@ -519,22 +592,24 @@ class Session:
         # To a deaf station the peer sends no short control frame, so any frame can end it.
         if self.deaf or name in (CONTROL, FAST_CONTROL):
             self.deaf = not self.lowest and (db < (-6 if self.deaf else -7.5) or self.tones)
-        asked = self.questions
-        self.retry, self.questions = None, 0
+        asked, self.questions = self.questions, 0
         delay = mode.delay
         if msg:
             if self.feedback(msg):
                 self.barren = 0
             elif asked:
-                self.barren += 1
-                if self.barren >= 2 and self.can_send(self.ladder[0]):
+                # Repeated silence before a report of nothing new is already a second failure.
+                self.barren += 1+(asked > 2)
+                short_repair = self.repair_below and self.tx.needed == 1 and not self.tx.queue
+                if self.barren >= 2 and (asked > 2 or not short_repair) and self.can_send(self.ladder[0]):
                     self.grant, self.count = 0, 1
             if not self.caller and msg.kind == 1:
                 # The question describes the old round. Keep its actual receive state.
                 if self.last_data != (msg.own_number, msg.rung):
                     self.peer_more = True
-                    if msg.rung == self.want:
-                        self.missed_round(msg.rung, now, question=True)
+                    # A caller asks only after the rung before ours has failed too.
+                    if msg.rung <= self.want:
+                        self.missed_round(self.want, now, question=True)
             elif not data:
                 self.last_data = None
             self.announced = None
@@ -547,6 +622,7 @@ class Session:
                     end += .3+incoming.charge(self.length)
                     delay = max(delay, incoming.delay)
                     self.ack_due = self.peer_more = True
+        self.retry = None
         if data and self.announced:
             poll, control_delay = self.announced
             if (poll.own_number, poll.own_rung) == (number, rung):
@@ -677,7 +753,7 @@ class Session:
             self.received.clear()
             if self.retry:
                 old, rung, count = self.retry
-                if rung and self.confirmed not in (None, rung):
+                if self.confirmed is not None and self.confirmed < rung:
                     # A peer that missed the round goes back to the rung before it.
                     self.grant, self.count = self.confirmed, 1
                     burst = self.round()
@@ -730,6 +806,17 @@ class Session:
             return self.poll(count)
         return self.poll(0, 2)
 
+    def disconnect_due(self):
+        if self.state == "closing":
+            return True
+        if not self.caller or not self.closing:
+            return False
+        if self.departing:
+            return True
+        if self.signing_off:
+            return not self.tx.queue and not self.ack_due
+        return not self.pending and not self.ack_due and not self.peer_more
+
     def due(self, now):
         if not self.active or now < self.muted:
             return
@@ -774,8 +861,7 @@ class Session:
             burst = self.next_call()
         elif self.state == "answering":
             return
-        elif (self.state == "closing" or self.closing and not self.pending and not self.ack_due
-              and not self.peer_more and self.caller):
+        elif self.disconnect_due():
             self.state = "closing"
             self.hangups += 1
             use_floor = quiet < 240 and not self.lowest and (self.tones or self.peer_deaf)

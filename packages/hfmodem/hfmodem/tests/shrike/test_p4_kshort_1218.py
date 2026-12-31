@@ -226,40 +226,39 @@ def driver_replay():
         delivered = set()
 
         def capture(end):
-            # Reproduce measured capture endpoints and pre-read capture lag;
-            # decoding below completes at the record's arrival timestamp.
             part = take(end)
-            decision = min(decisions, key=lambda e: abs(e['at']-(end-round(.810*FS))))
-            if abs(decision['at']+round(.810*FS)-end) <= 128:
-                stream.wall = max(stream.wall, end+round(decision['capture_lag_before_read_ms']*FS/1000))
+            if rx.clock is not None:
+                at = rx.clock.next_due
+                if any(abs(end-at-round(delay*FS)) <= 128 for delay in (.760, .791, .810)):
+                    decision = min(decisions, key=lambda e: abs(e['at']-at))
+                    if abs(decision['at']-at) <= 128:
+                        lag = round(decision['capture_lag_before_read_ms']*FS/1000)
+                        stream.wall = max(stream.wall, end+lag)
             return part
 
         stream.take_until = capture
-        for name in ('read_partial', 'read_window'):
+        for name in ('read_partial', 'read_repeat_short', 'read_window'):
             read = getattr(rx, name)
 
             def timed(*args, _read=read, _name=name, **kwargs):
-                matches = [h for h in rows if h['provisional'] == (_name == 'read_partial')
-                           and (_name, h['onset_sample']) not in delivered
-                           and (_name == 'read_window' or abs(h['capture_end_sample']-stream.pos) <= 128)
-                           and rx.clock is not None
-                           and abs(rx.clock.next_due-h['onset_sample']) < 128]
-                row = min(matches, key=lambda h: abs(h['capture_end_sample']-stream.pos)) if matches else None
-                if row is not None:
-                    origin = args[1]
-                    args = (audio[origin:row['capture_end_sample']], origin)
-                    if _name == 'read_partial':
-                        kwargs['deadline'] = row['capture_end_sample']
+                early = _name != 'read_window'
+                row = next((h for h in rows if h['provisional'] == early
+                            and (_name, h['onset_sample']) not in delivered
+                            and rx.clock is not None
+                            and abs(rx.clock.next_due-h['onset_sample']) < 128), None)
+                start = stream.sample_now()
                 result = _read(*args, **kwargs)
-                if matches:
-                    delivered.add((_name, row['onset_sample']))
-                    stream.wall = max(stream.wall, row['received_at_sample'])
-                    accounting['reads'].append((_name, row['onset_sample'], row['capture_end_sample'], stream.sample_now()))
-                elif _name == 'read_partial':
+                if row is not None:
+                    at = row['onset_sample']
+                    delivered.add((_name, at))
+                    # Charge the recorded duration at the actual support end,
+                    # including failed repeat checks and post-key reads.
+                    stream.wall = start+row['received_at_sample']-row['capture_end_sample']
+                    accounting['reads'].append((_name, at, stream.pos, start, stream.sample_now()))
+                elif early:
                     # Two intervening slots were never read on the flight's
-                    # longer hypothesis. Charge the slowest measured short
-                    # arrival rather than giving their new reads free work.
-                    stream.wall = max(stream.wall, stream.pos+unread_cost)
+                    # longer hypothesis. Charge the slowest measured short.
+                    stream.wall = start+unread_cost
                 return result
 
             setattr(rx, name, timed)
@@ -331,15 +330,20 @@ def test_driver_recorded_113_168_short_answers_in_their_own_slots():
     assert len(unread) == 1
     assert all(e['word'] == 'X27' and e['ack_identity'] is None for e in unread)
     assert not [e for e in replay.link_events if e['event'] in ('Refused', 'slot-fault')]
-    # The original whole-window confirmation now traverses duplicate handling.
-    reads = {(name, at): (end, now) for name, at, end, now in accounting['reads']}
+    reads = {(name, at): (end, start, now) for name, at, end, start, now in accounting['reads']}
     for row in short_rows():
-        end, now = reads['read_partial', row['onset_sample']]
-        assert (end, now) == (row['capture_end_sample'], row['received_at_sample'])
+        at = row['onset_sample']
+        early = [name for name in ('read_repeat_short', 'read_partial') if (name, at) in reads]
+        assert early
+        for name in early:
+            end, start, now = reads[name, at]
+            assert abs(end-at-round((.760 if name == 'read_repeat_short' else .791)*FS)) <= 128
+            assert now-start == row['received_at_sample']-row['capture_end_sample']
         whole, = [h for h in recording()[0]['heard'] if h['kind'] == Kind.SHORT
-                  and not h['provisional'] and h['onset_sample'] == row['onset_sample']]
-        assert reads['read_window', row['onset_sample']] == (
-            whole['capture_end_sample'], whole['received_at_sample'])
+                  and not h['provisional'] and h['onset_sample'] == at]
+        end, start, now = reads['read_window', at]
+        assert start >= end > at+round(.925*FS)
+        assert now-start == whole['received_at_sample']-whole['capture_end_sample']
     decisions = [e for e in replay.link_events if e['event'] == 'Decision']
     assert all(e['missed_slots'] == 0 and e['published_at_sample'] <= e['admission_at']
                for e in decisions)

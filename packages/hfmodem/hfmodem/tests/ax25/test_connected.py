@@ -109,6 +109,17 @@ def test_graceful_close_waits_for_last_ack_and_refuses_late_write():
     assert b''.join(air.b_rx) == b''.join(air.credit) == b'last'
 
 
+def test_disc_does_not_acknowledge_last_frame():
+    air = Air()
+    air.connected()
+    air.a.write(b'hello from hfmodem\r')
+    air.a.tick()
+    air.a.on_frame(raw('N0CALL-1', 'W9SSJ', 0x53))
+    assert air.a.retired[-1]['reason'] == 'peer disconnect'
+    assert air.a.last_unconfirmed == b'hello from hfmodem\r'
+    assert not air.credit
+
+
 def test_abort_retains_originals_and_does_not_credit():
     air = Air()
     air.connected()

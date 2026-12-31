@@ -1,23 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Single-message VARA chat file codec, verified against a BBS gateway 2026-10-25.
+"""Single-message CHAT file codec.
 
 Offer integer and MD5 cover the gzip bytes; SFB carries their base64 encoding.
-Only this observed gzip variant is supported. Limits are local policy.
+Limits are local policy.
 """
 import base64
 import binascii
 import hashlib
-import os
-from pathlib import Path
-import tempfile
+import re
 import zlib
 
 MAX_COMPRESSED = 32768
 MAX_OUTPUT = 1048576
+#: What a station's program puts behind the name of a compressed file; the word is its own.
+SUFFIX = re.compile(r'\.[A-Za-z0-9]+_gzip\Z')
 #: A transfer ends after this long without a byte moving.
 STALL_SECONDS = 600
 
+from ..core.downloads import save_file  # noqa: F401  callers save what they decode
 from .filetransfer import RawTransferCapture
 
 
@@ -26,9 +27,14 @@ class DownloadCapture(RawTransferCapture):
     max_seconds = STALL_SECONDS
 
 
+def offers(offer, name):
+    """Whether `offer` is for the file `name`, as it is or compressed."""
+    return name in (offer.wire_name, SUFFIX.sub('', offer.wire_name))
+
+
 def validate_offer(offer):
-    if not offer.wire_name.endswith('.VarAC_gzip'):
-        raise ValueError('Only the observed VARA chat gzip file format is supported')
+    if not SUFFIX.search(offer.wire_name):
+        raise ValueError('Only the CHAT gzip file format is supported')
     if not 0 < offer.declared_integer <= MAX_COMPRESSED:
         raise ValueError('File exceeds the 32 KiB compressed download limit')
 
@@ -58,24 +64,3 @@ def decode_file(offer, message):
     if not decoder.eof or decoder.unused_data:
         raise ValueError('Incomplete gzip file or unexpected trailing data')
     return data
-
-
-def save_file(root, name, data):
-    """Publish only a completed file, in a unique locally generated directory."""
-    # Reuse the offer parser's flat-filename checks, even for offline callers.
-    from .filetransfer import parse_offer
-    parse_offer(f'<SF:{name}|0|{"0" * 32}>')
-    root = Path(root)
-    root.mkdir(parents=True, exist_ok=True)
-    directory = Path(tempfile.mkdtemp(prefix='bbs-', dir=root))
-    temporary = directory / ('.partial-download' if name == '.partial' else '.partial')
-    destination = directory / name
-    try:
-        with temporary.open('xb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(destination)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return destination

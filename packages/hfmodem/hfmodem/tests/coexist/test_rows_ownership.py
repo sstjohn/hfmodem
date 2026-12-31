@@ -390,7 +390,7 @@ def test_assessment_under_claim_between_campaign_attempts(harness, request, with
         harness.env['PTT_PORT'] = line[0]
     harness.pin('audio_before_open')
     bandwidth = shlex.quote({'pactor': '', 'vara': '2300', 'ardop': '500'}[mode])
-    script = (setup + '\nclaim_rig campaign\n'
+    script = ('export RIGCTLD_PORT="$HERMETIC_PORT"\n' + setup + '\nclaim_rig campaign\n'
               'claim_twin inherited 9\n'
               'REPO="$HFMODEM_STATE_DIR"\n'
               'rc=0\n'

@@ -29,10 +29,12 @@ def station(clamp=None):
 
 
 @pytest.mark.parametrize("found,asked,clamp,left,said", [
-    (100, None, None, 100, ""), (100, 5, None, 5, ""), (100, None, 40, 40, "above the 40 W station clamp"),
+    (25, 25, None, 25, ""), (100, None, None, 100, ""), (100, 5, None, 5, ""), (100, None, 40, 40, "above the 40 W station clamp"),
     (20, None, 40, 20, ""), (20, 80, 40, 40, "--power asks 80 W")])
 def test_the_rig_is_set_to_what_was_asked_within_the_clamp(found, asked, clamp, left, said):
     rig, lines = Rig(found), []
+    if found == asked:
+        rig.cat.set_power = lambda w: pytest.fail('rewrote matching power')
     assert power.hold(rig, station(clamp), asked, say=lines.append) == left == rig.watts
     assert said in "".join(lines) and bool(said) == bool(lines)
 

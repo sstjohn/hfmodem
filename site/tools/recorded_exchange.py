@@ -307,7 +307,7 @@ def pactor_frame_counts(events):
 def render(entry, manifest, *, replay_base, supplement='', banner=''):
     esc = lambda v: html.escape(str(v), quote=True)
     outcome = catalogue.public_outcome(entry)
-    summary=('Mail: ' if outcome and entry.get('activity')=='Winlink mail' else '')+outcome
+    summary=('Mail: ' if catalogue.mail_moved(entry) and entry.get('activity')=='Winlink mail' else '')+outcome
     if entry.get('feature') and entry.get('activity') == 'RadioPost mail':
         summary += ' · ' + entry['feature']
     dial_hz = manifest['session'].get('dial_hz')

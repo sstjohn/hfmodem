@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -493,6 +494,7 @@ CHUNK_N = FS // 10
 class _StubArq:
     state = onair.State.CONNECTING
     role = "iss"
+    payload_ledger = SimpleNamespace(pending=0)
 
 
 class _StubHost:

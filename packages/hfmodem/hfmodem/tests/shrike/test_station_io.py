@@ -421,6 +421,17 @@ def test_a_long_answer_keys_until_its_audio_leaves_the_card(block, lat_ms, settl
     assert not live.armed
 
 
+def test_a_link_listening_on_a_new_dial_misses_its_slots():
+    live, st = port()
+    st.arbiter.hush('pactor')
+    with pytest.raises(onair._MissedTxSlot):
+        live.transmit(np.ones(100, np.float32) * .2)
+    assert not st.rig.edges
+    st.arbiter.speak('pactor')
+    live.transmit(np.ones(100, np.float32) * .2)
+    assert st.rig.edges
+
+
 def test_no_owner_or_unsafe_waveform_cannot_key_or_claim_a_transmission():
     live, st = port()
     for samples in (np.ones(10), np.array([np.nan]), np.empty(0), np.zeros((2, 2))):

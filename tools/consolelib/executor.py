@@ -21,7 +21,9 @@ already under way is left to finish.
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -31,7 +33,7 @@ import signal
 import threading
 import time
 
-from . import campaign, claim, logbook, mail, modes, operator, outcomes, planner, rfgain, roster, sounding
+from . import campaign, claim, logbook, mail, mailsystem, modes, operator, outcomes, planner, rfgain, roster, sounding
 
 #: A busy channel uses up none of its tries, but is not visited for ever.
 VISITS_PER_TRY = 3
@@ -95,6 +97,21 @@ def given_up(plan):
     return {mid for mid in ours(plan)[1] if mid == outcomes.UNNAMED or offers[mid] >= limit}
 
 
+def post_states(sending):
+    states = defaultdict(set)
+    with closing(mail.room()) as room:
+        for row in room.outbox(offer=[mid[3:] for mid in sending]):
+            if row['form'] == 'rp':
+                states['rp:' + row['native']].add(row['state'])
+    return states
+
+
+def post_queue():
+    from hfmodem.mailroom.route import gateway_ids
+    with closing(mail.room()) as room:
+        return ['rp:' + mid for mid in sorted(gateway_ids(room))]
+
+
 def standing(plan, queue, held=()):
     """How the goal stands on every result so far. `queue` is the IDs of the messages waiting in files,
     and `held` those left out because a gateway has them."""
@@ -112,8 +129,9 @@ def standing(plan, queue, held=()):
     if goal in ('send', 'both'):
         taken, doubtful = ours(plan)
         left = {*queue, *(doubtful & composed(plan).keys())} - taken - given_up(plan)
-        if not (queue or taken or doubtful) and any(
-                word.partition(':')[0] in mail.COMPOSED for word in planner.sends(plan)):
+        if not (queue or taken or doubtful) and (any(
+                word.partition(':')[0] in mail.COMPOSED for word in planner.sends(plan))
+                or planner.sends(plan, 'rp') - {mail.OUTBOX, mail.AGAIN}):
             left = {outcomes.UNNAMED}       # composed by the call that carries it
         if left:
             remains.append(f'{len(left)} message(s) to send')
@@ -172,6 +190,21 @@ def filed(soundings, command, now):
     return path
 
 
+@dataclass
+class Pending:
+    turns: Turns
+    sounder: sounding.Asker
+    asked: sounding.HeardUs
+    began: float
+    finish: Callable
+    so_far: Callable
+
+    def results(self, first, found):
+        self.asked.listening, self.asked.error = first.asked.listening, first.asked.error
+        self.sounder.barred = first.sounder.barred
+        return self.finish(None if found is None else [r for r in found if r.at.timestamp() >= self.began])
+
+
 class Turns(sounding.Turns):
     """The bands of one sounding, each a step that can be skipped, and before which the run can be paused."""
 
@@ -218,6 +251,13 @@ class Turns(sounding.Turns):
                 step['results'].append(result)
                 self.kept.append((step, result))
             self.run.save()
+
+    def defer(self, sounder, asked, began, finish, so_far):
+        # Bands without a dial also get their result when the reports arrive.
+        for step in self.steps.values():
+            if step['id'] not in self.refused and step['state'] == 'waiting':
+                step['state'] = REPORTS
+        self.run.pending.append(Pending(self, sounder, asked, began, finish, so_far))
 
     def replaced(self):
         while self.kept:
@@ -275,6 +315,8 @@ class Executor:
         self.lock = threading.Lock()
         #: What a sounding found the radio on, until a contact takes it or it is given back.
         self.found, self.give_back = None, give_back
+        #: Signals waiting for the same answer from PSKReporter.
+        self.pending = []
         #: The bands of the sounding under way.
         self.turns = None
         #: The step being taken, and the one cut short because the operator skipped it.
@@ -374,6 +416,9 @@ class Executor:
             while (stop := self.finished()) is None:
                 self.heed_asks()
                 step = self.next_step()
+                if self.pending and (step is None or step['do'] != 'sound'):
+                    self.gather()
+                    continue
                 if step is None:
                     stop = 'No step is left.'
                     break
@@ -381,10 +426,15 @@ class Executor:
                 self.under_way = None
                 if stop:
                     break
+            if self.pending:
+                self.gather()
         except KeyboardInterrupt:
             stop = self.stopped()
         finally:
             with claim.uninterrupted():
+                while self.pending:
+                    pending = self.pending.pop(0)
+                    self.finish_sound(pending.turns, pending.so_far(sounding.UNASKED), '', stopped=True)
                 now = self.stands()
                 progress['paused'] = False
                 progress['stopped_because'] = ' '.join(
@@ -400,7 +450,14 @@ class Executor:
         """How the plan stands now, written into it."""
         planner.settle(self.plan)
         waiting, held = planner.files(planner.sends(self.plan), self.plan.get('again'))
-        now = standing(self.plan, [mid for mid, _ in waiting], held)
+        queue = [mid for mid, _ in waiting]
+        post = planner.sends(self.plan, 'rp')
+        if any(step.get('mail') == 'rp' for step in self.plan['steps']):
+            if not post or mail.OUTBOX in post:
+                queue += post_queue()
+            if batch := self.plan.get('post_retry'):
+                queue += [r['mid'] for r in mailsystem.post_again(batch)]
+        now = standing(self.plan, queue, held)
         self.plan['progress'].update(state=MET if now.met else PARTLY if any(
             result.get('state') == PARTLY for result in results(self.plan)) else None, remains=list(now.remains))
         return now
@@ -415,10 +472,12 @@ class Executor:
             return f'The {plan["limits"]["minutes"]:g} minutes are used.'
         return None
 
-    def to_send(self, name):
+    def to_send(self, name, *, carry=False):
         """What the next call carries, in `--send` terms: nothing a far end has, and nothing
         new in place of a message that may have gone."""
         named, (taken, doubtful) = planner.send_word(name, self.plan['words'][name]), ours(self.plan)
+        if not named and carry:
+            named = mail.OUTBOX
         if not named:
             return None
         done = taken | given_up(self.plan)
@@ -427,7 +486,7 @@ class Executor:
         if not taken | doubtful:
             return named
         return [mail.offer_again(record) for mid, record in composed(self.plan).items()
-                if mid in doubtful - done] or None
+                if mid in doubtful - done and 'native' not in record] or None
 
     def next_step(self):
         waiting = [step for step in self.plan['steps'] if step['state'] == 'waiting']
@@ -487,23 +546,54 @@ class Executor:
         if peer is None:
             step['state'] = 'done'
             return self.note(step, f'{step["peer_id"]} is no longer in the {mode.name} station list')
+        from . import gateways
+        args.mail = step.get('mail', 'wl')
+        if args.mail == 'rp':
+            if ('rp' not in gateways.systems(peer) or peer.get('inactive_since')
+                    or peer['call'].upper() != step['call'] or peer['dial_hz'] != step['dial_hz']):
+                step['state'] = 'done'
+                return self.note(step, 'RadioPost gateway listing changed')
         if step['hours'] and not roster.hours_open(step['hours'], self.clock().hour)[0]:
             print(f'  !! {step["call"]} lists its hours as {step["hours"]} UTC, which is not now.', flush=True)
-        retry = self.plan.get('again') if args.send == mail.AGAIN else None
+        retry = self.plan.get('again') if args.send == mail.AGAIN and args.mail == 'wl' else None
         if retry and retry['p2p'] and retry['p2p'] != peer['call'].upper():
             raise ValueError(f'This message is for {retry["p2p"]}.')
         args.rf_gain = bool(self.gain)
         args.rf_gain_owner = self.gain
         while True:
-            args.send = self.to_send(mode.name)
-            args.retry = retry if args.send else None
-            if isinstance(args.send, list) and not retry:
-                args.repeat_delivery = next((row for row in composed(self.plan).values()
-                                             if Path(row['path']) in args.send), None)
-            if not args.send and getattr(args, 'direction', None) == 'tx':
-                args.direction = 'rx'       # transmitting with nothing named would compose a test message
-            step['sending'] = ([mid for path in args.send if (mid := planner.message_id(path))] or True
-                               if isinstance(args.send, list) else bool(args.send))
+            receive_only = getattr(args, 'direction', '') == 'rx'
+            carry = not receive_only and (not mode.mails or mode.mails(args))
+            args.send = None
+            if args.mail == 'rp':
+                named = planner.send_word(mode.name, self.plan['words'][mode.name], 'rp')
+                taken, doubtful = ours(self.plan)
+                excluded = given_up(self.plan) | taken
+                allowed = []
+                if carry and named in (None, mail.OUTBOX):
+                    allowed = [mid for mid in post_queue() if mid not in excluded]
+                elif carry and named:
+                    batch = self.plan.get('post_retry') if named == mail.AGAIN else mailsystem.post_batch(
+                        [row for mid, row in composed(self.plan).items() if mid in doubtful and 'native' in row])
+                    if batch:
+                        args.post_retry = {k: v for k, v in batch.items() if 'rp:' + k not in excluded}
+                        allowed = [r['mid'] for r in mailsystem.post_again(args.post_retry)]
+                        if allowed:
+                            args.send = mail.AGAIN
+                    elif not taken and not doubtful:
+                        args.send = named
+                step['sending'] = allowed
+                args.post_receive = dict(offer=[mid[3:] for mid in allowed])
+            else:
+                if carry:
+                    args.send = self.to_send(mode.name, carry='wl' in gateways.systems(peer))
+                args.retry = retry if args.send else None
+                if isinstance(args.send, list) and not retry:
+                    args.repeat_delivery = next((row for row in composed(self.plan).values()
+                                                 if Path(row['path']) in args.send), None)
+                if not args.send and getattr(args, 'direction', None) == 'tx':
+                    args.direction = 'rx'       # transmitting with nothing named would compose a test message
+                step['sending'] = ([mid for path in args.send if (mid := planner.message_id(path))] or True
+                                   if isinstance(args.send, list) else bool(args.send))
             self.save()
             ways = modes.arms_at(mode, args, peer)
             way, asks = next((w for w in ways if getattr(w[0], 'bw', None) == peer.get('bw_hz')), ways[0])
@@ -547,8 +637,19 @@ class Executor:
             ended=logbook.moment(read['ended_utc']) if read.get('ended_utc') else None, **facts)
         if call.key not in {known.key for known in self.known.outcomes}:
             self.known.learn([call])
-        moved = outcomes.mail_moved(read, text, facts, sending)
-        test = read.get('delivery')
+        if step.get('mail') == 'rp':
+            rows = mailsystem.post_rows(read)
+            if rows:
+                sending = [row['mid'] for row in rows]
+            states = post_states(sending)
+            taken = [mid for mid in sending if states.get(mid) and states[mid] <= {'taken', 'collected', 'delivered'}]
+            doubtful = [mid for mid in sending if 'unconfirmed' in states.get(mid, ())]
+            moved = outcomes.Mail(taken=taken, doubtful=doubtful, offered=sending,
+                                  clear='session ended: the exchange finished' in (text or ''))
+            facts['sent'] = True if taken else None
+        else:
+            moved = outcomes.mail_moved(read, text, facts, sending)
+        test = read.get('delivery') or next((r for r in read.get('post', ()) if 'source' in r), None)
         return dict(arm=call.arm, delivery=test if test and test['mid'] in moved.doubtful else None,
                     sending=sending, by_hand=outcomes.by_hand(read, text),
                     unsaid=call.tried is not False and call.answered is None,
@@ -573,15 +674,18 @@ class Executor:
         steps = {other['band_m']: other for other in self.plan['steps'] if other is step or (
             other['do'] == 'sound' and other['signal'] == step['signal'] and other['state'] == 'waiting')}
         said = f'no {step["signal"]} sounder is installed here'
-        wsprnet = ({'to_wsprnet': self.plan['wsprnet']}
+        options = ({'to_wsprnet': self.plan['wsprnet']}
                    if 'wsprnet' in self.plan and step['signal'] in sounding.FOR_WSPRNET else {})
+        mode = step['signal'].removeprefix('hear-')
+        if mode in ('radev2', 'pacev1') and mode in step:
+            options['previewed'] = {band: s[mode].get('dial_hz') for band, s in steps.items()}
         soundings, stopped, turns = [], None, Turns(self, steps)
         if sounder is not None:
             with self.lock:
                 self.turns = turns
             try:
                 soundings = sounder.sound(list(steps), power_w=self.plan['limits']['power_w'],
-                                          report=self.plan.get('report'), turns=turns, **wsprnet)
+                                          report=self.plan.get('report'), turns=turns, **options)
             except sounding.Stopped as stop:
                 soundings, stopped = stop.soundings, stop
             except (claim.station_client.ClientError, ValueError, RuntimeError, OSError) as error:
@@ -591,6 +695,29 @@ class Executor:
                 turns.over()
                 with self.lock:
                     self.turns = None
+        if not self.pending or self.pending[-1].turns is not turns:
+            self.finish_sound(turns, soundings, said, stopped)
+        if stopped:
+            raise KeyboardInterrupt
+
+    def gather(self):
+        """One upload wait and one question for all the signals before a call."""
+        began = self.elapsed()
+        try:
+            first = min(self.pending, key=lambda p: p.began)
+            found = first.sounder.ask(first.asked, first.began)
+            while self.pending:
+                pending = self.pending[0]
+                results = pending.results(first, found)
+                with claim.uninterrupted():
+                    self.finish_sound(pending.turns, results, 'nothing was sent')
+                    self.pending.pop(0)
+                    self.save()
+        finally:
+            self.plan['progress']['spent_s'] += self.elapsed() - began
+
+    def finish_sound(self, turns, soundings, said, stopped=False):
+        steps = turns.steps
         with claim.uninterrupted():
             turns.replaced()
             for heard in soundings:
@@ -601,7 +728,7 @@ class Executor:
                 if stopped or other['id'] in turns.refused:
                     other['state'] = 'waiting'
             if stopped:
-                raise KeyboardInterrupt
+                return
             for other in steps.values():
                 if other['id'] in turns.refused:
                     continue

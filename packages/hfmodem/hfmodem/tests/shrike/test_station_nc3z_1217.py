@@ -139,7 +139,7 @@ def test_breakin_ack_is_guarded_on_reversed_grid(tmp_path):
     tx = onair.RadioTx(None, transmit=False, settle=.04, outdir=tmp_path)
     grid = onair._MasterGrid(2710, 60000, 8880, packet_n=46080, cs_n=5760, d_max_n=6240)
     tx.aim(grid, 41)
-    tx.host = SimpleNamespace(protocol=spec.Protocol.PACTOR1,
+    tx.host = SimpleNamespace(protocol=spec.Protocol.PACTOR1, rcvd_total=0,
                              arq=SimpleNamespace(role=arq.IRS, state=arq.State.CONNECTED,
                                                  answering=False, entry_pending=False,
                                                  entry_variant='template'))
@@ -202,7 +202,7 @@ def test_refused_changeover_cannot_leave_its_placement_on_the_fallback_ack(tmp_p
     tx.aim(grid, 43)
     current = tx.boundary
     tx.boundary -= 40320  # placement left by the unkeyed changeover
-    tx.host = SimpleNamespace(protocol=spec.Protocol.PACTOR1,
+    tx.host = SimpleNamespace(protocol=spec.Protocol.PACTOR1, rcvd_total=0,
         arq=SimpleNamespace(role=arq.IRS, state=arq.State.CONNECTED, answering=False,
                             entry_pending=False, entry_variant='template'))
     tx.send_p1_cs(pactor1.CS_ACK_B)
@@ -248,7 +248,7 @@ def test_a_refused_capture_flush_is_named_as_our_fault_not_the_peers_disconnect(
 
 
 def test_chat_does_not_turn_retained_arq_status_into_teardown_busy_notices():
-    from hfmodem.contact.pchat import PtcLink, PtcVaraHost
+    from hfmodem.contact.pchat import PtcLink, PtcCarrier
     from hfhost.ptc import OK, MSG, LINK
     link = PtcLink(None, 'W9SSJ')
     link.peer, link.connected, link.level, link.arq = 'NC3Z', True, 3, True
@@ -260,11 +260,11 @@ def test_chat_does_not_turn_retained_arq_status_into_teardown_busy_notices():
     link._state = lambda: SimpleNamespace(state=0, link_events=0, unsent=0, unacked=0)
     assert link.poll()[-1][0] == 'down'
     assert link.arq and not link.answering
-    host, said = PtcVaraHost(link, sleep=lambda seconds: None), []
+    host, said = PtcCarrier(link, sleep=lambda seconds: None), []
     host.notice = said.append
     link.poll = lambda: []
     host.pump()
-    assert not said and b'BUSY ON' not in host.command.incoming
+    assert not said and ('busy', True) not in host.events
 
 
 def test_robust_entry_faildown_continues_p2_and_still_owes_real_confirmation():

@@ -59,6 +59,7 @@ def test_a_caller_is_known_by_name_and_the_turn_goes_to_whoever_has_text(pair):
     called.host.write(b'more\r')
     pair.until(lambda: 'MORE' in caller.text)
     assert called.text == 'PLAY ZORK\r'
+    assert [value for kind, value in caller.events if kind == 'delivered'] == [len(b'play zork\r')]
     assert caller.text == ('DE N0CALL. THIS LINK CARRIES ABOUT 6 CHARACTERS A SECOND.\r'
                            "WEST OF HOUSE\rIT'S (DARK) - 'VERY'.\rMORE\r")
     named = caller.lines('IDENTIFIED')

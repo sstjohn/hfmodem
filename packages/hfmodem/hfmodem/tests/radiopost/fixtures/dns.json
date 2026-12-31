@@ -1,0 +1,323 @@
+{
+  "radiopost_vectors": "`_radiopost` TXT records, which post offices a gateway trusts, and which a post office knows",
+  "format": 1,
+  "specs": {
+    "RP-1": "§7.1, §7.3, §7.5"
+  },
+  "made_by": "tools/vectors/make.py",
+  "rule": "Parsing `txt` gives `result`: the record's tags, or null when it must be ignored. A domain whose `_radiopost` TXT records are a record set's `txts` has the API `api`: the one `url` its valid API records give, or null when they give none or more than one (RP-1 §7.1). A gateway that learned post offices as `found` says (`dns`, or `list:` and the post office whose list named it) trusts a case's `domain`, given its operator's `blocked` and `only`, when `expect` is true (RP-1 §7.3). A post office with `office`'s own domains, the domains its operators `accepted` and `blocked`, and the DNS `zone` (each domain's `_radiopost` TXT records) makes of a domain it meets `expect`: `known`, `seen` (kept for its operators), or `ignored` (RP-1 §7.5). `met` says where it met it; it does not change the answer.",
+  "records": [
+    {
+      "what": "an API record",
+      "txt": "v=RP1; t=api; url=https://po.radiopost.org/rp/v1",
+      "result": {
+        "v": "RP1",
+        "t": "api",
+        "url": "https://po.radiopost.org/rp/v1"
+      }
+    },
+    {
+      "what": "a key record",
+      "txt": "v=RP1; t=key; kid=fbbd5f5c; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY=",
+      "result": {
+        "v": "RP1",
+        "t": "key",
+        "kid": "fbbd5f5c",
+        "p": "dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY="
+      }
+    },
+    {
+      "what": "no spaces",
+      "txt": "v=RP1;t=key;kid=fbbd5f5c;p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY=",
+      "result": {
+        "v": "RP1",
+        "t": "key",
+        "kid": "fbbd5f5c",
+        "p": "dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY="
+      }
+    },
+    {
+      "what": "spaces around everything, a `;` at the end",
+      "txt": "  v=RP1 ; t=key ; kid=fbbd5f5c ; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY= ;",
+      "result": {
+        "v": "RP1",
+        "t": "key",
+        "kid": "fbbd5f5c",
+        "p": "dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY="
+      }
+    },
+    {
+      "what": "an unknown tag",
+      "txt": "v=RP1; t=key; kid=fbbd5f5c; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY=; note=rotated 2026",
+      "result": {
+        "v": "RP1",
+        "t": "key",
+        "kid": "fbbd5f5c",
+        "p": "dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY=",
+        "note": "rotated 2026"
+      }
+    },
+    {
+      "what": "another version",
+      "txt": "v=RP2; t=key; kid=fbbd5f5c; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY=",
+      "result": null
+    },
+    {
+      "what": "a `kid` that is not the key's",
+      "txt": "v=RP1; t=key; kid=00000000; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY=",
+      "result": null
+    },
+    {
+      "what": "a key of 31 bytes",
+      "txt": "v=RP1; t=key; kid=fbbd5f5c; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XA==",
+      "result": null
+    },
+    {
+      "what": "a tag twice",
+      "txt": "v=RP1; t=key; kid=fbbd5f5c; kid=fbbd5f5c; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY=",
+      "result": null
+    },
+    {
+      "what": "an API URL that is not https",
+      "txt": "v=RP1; t=api; url=http://po.radiopost.org/rp/v1",
+      "result": null
+    },
+    {
+      "what": "no `t`",
+      "txt": "v=RP1; kid=fbbd5f5c; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY=",
+      "result": null
+    },
+    {
+      "what": "not RadioPost's: an SPF record",
+      "txt": "v=spf1 mx -all",
+      "result": null
+    }
+  ],
+  "record_sets": [
+    {
+      "what": "one API record and a key record",
+      "txts": [
+        "v=RP1; t=api; url=https://po.radiopost.org/rp/v1",
+        "v=RP1; t=key; kid=fbbd5f5c; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY="
+      ],
+      "api": "https://po.radiopost.org/rp/v1"
+    },
+    {
+      "what": "the same API record twice",
+      "txts": [
+        "v=RP1; t=api; url=https://po.radiopost.org/rp/v1",
+        "v=RP1; t=key; kid=fbbd5f5c; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY=",
+        "v=RP1; t=api; url=https://po.radiopost.org/rp/v1"
+      ],
+      "api": "https://po.radiopost.org/rp/v1"
+    },
+    {
+      "what": "the same URL in two records, one with an unknown tag",
+      "txts": [
+        "v=RP1; t=api; url=https://po.radiopost.org/rp/v1",
+        "v=RP1; t=api; url=https://po.radiopost.org/rp/v1; note=moved"
+      ],
+      "api": "https://po.radiopost.org/rp/v1"
+    },
+    {
+      "what": "two API records with different URLs",
+      "txts": [
+        "v=RP1; t=api; url=https://po.radiopost.org/rp/v1",
+        "v=RP1; t=api; url=https://po2.radiopost.org/rp/v1"
+      ],
+      "api": null
+    },
+    {
+      "what": "two API records, one ignored for its URL",
+      "txts": [
+        "v=RP1; t=api; url=https://po.radiopost.org/rp/v1",
+        "v=RP1; t=api; url=http://po.radiopost.org/rp/v1"
+      ],
+      "api": "https://po.radiopost.org/rp/v1"
+    },
+    {
+      "what": "a key record and no API record",
+      "txts": [
+        "v=RP1; t=key; kid=fbbd5f5c; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY="
+      ],
+      "api": null
+    }
+  ],
+  "found": {
+    "radiopost.org": "dns",
+    "hampost.org": "list:radiopost.org",
+    "qrp-mail.example": "list:hampost.org",
+    "eoc-mail.example": "list:radiopost.org"
+  },
+  "trust_cases": [
+    {
+      "domain": "radiopost.org",
+      "what": "looked up in DNS when its user first called",
+      "blocked": [],
+      "only": null,
+      "expect": true
+    },
+    {
+      "domain": "hampost.org",
+      "what": "named in radiopost.org's list",
+      "blocked": [],
+      "only": null,
+      "expect": true
+    },
+    {
+      "domain": "qrp-mail.example",
+      "what": "named in hampost.org's list: two hops",
+      "blocked": [],
+      "only": null,
+      "expect": false
+    },
+    {
+      "domain": "never-met.example",
+      "what": "never met",
+      "blocked": [],
+      "only": null,
+      "expect": false
+    },
+    {
+      "domain": "eoc-mail.example",
+      "what": "named in a list, blocked by the operator",
+      "blocked": [
+        "eoc-mail.example"
+      ],
+      "only": null,
+      "expect": false
+    },
+    {
+      "domain": "hampost.org",
+      "what": "named by a post office the operator blocked",
+      "blocked": [
+        "radiopost.org"
+      ],
+      "only": null,
+      "expect": false
+    },
+    {
+      "domain": "hampost.org",
+      "what": "outside the operator's limit",
+      "blocked": [],
+      "only": [
+        "radiopost.org"
+      ],
+      "expect": false
+    },
+    {
+      "domain": "radiopost.org",
+      "what": "inside the operator's limit",
+      "blocked": [],
+      "only": [
+        "radiopost.org"
+      ],
+      "expect": true
+    }
+  ],
+  "office": {
+    "own": [
+      "radiopost.org"
+    ],
+    "accepted": [
+      "eoc-mail.example",
+      "hampost.org"
+    ],
+    "blocked": [
+      "eoc-mail.example",
+      "spam-relay.example"
+    ],
+    "zone": {
+      "radiopost.org": [
+        "v=RP1; t=api; url=https://po.radiopost.org/rp/v1",
+        "v=RP1; t=key; kid=fbbd5f5c; p=dmDCk1mTrS70nNg/yQuSYaxq1/AR6moPzpckQDM+XAY="
+      ],
+      "hampost.org": [
+        "v=RP1; t=api; url=https://po.hampost.org/rp/v1",
+        "v=RP1; t=key; kid=84219d00; p=u/M3pKzebawRJXJ/dE5nKOvPhgLEl3T0vkOmPK11t7Q="
+      ],
+      "qrp-mail.example": [
+        "v=RP1; t=api; url=https://po.qrp-mail.example/rp/v1",
+        "v=RP1; t=key; kid=84219d00; p=u/M3pKzebawRJXJ/dE5nKOvPhgLEl3T0vkOmPK11t7Q="
+      ],
+      "keyless.example": [
+        "v=RP1; t=api; url=https://mail.keyless.example/rp/v1"
+      ],
+      "plain.example": [
+        "v=RP1; t=api; url=http://po.plain.example/rp/v1",
+        "v=RP1; t=key; kid=84219d00; p=u/M3pKzebawRJXJ/dE5nKOvPhgLEl3T0vkOmPK11t7Q="
+      ],
+      "example.com": [],
+      "eoc-mail.example": [
+        "v=RP1; t=api; url=https://po.eoc-mail.example/rp/v1",
+        "v=RP1; t=key; kid=84219d00; p=u/M3pKzebawRJXJ/dE5nKOvPhgLEl3T0vkOmPK11t7Q="
+      ],
+      "spam-relay.example": [
+        "v=RP1; t=api; url=https://po.spam-relay.example/rp/v1",
+        "v=RP1; t=key; kid=84219d00; p=u/M3pKzebawRJXJ/dE5nKOvPhgLEl3T0vkOmPK11t7Q="
+      ]
+    }
+  },
+  "office_cases": [
+    {
+      "domain": "hampost.org",
+      "what": "accepted by its operators, met at the door",
+      "met": "door",
+      "expect": "known"
+    },
+    {
+      "domain": "qrp-mail.example",
+      "what": "a valid API record, met at the door",
+      "met": "door",
+      "expect": "seen"
+    },
+    {
+      "domain": "qrp-mail.example",
+      "what": "named in a known post office's list",
+      "met": "list:hampost.org",
+      "expect": "seen"
+    },
+    {
+      "domain": "qrp-mail.example",
+      "what": "on a credential a gateway showed",
+      "met": "credential",
+      "expect": "seen"
+    },
+    {
+      "domain": "keyless.example",
+      "what": "an API record and no key record, written to",
+      "met": "outgoing",
+      "expect": "seen"
+    },
+    {
+      "domain": "plain.example",
+      "what": "its API record is not https",
+      "met": "door",
+      "expect": "ignored"
+    },
+    {
+      "domain": "example.com",
+      "what": "no `_radiopost` record: ordinary email",
+      "met": "door",
+      "expect": "ignored"
+    },
+    {
+      "domain": "spam-relay.example",
+      "what": "blocked by its operators",
+      "met": "door",
+      "expect": "ignored"
+    },
+    {
+      "domain": "eoc-mail.example",
+      "what": "accepted, then blocked",
+      "met": "credential",
+      "expect": "ignored"
+    },
+    {
+      "domain": "radiopost.org",
+      "what": "its own domain",
+      "met": "outgoing",
+      "expect": "ignored"
+    }
+  ]
+}

@@ -11,6 +11,26 @@ from hfmodem.harrier.js8_station import Js8Station
 from hfmodem.station.js8_host import Js8Host
 
 
+def test_js8_frame_missed_by_the_card_is_explained():
+    from hfmodem.harrier.js8_message import pack
+    from hfmodem.station.arbiter import MissedIndex
+    from hfmodem.station.link import Js8Link
+
+    def miss(request):
+        raise MissedIndex("late", 480)
+
+    events = []
+    rig = SimpleNamespace(ptt=SimpleNamespace(settle_s=.04))
+    station = SimpleNamespace(slot_times=[], arbiter=SimpleNamespace(submit=miss),
+                              cfg=SimpleNamespace(rig=rig, declared_power_w=None),
+                              rig=SimpleNamespace(dial=lambda: 14078000))
+    link = Js8Link(station)
+    link.modem._frames = pack('W9XYZ HELLO', 'K1ABC')
+    link.modem.station.observe = lambda *event: events.append(event)
+    assert link._send([0.], 12000, 1000, (1400, 1600)) is None
+    assert events == [('say', 'computer too late by 10 ms')]
+
+
 def test_only_the_operators_own_commands_turn_on_answers_and_heartbeats():
     station = Js8Station('W9XYZ')
     modem = SimpleNamespace(station=station, post=lambda work, *args, failed: work(*args))

@@ -19,7 +19,7 @@ import os
 import sys
 from pathlib import Path
 
-RIG = {'FA;': 'FA007105000;', 'MD0;': 'MD02;', 'SH0;': 'SH0018;', 'RF0;': 'RF07;',
+RIG = {'VS;': 'VS0;', 'NA0;': 'NA00;', 'GT0;': 'GT06;', 'PA0;': 'PA01;', 'FA;': 'FA007105000;', 'MD0;': 'MD02;', 'SH0;': 'SH0018;', 'RF0;': 'RF07;',
        'IS0;': 'IS00+0000;', 'AC;': 'AC001;', 'AGC': '6', 'PREAMP': '10', 'VFO': 'VFOA'}
 ROOF_READ = {'1': '6', '2': '7', '4': '9', '5': 'A'}
 STACKED = ('MD0;', 'SH0;', 'RF0;', 'IS0;')
@@ -44,7 +44,11 @@ def answer(requests, rig, ignores=(), log=lambda request: None):
             out.append('Reply: ')
             if args in rig:
                 out.append(rig[args] + '\0')
-            elif not args.startswith(tuple(ignores)):
+        elif name == 'send_raw':
+            assert args.startswith('0 ')
+            args = args[2:]
+            out.append('Send raw answer: No answer\n')
+            if not args.startswith(tuple(ignores)):
                 query = next(key for key in rig if key.endswith(';') and args.startswith(key[:-1]))
                 code = args[len(query) - 1:-1]
                 if query == 'FA;' and band(args) != band(rig['FA;']):

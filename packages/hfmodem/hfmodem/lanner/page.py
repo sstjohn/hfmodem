@@ -27,8 +27,8 @@ import socket
 import threading
 import time
 
-from hfmodem.core import claim
-from hfmodem.lanner import ita2
+from hfmodem.core import claim, morse
+from hfmodem.lanner import cw, ita2
 from hfmodem.lanner.qso import AUDIO_HZ, CALLSIGN, FS, MACROS, RST
 
 #: How long an over goes on without its page.
@@ -58,6 +58,15 @@ RTTY = dict(
         dict(name='net', label='Transmit', options=[
             ['auto', 'follows receive, but not after our CQ'], ['on', 'follows receive'],
             ['off', 'stays on its tones']])])
+
+
+CW = dict(
+    mode='cw', name='CW', words=['cw', 'qso', '--page'], letters=morse.LETTERS,
+    callsign=CALLSIGN.pattern, report=RST, buttons=[list(macro) for macro in cw.MACROS],
+    settings=[
+        dict(name='wpm', label='Speed', options=[[n, f'{n} WPM'] for n in range(10, 41)]),
+        dict(name='tone', label='Tone, Hz', minimum=morse.TONES[0], maximum=morse.TONES[1]),
+        RTTY['settings'][-1]])
 
 
 class Refused(ValueError):
@@ -148,19 +157,23 @@ class Page:
         s = self.session
         with s._lock:
             qso = s.log.current
+            if s.mode == 'cw':
+                details = dict(paused=s.paused, read_wpm=s.stream.wpm, drive=s.drive, squelch=s.squelch,
+                               settings=dict(wpm=s.wpm, tone=s.tx_centre, net=s.net))
+            else:
+                details = dict(shift=s.rate.shift, reverse=s.stream.reverse, settings=dict(
+                    baud=s.rate.baud, shift=s.rate.shift, net=s.net,
+                    sense='auto' if s.stream.automatic else 'reverse' if s.stream.reverse else 'normal'))
             return dict(
-                state=s.state, unconfirmed=s.ptt_unconfirmed, alarm=s.alarm_text, warnings=list(s.warnings),
+                mode=s.mode, **details, state=s.state, unconfirmed=s.ptt_unconfirmed, alarm=s.alarm_text, warnings=list(s.warnings),
                 recording=s.recording_trouble, stops=self.stops,
                 over=None if self.over is None else dict(
                     id=self.over, **self._gone(), left=len(s.typeahead),
-                    seconds=round(time.monotonic() - s._keying_since),
+                    seconds=round(time.monotonic() - s._over_since),
                     idle_left=None if (since := self._idle_since) is None else math.ceil(
                         max(0, IDLE_S - (time.monotonic() - since)))),
-                dial_hz=s.dial_hz, mark_hz=s.mark_rf_hz, shift=s.rate.shift, centre_hz=round(s.rx_centre, 1),
+                dial_hz=s.dial_hz, mark_hz=s.mark_rf_hz, centre_hz=round(s.rx_centre, 1),
                 next_hz=round(s.next_centre if s.state == 'rx' else s.tx_centre, 1), follows=s.net_follows,
-                reverse=s.stream.reverse, settings=dict(
-                    baud=s.rate.baud, shift=s.rate.shift, net=s.net,
-                    sense='auto' if s.stream.automatic else 'reverse' if s.stream.reverse else 'normal'),
                 mycall=s.mycall, contest=s.log.contest, serial=s.log.serial, log=str(s.log.path),
                 identified=None if s.id_at is None else round((s.audio.samples - s.id_at) / FS),
                 qso=qso and dict(id=s.contact, call=qso.call, started=qso.started.isoformat(timespec='seconds')))
@@ -204,8 +217,8 @@ class Page:
     def _text(self, text):
         if not isinstance(text, str) or len(text) > MAX_TEXT:
             raise Refused(f'expected at most {MAX_TEXT} characters')
-        if bad := ita2.Encoder(self.session.variant).feed(text)[1]:
-            raise Refused(f'RTTY has no {" ".join(dict.fromkeys(bad))}')
+        if bad := self.session.unsupported(text.upper()):
+            raise Refused(f'{self.session.mode.upper()} has no {" ".join(dict.fromkeys(bad))}')
         return text.upper()
 
     @staticmethod
@@ -286,6 +299,10 @@ class Page:
                     self.session.alarm_text or 'the transmitter is not confirmed off')
 
     def _tune(self, hz, snap=False):
+        if self.session.mode == 'cw':
+            if not morse.TONES[0] <= float(hz) <= morse.TONES[1]:
+                raise Refused('Choose a receive tone between 301 and 2499 Hz')
+            return self.session.tune(float(hz), snap=bool(snap))
         low, high = AUDIO_HZ
         hz, half = float(hz), self.session.rate.shift / 2
         if not low + half <= hz <= high - half:
@@ -293,10 +310,20 @@ class Page:
         self.session.tune(hz, snap=bool(snap))
 
     def _set(self, name, value):
-        setting = next((s for s in RTTY['settings'] if s['name'] == name), None)
-        if setting is None or value not in [option for option, _ in setting['options']]:
-            raise Refused('there is no such setting')
         session = self.session
+        mode = CW if session.mode == 'cw' else RTTY
+        if mode is CW:
+            if name == 'tone' and type(value) is int:
+                return session.set_tone(value)
+            if name == 'wpm' and type(value) is int:
+                return session.set_speed(value)
+            if name == 'drive' and value in (-1, 1):
+                return session.adjust_drive(value)
+            if name == 'squelch' and value in (-1, 1):
+                return session.adjust_squelch(value * .05)
+        setting = next((s for s in mode['settings'] if s['name'] == name), None)
+        if setting is None or value not in [option for option, _ in setting.get('options', ())]:
+            raise Refused('there is no such setting')
         if name == 'net':
             session.set_net(value)
         elif name == 'sense':
@@ -400,7 +427,7 @@ def run(session):
     port = None
     try:
         port = Port(page.answer)
-        session.say('rtty: open on the Chat page of the station console, under Live text')
+        session.say(f'{session.mode}: open on the Chat page of the station console, under Live text')
         while not page.left:
             if session._owner is not None and session._owner.gone():
                 session.abort()

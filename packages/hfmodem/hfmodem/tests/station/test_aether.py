@@ -132,6 +132,8 @@ def test_a_contact_holds_the_station_until_it_is_over(band):
     called.modem.disconnect()
     band.run(lambda: not here.held and not there.held)
     assert caller.told('disconnected') == called.told('disconnected') == [()]
+    for program, way in ((caller, 'rx'), (called, 'tx')):
+        assert any(w == way and ' ack=4' in line for w, line in program.told('told')), program.told('told')
     assert caller.told('over') == called.told('over') == [(True, 0)]
     assert (here.closings, there.closings) == ([False], [True])     # the caller sends the DISC, whoever asked
     ptt = [on for on, in caller.told('ptt')]

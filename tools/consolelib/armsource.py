@@ -32,6 +32,7 @@ import re
 
 from hfhost.audio import FS, AudioError, AudioSource, WavReplaySource, Window
 from hfmodem.core import wav
+from hfmodem.core.recording_policy import capture_root
 from hfmodem.core.rigs import tx_witness
 from hfmodem.station import capture
 import numpy as np
@@ -436,8 +437,9 @@ def receive_witness(provenance, directory):
     if tx_witness(provenance.get('env')) != 'receive':
         return None
     log = Path(directory) / 'arm.log'
+    root = capture_root(rigsource.station_config())
     return capture.receive_witness(log.read_text(errors='replace', encoding='utf-8') if log.is_file() else '',
-                                   [station.ROOT / 'captures', Path.home() / 'radio' / 'captures'])
+                                   [root, station.ROOT / 'captures', Path.home() / 'radio' / 'captures'])
 
 
 class ArmSource(AudioSource):

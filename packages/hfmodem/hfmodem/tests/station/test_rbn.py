@@ -109,6 +109,13 @@ def test_a_login_asks_for_skimmer_spots_under_a_suffix_of_its_own(lines):
     assert link.got == asked + b'BYE\r\n' and link.closed
 
 
+def test_the_filter_is_taken_from_the_settings_the_node_lists(lines):
+    listed = (b'N0CALL-9 de NODE 30-Dec 2305Z arc6>\r\nDX filter set to: Skimmer\r\nDX configuration options:\r\n'
+              b'Count: 20\r\nFilter: set dx filter Skimmer\r\nMode: FILTER\r\nOutput: ON\r\n')
+    said = lines(dial=Link(b'login: ', listed, FEED[2].encode() + b'\r\n'))
+    assert next(said) == FEED[2]
+
+
 def test_a_node_that_hangs_up_or_does_not_answer_is_an_error(lines, monkeypatch):
     def told(link, **kw):
         monkeypatch.setattr(rbn, '_last', None)
@@ -128,6 +135,7 @@ def test_a_node_that_hangs_up_or_does_not_answer_is_an_error(lines, monkeypatch)
     b'Unknown command: SET DX FILTER SKIMMER\r\n',
     b'Set DX Filter Skimmer\r\nInvalid callsign\r\n',
     b'  set dx filter SKIMMER AND BAND=20\r\n',
+    b'Filter: set dx filter SKIMMER AND BAND=20\r\n',
     b'No DX filter is set.\r\n'])
 def test_only_the_filter_the_node_reports_counts_as_an_answer(lines, said):
     now = iter(range(100))

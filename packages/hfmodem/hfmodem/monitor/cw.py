@@ -13,6 +13,7 @@ from __future__ import annotations
 import numpy as np
 
 from hfmodem.core.cwid import MORSE
+from hfmodem.core.morse import Track
 from hfmodem.monitor import CALLSIGN
 
 HOP_S = 0.010
@@ -58,7 +59,7 @@ DECODE = {code: ch for ch, code in MORSE.items()} | {
 }
 
 
-class CwReader:
+class CwReader(Track):
     """Push audio as it arrives; each finished word comes back as a record.
 
     A run is ``(key down, first hop, end hop, band powers)``, the powers summed
@@ -67,14 +68,7 @@ class CwReader:
     """
 
     def __init__(self, fs: int, centre_hz: float) -> None:
-        self.fs = fs
-        self.centre_hz = float(centre_hz)
-        self.hop = int(round(HOP_S * fs))
-        self.box = int(round(fs / BAND_HZ))
-        self._freqs = self.centre_hz + np.array([0.0, -SIDE_HZ, SIDE_HZ])
-        self._zprev = np.zeros((3, self.box), complex)
-        self._n = 0
-        self._tail = np.zeros(0)
+        super().__init__(fs, centre_hz, HOP_S, BAND_HZ, SIDE_HZ)
         self._env = np.zeros((0, 3))
         self._base = 0
         self._decided = 0
@@ -96,23 +90,6 @@ class CwReader:
 
     def flush(self) -> list[dict]:
         return self._advance(final=True)
-
-    def _envelope(self, x: np.ndarray) -> np.ndarray:
-        """Band power at the end of each hop, through a boxcar of 40 Hz noise bandwidth.
-
-        A boxcar settles in exactly its own length, which is what lets a 40 ms
-        element gap at 30 WPM reach the floor; a recursive filter of the same
-        bandwidth rings across it.
-        """
-        n = self._n + np.arange(len(x))
-        self._n += len(x)
-        z = x * np.exp(-2j * np.pi * np.outer(self._freqs, n) / self.fs)
-        z = np.concatenate([self._zprev, z], axis=1)
-        self._zprev = z[:, -self.box:]
-        c = np.cumsum(z, axis=1)
-        ends = np.arange(self.box + self.hop - 1, z.shape[1], self.hop)
-        y = (c[:, ends] - c[:, ends - self.box]) / self.box
-        return 2 * np.abs(y.T) ** 2 + 1e-20
 
     def _advance(self, final: bool) -> list[dict]:
         hops = self._base + len(self._env)

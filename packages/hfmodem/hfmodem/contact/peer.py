@@ -35,7 +35,7 @@ class Dialect:
 DIALECTS = {one.name: one for one in (
     Dialect('plain', 'plain text'),
     Dialect('terminal', 'a BBS', b'\r', goodbye='', prompts=True),
-    Dialect('chat', 'a chat program', records=True),
+    Dialect('chat', 'a CHAT station', records=True),
 )}
 #: Known by the mode, not named by the operator. Each frame carries the callsign.
 PACKET = Dialect('packet', 'a packet terminal', b'\r', goodbye='{text}')
@@ -124,7 +124,7 @@ def readable(data):
 
 
 def counted(data, parser, end, ours=False):
-    """How far `data` shows a chat program: 0 not at all, 2 for certain; None while it may yet.
+    """How far `data` shows a CHAT station: 0 not at all, 2 for certain; None while it may yet.
 
     A count alone also opens lines like "6 meters is dead". A record that fills its count
     and holds a tag or the `~#` close is certain. One that only fills it, its line end

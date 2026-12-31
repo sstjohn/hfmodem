@@ -59,7 +59,7 @@ def spell(args, now):
 
 
 def post_list(peers):
-    yield 'Mail gateways: console rp mail call CALL'
+    yield 'Mail gateways: console rp mail CALL'
     for one in peers:
         scan = f', scan {one["scan_s"]} s' if one.get('scan_s') else ''
         yield (f'{one["call"]:<12}{directory.bandwidth(one):<14}{one["dial_hz"] / 1000:>9.1f} kHz  '

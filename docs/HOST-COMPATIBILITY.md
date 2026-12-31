@@ -17,7 +17,7 @@ Host support:
 | Selcall | Text TCP | [Calls and pages](protocols/bateleur/SELCALL.md) on a held channel |
 | Maritime DSC | Text TCP | [Calls and distress alerts](protocols/bateleur/DSC.md) on a held channel; alerts and urgency calls off by default |
 
-VARA, ARDOP, PACTOR, Mercury, Data2G, Aether HF and Ion HF also offer the experimental
+VARA, ARDOP, PACTOR, Mercury, Data2G, Aether HF, Ion HF, OHF 2800 and MODEM73 also offer the experimental
 [Winlink Modem Host Interface](WMHI.md), each on ports of its own or all of them on one pair.
 
 The station supplies the modem and radio ownership. Standalone development

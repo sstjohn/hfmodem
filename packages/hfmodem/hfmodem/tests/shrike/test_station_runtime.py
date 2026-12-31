@@ -305,7 +305,7 @@ def pace_to_wall_clock(card):
 def id_producer(station, stop):
     from hfmodem.core.tx_events import TxEvents
     from hfmodem.station.process import Station
-    main = SimpleNamespace(_stop=stop, arbiter=station.arbiter, audio=station.audio,
+    main = SimpleNamespace(_stop=stop, arbiter=station.arbiter, audio=station.audio, details=None,
         rig=station.rig, cfg=station.cfg, _ident_seq=0, _ident_events=TxEvents('ident'),
         _held_dial=(None, None), _report_advisories=lambda: None, transmissions=deque())
     main._ident_emission = lambda dial: Station._ident_emission(main, dial)
@@ -826,7 +826,34 @@ def test_a_robust_call_is_refused_below_pactor2_redial_included(running, remote)
         assert client.command('#MYL 1').code == ptc.OK
         reply = client.command(f'C {remote}'.strip())
         assert reply.code == ptc.FAIL and b'ROBUST CONNECT NEEDS PACTOR-2' in reply.data
+        assert client.command('L').code == ptc.MSG
         assert not runtime.active and not station.rig.edges
+    finally:
+        client.close()
+
+
+@PTY
+@pytest.mark.realtime
+def test_a_connect_the_profile_refuses_leaves_the_owner_serving(running, capsys):
+    from hfmodem.tests.shrike.test_ptc_unproto import part97_permit
+    runtime, station, server = running
+    client = Client(server.endpoint)
+    try:
+        station.rig.permit = part97_permit(3_610_000)
+        assert client.command('C N0DX').code == ptc.OK
+        eventually(lambda: not runtime.active, timeout=20)
+        assert runtime.failure is None and not station.rig.edges
+        assert not station.arbiter.identity.station_owes
+        assert 'PTC call not sent (refused by part97' in capsys.readouterr().out
+        assert client.command('G').text == '(31) LINK FAILURE with N0DX'
+        assert client.command('L').code == ptc.MSG
+        assert runtime.host.arq.state == State.LISTENING
+        station.rig.permit = part97_permit(7_120_000)
+        assert client.command('C N0DX').code == ptc.OK
+        eventually(lambda: station.rig.keyed)
+        assert client.command('DD').code == ptc.OK
+        eventually(lambda: not runtime.active, timeout=30)
+        assert runtime.failure is None
     finally:
         client.close()
 
@@ -884,7 +911,7 @@ def test_only_the_whole_call_names_the_station(data, named):
 def test_a_refused_unproto_job_is_reported_and_the_owner_serves_on(running, monkeypatch, prior_debt):
     from hfmodem.shrike import onair
     from hfmodem.station.arbiter import Refused
-    def refused(self, data, baud, copies):
+    def refused(self, data, baud, copies, *, robust=True):
         raise Refused('complete keyed interval exceeds max_key_s')
     monkeypatch.setattr(onair.RadioTx, 'send_unproto', refused)
     runtime, station, server = running
@@ -916,14 +943,17 @@ def test_a_refused_unproto_job_is_reported_and_the_owner_serves_on(running, monk
 @pytest.mark.parametrize('running', ['producer'], indirect=True)
 @pytest.mark.realtime
 def test_a_beacon_the_profile_refuses_leaves_the_owner_serving_and_the_next_beacon_keys(running):
+    from hfmodem.shrike import pchat_unproto, unproto
     from hfmodem.tests.shrike.test_ptc_unproto import BEACON, part97_permit
     runtime, station, server = running
     client = Client(server.endpoint)
     try:
         station.rig.permit = part97_permit(3_610_000)
-        for _ in range(2):
+        broadcast = pchat_unproto.envelope(3, 'K1ABC', 'ALL', 'UVNU')
+        assert unproto.lead(broadcast).name == 'robust lead'
+        for payload in (BEACON, BEACON, broadcast):
             assert client.command('U 1').code == ptc.OK
-            assert client.exchange(BEACON).code == ptc.OK
+            assert client.exchange(payload).code == ptc.OK
             assert client.command('D').code == ptc.OK
             eventually(lambda: runtime.host.unproto_job is None and not runtime.active, timeout=20)
             assert client.command('G').text.startswith(

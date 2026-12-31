@@ -5,6 +5,7 @@ from dataclasses import replace
 from math import inf
 from random import SystemRandom
 
+from hfmodem.core.contact_end import CallAnswer
 from .codec import code
 from .dictionary import load
 from .messages import CALL_MASK, NO_FRONT, Call, announcement, message, pack, read_control, unpack
@@ -20,6 +21,28 @@ BODY_MARGIN = 5.
 PEER_CLOSES_S = 3.
 #: The longest answer of a peer, 5.2 s, and its turnaround.
 HOLD_S = 6.
+#: The receiver needs 0.65 s of overlap and a 0.1 s search step. Allow for block boundaries.
+ACQUIRE_S = 1.
+#: A new keying also allows a slow station 1.5 s beyond its announced turn.
+REPLY_START_S = ACQUIRE_S+1.5
+
+
+def refusal(peer, reason, detail):
+    if reason == 1:
+        low, high = divmod(detail, 16)
+        versions = f'version {low}' if low == high else f'versions {low} to {high}'
+        return f'{peer} only supports Data2G {versions}'
+    if reason == 2:
+        return f'{peer} heard us but is not listening for calls'
+    if reason == 3:
+        return f'{peer} is in another contact'
+    if reason == 4:
+        return f'{peer} refused the call'
+    if reason == 5:
+        if detail == 1:
+            return f'{peer} cannot use tones alone for Data2G'
+        return f'{peer} does not support Data2G demand {detail}'
+    return f'{peer} refused the call (reason {reason})'
 
 
 class Session:
@@ -224,6 +247,9 @@ class Session:
 
     def _public(self, ctl, now, rx):
         ext = ctl.ext
+        if ext.keys() == {126} and len(ext[126]) >= 7:
+            self.notify('public_frame', ext[126], rx.snr)
+            return True
         if 13 in ext or 16 in ext:
             data = ext.get(13, ext.get(16))
             try:
@@ -242,11 +268,11 @@ class Session:
         if not self.call or self.link or value[1:3] != self.call.nonce.to_bytes(2, 'big'):
             return False
         if len(value) == 5 and value[0] == 3:
-            self.notify('warning', f'Data2G refused call ({value[3]})')
+            self.notify('warning', CallAnswer(refusal(self.peer, value[3], value[4])))
             self._end()
         elif len(value) == 8 and value[0] == 2 and value[3] <= self.call.limit and value[4] <= 63:
             if value[7] & ~1:
-                self.notify('warning', f'{self.call.called} needs a newer Data2G')
+                self.notify('warning', CallAnswer(f'{self.peer} needs a newer Data2G'))
                 self._end()
             else:
                 self._tell('rx', words.heard(rx, ctl, 0))
@@ -297,6 +323,7 @@ class Session:
                 self.peer_id_until = now
                 self.silence = self.wakes = 0
                 old = self.waiting
+                outstanding = bool(link.pending)
                 try:
                     data = link.receive(rx, ctl, first)
                 except ValueError as error:
@@ -306,7 +333,10 @@ class Session:
                 if self.polling is not None and link.acted == link.sent:
                     self.answered_poll = self.polling
                 self.polling = None
-                self._tell('rx', words.heard(rx, ctl, first, link, data))
+                line = words.heard(rx, ctl, first, link, data)
+                if outstanding or link.repeat and link.accepted_bytes:
+                    line += link.receipt('rx')
+                self._tell('rx', line)
                 if data:
                     self.resting = False
                     self.notify('data_received', data)
@@ -344,6 +374,8 @@ class Session:
             return self._public(got[0], now, rx)
         if link and not got and self.action == 'timeout':
             self.garbled = True
+            if m.width <= WIDTHS[link.limit] and now >= self.last_tx+rx.header.samples/8000:
+                self.due = max(self.peer_id_until, max(now, self.last_tx+self.peer_turn)+ACQUIRE_S)
             self._tell('rx', words.unread(rx))
         if link and not got and (link.direction or self.action == 'timeout'):
             if rx.body is not None:
@@ -370,7 +402,7 @@ class Session:
         mode = MODES[link.wanted]
         target = burst_target(mode, link.request_size)
         slow = max(mode.samples(target, double=link.want_double), MODES[link.answer].samples(0))/8000
-        return max(2.5, slow+.5)
+        return max(REPLY_START_S, slow+.5)
 
     def tick(self, now, *, arriving=False, occupied=False):
         """Return all bursts in one keying. Timers use the end of that keying.
@@ -476,9 +508,7 @@ class Session:
             else:
                 self._schedule()
         elif action:
-            # Allow one missed start. On retries extend the wait only on reception.
-            wait = self._reply_wait() if action == 'timeout' and not self.silence else 2.5
-            self._schedule(action, self.last_tx+self.peer_turn+wait)
+            self._schedule(action, self.last_tx+self.peer_turn+REPLY_START_S)
         else:
             self._schedule()
         return result

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 
 from .chat_names import current
+from .chat_channels import MODES
 from .chat_state import Observation
 
 
@@ -27,7 +28,7 @@ def validate(entry, *, observation_id=None, revision=None, protocol='vara',
             raise ValueError('heard protocol/profile differs from the active attachment')
         if channel is not None and obs.channel != channel:
             raise ValueError('heard channel differs from the active attachment')
-        if obs.tentative_slot is not None and obs.protocol != 'pactor':
+        if obs.tentative_slot is not None and (obs.protocol not in MODES or not MODES[obs.protocol].levels):
             raise ValueError(f'{entry.call} called CQ on slot {obs.tentative_slot}; '
                              'its PACTOR dial is unverified, so it is not answered')
         if not obs.actionable:
@@ -71,6 +72,11 @@ def envelope_heard(message, at):
     sender = safe_text(message.sender)
     try:
         callsign(sender)
+        if message.type == b'5' and message.fields[2] == b'ALL':
+            from .mailgate import parse
+            if notice := parse(sender, message.fields[3], plain=True):
+                return Broadcast(1, sender, 'ALL', notice.text().encode())
+            return None
         if message.type == b'3' and message.body is not None:
             return Broadcast(1, sender, safe_text(message.fields[2]), message.body)
         if message.type not in (b'1', b'2'):
@@ -84,9 +90,8 @@ def envelope_heard(message, at):
     return entry
 
 
-def fec_heard(payload, at):
-    """What one ARDOP FEC frame's bytes announce, as `envelope_heard`: the chat's beacon,
-    CQ or broadcast in either of its written forms."""
+def fec_heard(payload, at, *, source='ardop'):
+    """One checked beacon, CQ or broadcast in a calling frame."""
     from ..shrike.pchat_unproto import Envelope, Parser
     from .vchat import BEACON_TEXT, Heard, callsign
     try:
@@ -96,7 +101,7 @@ def fec_heard(payload, at):
         elif re.fullmatch(r'CQFRAME [A-Z0-9/-]+ (?:200|500|2300|2750)', text):
             entry = Heard.parse(0, text, None, at)
         else:
-            messages = Parser().feed(payload, at, source='ardop')
+            messages = Parser().feed(payload, at, source=source)
             return (envelope_heard(messages[0], at)
                     if len(messages) == 1 and isinstance(messages[0], Envelope) else None)
         callsign(entry.call)
@@ -138,9 +143,9 @@ class MonitorHeard:
         if event == 'envelope':
             message = sc.parse(raw, meta['first_heard'], meta['last_heard'], source=source, epoch=epoch)
             if message is None:
-                raise ValueError('invalid PACTOR chat envelope event')
+                raise ValueError('invalid CHAT envelope event')
             call, grid = sc.safe_text(message.sender), message.locator or ''
-            kind = {b'1': 'beacon', b'2': 'cq', b'3': 'broadcast', b'4': 'broadcast'}.get(message.type, 'envelope')
+            kind = {b'1': 'beacon', b'2': 'cq', b'3': 'broadcast', b'4': 'broadcast', b'5': 'gateway'}.get(message.type, 'envelope')
             first, last = meta['first_heard'], meta['last_heard']
             slot = message.cq_slot[1] if message.cq_slot else None
             validation, sn, basis = f'application check {message.check_status}', None, ''
@@ -164,7 +169,9 @@ class MonitorHeard:
             return None
         flow = getattr(session, 'flow', None)
         plan = flow.channel_plan if flow is not None else None
-        here = (plan is not None and (session.link.profile.protocol, session.link.profile.name) == ('pactor', 'pchat')
+        profile = session.link.profile if plan is not None else None
+        carrier = profile and MODES.get(profile.protocol)
+        here = (carrier is not None and carrier.levels and profile.name == carrier.profile
                 and dial_hz in (flow.calling_hz, flow.dial) and dial_hz is not None and band == plan.band)
         observation = Observation(identity, 1, 'pactor', plan.id if here else channel, 'pchat', dial_hz,
                                   'USB dial' if dial_hz is not None else 'RF centre' if record.get('rf_hz') is not None else 'unknown', source, epoch,
@@ -205,4 +212,4 @@ class MonitorLog:
                 record = json.loads(line)
                 meta = record.get('monitor') or {}
                 session.ingest_monitor(record, channel=current(record.get('channel', 'monitor:' + meta.get('source', 'unknown'))),
-                                       band=record.get('band_m'), dial_hz=record.get('dial_hz'))
+                                       band=record.get('band_m'), dial_hz=record.get('dial_hz'), live=False)

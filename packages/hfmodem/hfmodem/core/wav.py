@@ -60,7 +60,6 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-from scipy.io import wavfile
 
 from hfhost.recordings import _EXTENT, _JOURNAL, Extents, _hold, extents, journal_path, live  # noqa: F401 -- re-exported for existing importers
 
@@ -525,6 +524,7 @@ def read(path: str | Path, target_fs: int | None = None, *, start=None, stop=Non
 
 
 def _read_one(path, *, start=None, stop=None):
+    from scipy.io import wavfile
     from hfhost.recordings import require_frames, stream_info
     with opened_source(path) as stream:
         is_riff = stream.read(4) == b'RIFF'

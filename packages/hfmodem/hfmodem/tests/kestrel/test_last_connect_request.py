@@ -123,3 +123,23 @@ def test_only_the_last_window_takes_an_answer_on_its_last_symbol(bw, block):
     hs, sent = station()
     hs.on_rx_stream((), flush=True, final=True)
     assert hs.connect_setup_pending and len(sent) == 2
+
+
+def test_a_repeated_call_waits_for_a_channel_that_stays_clear():
+    owner, modem, audio, clock = runtime(mode=None)
+    owner.step()
+    calls = len(audio.bursts)
+    due = owner._retry_at
+    # Another station keys 2 s before the repeat is due, dips for 0.1 s as it
+    # falls due, and stops 1.1 s later.
+    lit = lambda t: due - 2 <= t < due - .05 or due + .05 <= t < due + 1.1
+    audio.channel_active = lambda bw: lit(clock.now)
+    clock.now = due - 3
+    while clock.now < due + 1.1 + 1.4:
+        owner.step()
+        assert len(audio.bursts) == calls, clock.now - due
+        clock.now += .05
+    while clock.now < due + 1.1 + 1.6:
+        owner.step()
+        clock.now += .05
+    assert len(audio.bursts) == calls + 1

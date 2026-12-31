@@ -237,14 +237,15 @@ def test_raw_bateleur_and_selcall_activity_do_not_establish_contacts(live, monke
     assert owner.one()['key'][1] == 's5066'
 
 
-def test_disabled_sabir_factory_propagates_hook_without_enabling_station(live, monkeypatch, tmp_path):
+def test_sabir_hostlink_factory_shares_station_recording_boundaries_without_starting_a_contact(
+        live, monkeypatch, tmp_path):
     from hfmodem.sabir.host import hostlink
 
     owner = live('off')
     p = config.ProtocolConfig(enabled=True, host='hostlink')
     monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
     station = process.Station(cfg({'sabir': p}))
-    assert 'sabir' not in station.enabled
+    assert station.enabled == ['sabir']
     station.capture = owner.capture
     station.recording_boundaries, station.recording_positions = owner.edges, owner.positions
     station.lanes['sabir'] = NS(air=NS(clock=Clock(), register=lambda modem: None))
@@ -257,9 +258,11 @@ def test_disabled_sabir_factory_propagates_hook_without_enabling_station(live, m
     monkeypatch.setattr(hostlink, 'HostLinkServer', server)
     hosts._build_one('sabir', p, station)
     modem = factories[0]()
-    assert getattr(modem, 'recording_boundaries', None) is owner.edges
-    assert getattr(modem.fsm, 'recording_boundaries', None) is owner.edges
-    assert 'sabir' not in station.enabled
+    assert modem.recording_boundaries is owner.edges
+    assert modem.link.recording_boundaries is owner.edges
+    assert modem.fsm.recording_boundaries is owner.edges
+    assert station.enabled == ['sabir']
+    assert not owner.rows()
 
 
 def test_replay_with_capture_destination_does_not_prove_ale_participation(monkeypatch, tmp_path):

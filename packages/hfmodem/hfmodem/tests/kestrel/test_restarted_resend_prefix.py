@@ -120,11 +120,11 @@ def test_recorded_payloads_through_delivery_and_compression(mode, repeat_partial
     from hfmodem.contact.vchat import MessageParser
     meta, raw = _recorded_stream()
     assert hashlib.sha256(raw).hexdigest() == meta['received_sha256']
-    with pytest.raises(ValueError, match='Invalid VARA chat message length'):
+    with pytest.raises(ValueError, match='Invalid CHAT message length'):
         MessageParser().feed(raw)
     corrected = raw[:meta['original_chunk_offset']] + b''.join(io.data_received)
     parser = MessageParser()
-    with pytest.raises(ValueError, match='Invalid VARA chat message length'):
+    with pytest.raises(ValueError, match='Invalid CHAT message length'):
         parser.feed(corrected)
     assert len(corrected) == len(raw) + len(partial) * int(repeat_partial)
 
@@ -148,7 +148,7 @@ def test_recorded_payloads_after_each_qualifying_aired_nak(mode, repeat_partial)
     from hfmodem.contact.vchat import MessageParser
     meta, raw = _recorded_stream()
     assert hashlib.sha256(raw).hexdigest() == meta['received_sha256']
-    with pytest.raises(ValueError, match='Invalid VARA chat message length'):
+    with pytest.raises(ValueError, match='Invalid CHAT message length'):
         MessageParser().feed(raw)
     corrected = raw[:meta['original_chunk_offset']] + b''.join(io.data_received)
     parser = MessageParser()

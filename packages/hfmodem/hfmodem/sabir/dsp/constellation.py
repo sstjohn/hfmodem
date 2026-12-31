@@ -113,6 +113,17 @@ class Constellation:
         idx = groups @ weights
         return self.points[idx]
 
+    def _distances(self, symbols):
+        # For square QAM each bit belongs to one axis. The nearest point
+        # on the other axis is the same for both hypotheses and cancels.
+        k = self.bits_per_symbol
+        points = self.points
+        if self.name in ("16qam", "64qam", "256qam"):
+            k //= 2
+            points = points[:1 << k].imag
+            symbols = np.column_stack((symbols.real, symbols.imag)).ravel()
+        return np.abs(points[:, None] - symbols), k
+
     def llr(self, symbols: np.ndarray, weight: np.ndarray | float = 1.0) -> np.ndarray:
         """Max-log soft demap: equalised symbols -> per-bit LLRs, LLR>0 <=> bit 0.
 
@@ -134,24 +145,19 @@ class Constellation:
             out[0::2] = -2.0 * np.sqrt(2.0) * w * z.real
             out[1::2] = -2.0 * np.sqrt(2.0) * w * z.imag
             return out
-        # generic max-log over the point table: for each bit position, the
-        # distance gap between the nearest bit-0 and nearest bit-1 point.
-        # Reduces exactly to the closed forms above for BPSK/QPSK.
-        k = self.bits_per_symbol
-        d = np.abs(z[:, None] - self.points[None, :]) ** 2
-        idx = np.arange(self.order)
-        out = np.empty((z.size, k))
+        d, k = self._distances(z)
+        d **= 2
+        idx = np.arange(d.shape[0])
+        out = np.empty((d.shape[1], k))
         for b in range(k):
             one = (idx >> (k - 1 - b)) & 1 == 1
-            out[:, b] = d[:, one].min(axis=1) - d[:, ~one].min(axis=1)
-        return (w[:, None] * out).ravel()
+            out[:, b] = d[one].min(axis=0) - d[~one].min(axis=0)
+        return (w[:, None] * out.reshape(z.size, self.bits_per_symbol)).ravel()
 
     def demodulate(self, symbols: np.ndarray) -> np.ndarray:
         """Nearest-neighbour hard decision: complex symbols -> 0/1 bits."""
         symbols = np.asarray(symbols, dtype=np.complex128).ravel()
-        # distance to every constellation point, argmin per received symbol
-        d = np.abs(symbols[:, None] - self.points[None, :])
-        idx = np.argmin(d, axis=1)
-        k = self.bits_per_symbol
+        d, k = self._distances(symbols)
+        idx = d.argmin(axis=0)
         shifts = np.arange(k - 1, -1, -1)
         return ((idx[:, None] >> shifts) & 1).astype(np.int64).ravel()

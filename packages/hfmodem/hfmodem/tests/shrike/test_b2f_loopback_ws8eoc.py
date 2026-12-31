@@ -41,6 +41,7 @@ from hfmodem.shrike.ptc import PtcHost
 from hfmodem.shrike.spec import IDLE, Protocol
 from hfmodem.tests.shrike.test_iss_turn_changeover import iss_grid
 from hfmodem.tests.shrike.test_p3_breakin_timing import tx_at
+from hfmodem.tests.winlink.test_client import HOERNLI
 from hfmodem.winlink import (B2FSession, MailClient, compose, compress,
                              write_inbox)
 from hfmodem.winlink.session import EOT, SOH, STX
@@ -603,6 +604,14 @@ def test_scene6_a_cms_that_reports_its_connection_with_stars_is_not_a_refusal():
     assert cycles, "\n".join(gw.tape)
     assert not session.failure, session.failure
     assert "*** W9SSJ Connected to CMS" in session.remote_text
+    assert [m.render() for m in session.inbox] == [msg.render()]
+
+
+def test_scene6_a_decorated_welcome_allows_one_complete_mail_exchange():
+    msg, _ = offered()
+    host, session, gw, cycles = exchange(out=HOERNLI, sl2_after=3)
+    assert cycles and session.stage == "closed"
+    assert gw.rx.count(b";FW: W9SSJ\r") == 1
     assert [m.render() for m in session.inbox] == [msg.render()]
 
 

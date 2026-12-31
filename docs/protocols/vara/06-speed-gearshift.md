@@ -262,7 +262,8 @@ are implemented in `vara/vara_arq.py` and `arq/phy.py`:
 - **As IRS** it answers NAK on a CRC failure and one level down when the frame
   came in above `arq/phy.RX_CEILING`; a resend that fails too draws the
   16-symbol data NAK (`SESSION_DATA_NAK_CALLER_SHORT`, 61/31, or the
-  responder's 289/31), as recorded from an IRS, and the next resend is expected
+  responder's 289/31), as recorded from an IRS, or asked about it the 32-symbol
+  one (`SESSION_DATA_NAK_CALLER_QUERY`, 60/63, or 288/63), and the next resend is expected
   one more level down, and read at the level over that too (`_read_levels`;
   KC9GHZ's greeting came clean at 5 behind our 61/31 on 2026-09-27). The peer's 8-symbol poll (frame 12, `over_poll`) or
   683 idle while an over of its is due draws the short over-NAK (`SESSION_OVER_NAK_SHORT`) and

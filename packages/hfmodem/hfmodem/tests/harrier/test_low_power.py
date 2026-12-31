@@ -35,6 +35,14 @@ def low(clamp=None, rows=(ROW,), **rig):
     return replace(cfg, rig=replace(cfg.rig, cat="rigctld"), low_power=tuple(rows))
 
 
+def test_an_unmeasured_windows_output_does_not_suggest_the_drive_test():
+    from hfmodem.core.audio_endpoints import Endpoint
+    cfg = low(rows=())
+    output = Endpoint(17, "K4 TX Audio", "out", "tx", "", 48000, 2).selector()
+    with pytest.raises(RigError, match="cannot measure low power on Windows"):
+        power.measured(replace(cfg, audio=replace(cfg.audio, output=output)), .1, 20)
+
+
 class Radio:
     """CAT whose power goes from `least` to 100 W. It notes whatever it is asked while keyed."""
 

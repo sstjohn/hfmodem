@@ -31,6 +31,7 @@ class _Session:
     mode: str
     presentation: Presentation
     connection: object
+    entrance: str = ''
     player: object = None
     prefs: dict = field(default_factory=dict)
     state: str = 'loading'
@@ -77,6 +78,7 @@ class _Session:
     door_seconds: float = 0
     door_started: float | None = None
     strays: int = 0
+    removed: bool = False
 
 
 #: Entries in a row the lobby does not recognise before the board ends the contact. What sends them
@@ -94,7 +96,7 @@ class BBSCore:
     Call ``shutdown`` and wait for ``quiescent`` before releasing Store's lock.
     """
     def __init__(self, config, store, *, games=None, catalog=None,
-                 clock=time.monotonic, utcnow=None, transfer_supported=False):
+                 clock=time.monotonic, utcnow=None, transfer_supported=False, board=None, entrance=''):
         self.config, self.store = config, store
         self.games, self.catalog = dict(games or {}), catalog
         self.clock = clock
@@ -102,7 +104,8 @@ class BBSCore:
         options = {'monotonic': clock}
         if utcnow is not None:
             options['utcnow'] = utcnow
-        self.quota = QuotaManager(store, config, **options)
+        self.board, self.entrance = board, entrance
+        self.quota = board.core.quota if board else QuotaManager(store, config, **options)
         self.session = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='bbs-store')
         self._jobs = []
@@ -136,7 +139,8 @@ class BBSCore:
         connection.accept(self.clock())  # Explicit entry is meaningful interaction, never a hard-deadline renewal.
         s = _Session(_token(), peer, callsign, mode, presentation or Presentation(), connection)
         self.session = s
-        s.output_utf8 = mode == 'local'
+        s.entrance = self.entrance or mode
+        s.output_utf8 = mode in ('local', 'ssh')
         s.opened = self.clock()
         self.message_ui.attach()
         self.mail.attach()
@@ -162,8 +166,7 @@ class BBSCore:
         if not s or s.state == 'closed':
             return
         presentation = self._presentation()
-        classic = (not s.prefs.get('expert', True)
-                   and not (kind.startswith('message-') and s.message_view.area == 'sysop'))
+        classic = not s.prefs.get('expert', True)
         if classic:
             height = min(presentation.height, s.presentation.height)
             presentation = replace(presentation, height=height,
@@ -218,11 +221,11 @@ class BBSCore:
             if s.view == 'doors':
                 self._job('door_status', self.quota.status, s.player.id, s.callsign, run=False)
             else:
-                self._classic(classic_menu('main', title=self.config.title,
+                self._classic(classic_menu('main', title=self.config.title, room=bool(self.board),
                     left=duration(s.connection.remaining(self.clock())),
                     presentation=self._classic_presentation(), pause=s.prefs.get('pause', True)), budget=320)
             return
-        self._display(menu(s.view, title=self.config.title,
+        self._display(menu(s.view, title=self.config.title, room=bool(self.board),
                            games=[title for _, title in s.game_snapshot],
                            expert=s.prefs.get('expert', True) and not full))
 
@@ -294,7 +297,8 @@ class BBSCore:
                                   'SAVE', 'RESTORE', 'ENTER', 'CANCEL', 'CONFIRM') and argument:
             self._stray('That control takes no argument.')
             return False
-        if s.state == 'lobby' and word in ('T', 'TIME', 'STATUS') and argument:
+        status = s.state == 'lobby' and (word in ('T', 'TIME') or word == 'STATUS' and s.view != 'mail')
+        if status and argument:
             self._stray('That control takes no argument.')
             return False
         pager_control = (explicit and word in ('MORE', 'REPEAT', 'SKIP')
@@ -320,9 +324,12 @@ class BBSCore:
             self._busy()
             return True
         accepted = True
-        if explicit and word in ('GOODBYE', 'EXIT', 'MENU'):
+        room_control = upper in ('BBS GOODBYE', 'BBS EXIT', 'BBS MENU') or s.paused and pager_control
+        if s.state == 'room' and not room_control:
+            accepted = self.board.room.input(self, raw)
+        elif explicit and word in ('GOODBYE', 'EXIT', 'MENU'):
             accepted = self._leave({'GOODBYE': 'close', 'EXIT': 'exit', 'MENU': 'doors'}[word])
-        elif explicit and word == 'STATUS' or s.state == 'lobby' and word in ('T', 'TIME', 'STATUS'):
+        elif explicit and word == 'STATUS' or status:
             self._status()
         elif explicit and word == 'TERM':
             accepted = self._term(argument)
@@ -387,6 +394,11 @@ class BBSCore:
             self._stray('Choose one menu item without extra text.')
             return False
         accepted = True
+        if word == 'ROOM':
+            if not self.board:
+                self._notice('ROOM needs a shared board.')
+                return False
+            return self.board.room.join(self)
         if word in ('G', 'GOODBYE', 'EXIT'):
             accepted = self._leave('close' if word != 'EXIT' else 'exit')
         elif word in ('?', 'HELP', ''):
@@ -512,6 +524,7 @@ class BBSCore:
             return False
         if command == 'SKIP':
             self.message_ui.skip()
+            self.mail.skip()
         if command == 'HELP':
             if s.outstanding:
                 return False
@@ -557,6 +570,9 @@ class BBSCore:
             return False
         if s.outstanding or s.pending or s.paused or self._jobs:
             self._notice('Finish the menu output before opening a door.')
+            return False
+        if self.board and (reason := self.board.game_busy(self, key)):
+            self._notice(reason)
             return False
         self.message_ui.navigate('doors')
         s.state, s.run_id, s.turn_id = 'probing', _token(), None
@@ -647,6 +663,12 @@ class BBSCore:
         if self.message_ui.drafting or self.mail.drafting:
             self._notice('Draft pending. .cancel before leaving.')
             return False
+        if s.state == 'room':
+            self.board.room.leave(self)
+            s.pending.clear()
+            s.paused = False
+            self._finish_leave(target)
+            return True
         if s.state in ('probing', 'choosing') or s.resume_phase is not None:
             s.leave_target = target
             self._commit_leave()
@@ -771,6 +793,8 @@ class BBSCore:
         if not force:
             self._leave('close')
             return
+        if s.state == 'room':
+            self.board.room.leave(self)
         self._stop_adapter(reason)
         s.lost_draft = (self.mail.state.draft if self.mail.drafting
                         else self.message_ui.view.draft if self.message_ui.drafting else None)
@@ -786,9 +810,11 @@ class BBSCore:
         s.pending.append(OutputEvent('close', _token(), reason, s.id,
                                      policy_revision=self.quota.revision, farewell=farewell))
 
-    def poll(self, session_id):
+    def poll(self, session_id, *, room_turn=False):
         self.tick()
         s = self._current(session_id)
+        if s and s.state == 'room':
+            self.board.room.deliver(self, idle=room_turn)
         if not s or s.outstanding or s.paused or not s.pending:
             return []
         while s.pending:
@@ -820,6 +846,7 @@ class BBSCore:
             if event.kind != 'pager-help' and self.message_ui.current_event(event):
                 s.last_page = event
             self.message_ui.delivered(event)
+            self.mail.delivered(event)
             s.paused = bool(event.more and s.pending and
                             (event.kind == 'classic-logon'
                              or s.last_page and s.last_page.kind == 'classic-logon'
@@ -914,7 +941,7 @@ class BBSCore:
         for threshold in (300, 60):
             if s.connection.limits.connection_seconds > threshold and remaining <= threshold and threshold not in s.warnings:
                 s.warnings.add(threshold)
-                if not s.pending and not s.outstanding:
+                if s.state != 'room' and not s.pending and not s.outstanding:
                     self._notice(f'Connection: {duration(remaining)} left.')
         self._busy()
 
@@ -1028,7 +1055,7 @@ class BBSCore:
                 return
             from .games.lord import LordContext
             status, sampled_at = result
-            context = LordContext(s.player.id, s.mode,
+            context = LordContext(s.player.id, s.entrance,
                 min(s.connection.deadline, sampled_at + status.remaining_seconds), s.output_utf8,
                 self._presentation(), s.prefs.get('pause', True))
             self._start_game(context)

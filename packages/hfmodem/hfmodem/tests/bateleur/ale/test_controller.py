@@ -578,3 +578,60 @@ def test_an_in_link_frame_carries_data_and_comes_from_any_member():
     assert [(e.peer, e.data) for e in bob.events if e.kind == "DTM"] == [("SAM", "DATA")]
     hear(to_all + W.address_words("SAM", W.TWAS), 28.0)
     assert bob.linked == {"JOE"} and not bob.amd_log and len(sent) == 1
+
+
+def test_manual_round_listens_skips_busy_channels_then_resumes_the_scan():
+    eth = E.Ether()
+    checks = []
+    def busy():
+        checks.append((sam.channel, eth.now))
+        return sam.channel == 1
+    sam = eth.add(Config(["SAM"], CHANNELS[:3], sound_s=60, sound_channels=[0, 1],
+                         listen_s=1), busy=busy)
+    ctl = sam.ctl
+    eth.run(0.6)
+    ctl.sound_channels(eth.now)
+    start = eth.now
+    eth.run(20, until=lambda: "SOUND_END" in _kinds(sam))
+    report, = [e for e in ctl.events if e.kind == "SOUND_END"]
+    assert report.sounded == [0, 2] and report.busy == [1]
+    assert [ch for ch, t in checks] == [0, 1, 2]
+    assert checks[0][1] >= start + 1 and checks[2][1] >= checks[1][1] + 1
+    sent = [e for e in ctl.events if e.kind == "SOUNDED"]
+    assert [e.channel for e in sent] == [0, 2]
+    assert ctl._sound_due == [sent[0].t + 60, checks[1][1] + 60, float("inf")]
+    assert eth.now >= sam.tx_until + 2
+    assert ctl.cfg.scanning
+    ch = sam.channel
+    eth.run(0.55)
+    assert sam.channel != ch
+
+
+def test_manual_sound_waits_for_a_call_before_returning_to_the_held_channel():
+    eth = E.Ether()
+    sam = eth.add(Config(["SAM"], CHANNELS[:3], listen_s=0.5))
+    sam.ctl.stay(1, eth.now)
+    sam.ctl.sound_channels(eth.now, 2)
+    eth.run(4, until=lambda: "SOUNDED" in _kinds(sam))
+    eth.run(sam.tx_until - eth.now + 1)
+    assert sam.channel == 2
+    eth.run(3)
+    assert sam.channel == 1 and not sam.ctl.cfg.scanning
+    assert _kinds(sam) == ["SOUNDED", "SOUND_END"]
+
+
+def test_a_call_after_the_first_sound_ends_the_round_even_after_hangup():
+    eth = E.Ether()
+    sam = eth.add(Config(["SAM"], CHANNELS[:3], listen_s=0.5))
+    joe = eth.add(Config(["JOE"], CHANNELS[:3], scanning=False, listen_s=0))
+    sam.ctl.sound_channels(eth.now)
+    eth.run(6, until=lambda: "HEARD" in _kinds(joe))
+    assert "HEARD" in _kinds(joe)
+    joe.ctl.call("SAM", eth.now)
+    eth.run(10, until=lambda: _both_linked(sam, joe))
+    assert _both_linked(sam, joe)
+    assert "SOUND_END" in _kinds(sam)
+    joe.ctl.hang_up(eth.now)
+    eth.run(10)
+    assert sam.ctl.state == "available" and sam.ctl.cfg.scanning
+    assert _kinds(sam).count("SOUNDED") == 1

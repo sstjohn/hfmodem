@@ -13,15 +13,19 @@ Winlink connection or separate messaging application is needed.
 
 The existing `ale monitor` and `selcall monitor` commands remain passive.
 
+For unattended Winlink or RadioPost contacts, [find a mail station by ALE](ale-mail.md).
+
 ## Automatic HFLINK station
 
 Use your station file with the correct rig, its CAT and PTT settings,
 callsign, audio devices and drive. Any `[rig] cat` driver that can tune works.
 `HFMODEM_STATION` selects that file; `--config FILE` overrides its path. Select
-the FTDX10 with `HFMODEM_RIG=ftdx10` or `--rig ftdx10`. The console uses the
-existing shared transmitter, callsign identification, emission checks and
-shutdown path. It claims the same locks as console flights and monitors. With
-`cat = "rigctld"`, start rigctld first.
+the FTDX10 with `HFMODEM_RIG=ftdx10` or `--rig ftdx10`.
+
+The station shares the console's radio claim, callsign identification and
+emission checks. It starts rigctld when needed or uses one already running
+at the configured address. On exit it unkeys the radio and stops only the
+rigctld it started.
 
 Set USB or PKTUSB on the radio before starting. The console checks the sideband
 where the radio reports it, and warns where it does not. It
@@ -69,7 +73,12 @@ retuning without an ALE controller.
 
 ## Calls and native messages
 
-At the `hflink>` prompt:
+At `hflink>`, use Up and Down to recall lines and Ctrl-R to search them.
+Tab completes commands, channel names and stations heard. On terminals
+with Python readline, ALE and selcall save typed lines, including messages,
+in `hflink-history` in the operator data folder. SITOR-A uses `sitor-a-history`.
+
+Try these commands at the prompt.
 
 ```text
 status
@@ -92,9 +101,9 @@ net/group calls are answered by the existing ALE controller. `net HFN` and
 one-way AMD to a net. `heard` lists recent stations, channels and quality;
 `status` shows link and scan state.
 
-`channel` accepts the printed channel index or exact name (for example
-`14109.0`); it tunes and stops scanning. A linked or busy controller refuses a
-channel change: `hangup` a link, or wait for the current call to finish.
+`channels` lists the dials and their indices, starting at 0. Use `channel`
+with an index or a dial in kHz to tune and stop scanning. End a link with
+`hangup` or wait for the current call to finish before changing channels.
 `scan off` holds the current channel. With
 scanning off, new calls and scheduled sounds stay on that channel, even if
 other pilots are overdue. `scan on` restores the scan and full pilot schedule.
@@ -104,6 +113,24 @@ To run a manual held-channel ALE session without scheduled sounds:
 ```sh
 hfmodem console ale station --freq 14109 --no-sound --execute
 ```
+
+### Manual sounding
+
+`sound` sounds on the current channel if it is clear. To choose a channel
+without stopping the scan, use its dial or index. In the three-channel
+example, `sound 14109`, `sound 14109.0` and `sound 2` select the same dial.
+
+`sound all` visits **every configured channel** in order, including channels
+outside the pilot list. With `--freq` it visits just that channel.
+For each selected channel the station listens, skips a busy channel by name
+or sounds once and waits for a call. It then resumes scanning or returns to
+the channel it held. The summary lists the channels sounded and those busy.
+A manual sound postpones the next scheduled sound on that pilot.
+
+Use `scan off`, `channel`, `call` or `hangup` to stop the round. An incoming
+call also stops it. Wait for a call or link to end before sounding again.
+
+### Messages
 
 `msg ADDRESS text` sends ALE **AMD**, within a link or carried by a new call.
 AMD permits up to 90 characters from the expanded 64-character alphabet
@@ -178,10 +205,11 @@ failures are also thinned, with the first failure visible. Routine retunes are s
 station status every 30 seconds. `--verbose` prints every retune and repeated
 event; `--summary-seconds 60` slows the heartbeat and `0` disables it.
 
-The console prints its session directory under `[audio] capture_dir`. Every
+The console prints the session path. Sessions and recordings go under `captures`
+in the data directory unless you set `[audio] capture_dir`. Every
 event, including hidden repeated reports and retunes, is flushed to
 `events.jsonl`; `plan.json` records the launch settings. `--log-dir PATH`
 selects a new directory explicitly. These files retain exchanged text. The
-station also records receive and transmit audio in a `capture-*` directory under
-`[audio] capture_dir`; `[recording] policy = "off"` in the station file stops it.
+station also records receive and transmit audio in a separate `capture-*` directory.
+`[recording] policy = "off"` in the station file stops it.
 Use an independent receiver when you need evidence of the transmitted signal.

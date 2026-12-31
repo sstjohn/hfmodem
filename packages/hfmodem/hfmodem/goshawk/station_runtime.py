@@ -423,10 +423,16 @@ class StationModem:
         width = str(max(b.mode.width for b in bursts))
         self._overload.turn()
         for burst in bursts:
-            self._notify('told', 'tx', words.sent(burst))
+            line = words.sent(burst)
+            link = self.session.link
+            if link and line.startswith(('answer,', 'data,')) and (link.reply or line.startswith('answer,')):
+                line += link.receipt('tx')
+            self._notify('told', 'tx', line)
         responding = not bursts[0].call and self.session.action != 'call'
         try:
-            end = self.air.send(wave, width, responding=responding,
+            from hfmodem.station.bursts import carrying
+            data = b''.join(block.source for burst in bursts for block in burst.blocks)
+            end = self.air.send(wave, width, responding=responding, about=carrying(data),
                                 id_call=next((b.id_call for b in bursts if b.id_call), ''),
                                 on_ptt=lambda on: self._notify('ptt', on), **self.binding)
         except Exception as error:

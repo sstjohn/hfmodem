@@ -151,16 +151,21 @@ def prepare_mail(parser, args):
         args.mail_password = config.mail_password(args.mail_password, args.mail_password_file)
 
 
+def station_session(mycall, *, target, outbox, role='calling', **options):
+    from . import B2FSession
+    return B2FSession(mycall, role=role, target=target, outbox=outbox, **options)
+
+
 def calling_session(args, target, **options):
     if getattr(args, 'mail_radiopost', False):
-        from ..radiopost.session import gateway
+        from ..mailroom.doors import gateway
         return gateway(args.mycall, target, args.mail_receive)
     from ..core import config
-    from . import B2FSession, load_outbound
+    from . import load_outbound
     outbox = [load_outbound(p, args.mycall, to=args.mail_to, subject=args.mail_subject)
               for p in args.mail_send or ()]
-    return B2FSession(args.mycall, role='calling', target=target, password=args.mail_password, outbox=outbox,
-                      client_sid=config.client_sid(args.mail_sid), **options, **session_options(args))
+    return station_session(args.mycall, target=target, password=args.mail_password, outbox=outbox,
+                           client_sid=config.client_sid(args.mail_sid), **options, **session_options(args))
 
 
 def session_options(args):
@@ -171,7 +176,12 @@ def session_options(args):
     destination = getattr(args, 'mail_out', None)
     if destination:
         directories.append(destination)
-    result = {'inbox_store': InboxStore(directories, save_to=destination)}
+    if path := options.pop('room', None):
+        from ..mailroom.room import Room
+        held = Room.open(path, mycall=getattr(args, 'mycall', '') or '', outbox=options.pop('outbox', None))
+        result = {'inbox_store': InboxStore(room=held)}
+    else:
+        result = {'inbox_store': InboxStore(directories, save_to=destination)}
     if not options:
         return result
     budget = getattr(args, 'mail_timeout', None)

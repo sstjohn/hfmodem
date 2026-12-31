@@ -158,7 +158,7 @@ def test_peer_exit_paths_close_without_waiting_for_host_poll(live, monkeypatch, 
 def test_application_refusal_or_shutdown_cannot_erase_source_contact(
         live, monkeypatch, tools, application):
     import kestrel_connect
-    from hfmodem.contact.vchat import Event, Session
+    from hfmodem.contact.vchat import Client, Event, Session
 
     owner = live('off')
     hs, io = core(owner, monkeypatch, incoming=True)
@@ -175,7 +175,8 @@ def test_application_refusal_or_shutdown_cannot_erase_source_contact(
         app._closing = application == 'vchat-shutdown'
         app._closing_dial, app.outgoing = None, False
         app._quitting = app._force_close = False
-        app.client = NS(send_command=lambda command: seen.append((command, len(owner.starts))))
+        app.client = Client(None, None)
+        app.client.send_command = lambda command: seen.append((command, len(owner.starts)))
         app._farewell, app.say = lambda: iter(()), lambda text: None
         app._run = lambda steps: seen.append(('farewell', len(owner.starts)))
         if application == 'vchat-rejection':
@@ -189,6 +190,8 @@ def test_application_refusal_or_shutdown_cannot_erase_source_contact(
     assert seen and all((event if isinstance(event, int) else event[1]) == 1 for event in seen)
     if application != 'mail':
         assert app.contact is None and app._force_close
+    if application == 'vchat-shutdown':
+        assert seen == [('LISTEN OFF', 1), ('ABORT', 1)]
 
 
 def test_rejected_source_contact_publishes_minimal_arm(live, monkeypatch, tmp_path):

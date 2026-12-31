@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+# speaks is the protocol or release implemented here. pin names its constant.
+# newest is the last release checked. Only add worked after traffic passes.
+# Keep bench, recording and air results separate.
+checked = 2026-12-30
+
+[data2g]
+name = "Data2G"
+modem = "goshawk"
+kind = "air-version"
+label = "protocol"
+speaks = "1"
+accepts = "every 1.x release"
+pin = "hfmodem.goshawk.messages:Call.version"
+newest = "v1.0.1"
+newest_date = 2026-12-29
+watch = "https://github.com/arodland/Data2G/releases.atom"
+note = "Stations running 0.x cannot connect. If a station refuses a call, the screen gives its reason."
+worked = [
+  { release = "unreported", how = "air", date = 2026-12-30, moved = "mail sent" },
+  { release = "1.0.0", how = "air", date = 2026-12-29, moved = "a mail login and part of a message" },
+]
+
+[aether]
+name = "Aether HF"
+modem = "kite"
+kind = "air-version"
+label = "link version"
+speaks = "13"
+accepts = "link version {speaks}"
+pin = "hfmodem.kite.draft:PROTOCOL"
+newest = "v0.3.0-beta.37"
+newest_date = 2026-12-29
+watch = "https://github.com/KK4ODA/aether-hf/releases.atom"
+note = "If the link versions differ, the screen gives both numbers. The dense 2300 Hz speeds are unavailable."
+worked = [
+  { release = "0.3.0-beta.24", how = "bench", date = 2026-12-22, moved = "data both ways" },
+  { release = "unreported", how = "air", date = 2026-12-27, moved = "mail both ways" },
+]
+
+[mercury]
+name = "Mercury"
+modem = "osprey"
+kind = "air-version"
+label = "as"
+speaks = "1.9.28"
+accepts = "{speaks} and 1.9.29"
+revision = 0
+pin = "hfmodem.osprey.profile:VERSION"
+newest = "v1.9.29"
+newest_date = 2026-12-23
+watch = "https://github.com/Rhizomatica/mercury/releases.atom"
+note = "Versions 1.9.21 to 1.9.27 cannot connect. Version 1.9.20 connects but the transfer fails. An incoming call with a different protocol revision shows both numbers. Contacts with hfmodem use neither compression nor encryption."
+worked = [{ release = "unreported", how = "air", date = 2026-12-30, moved = "mail sent" }]
+
+[ion]
+name = "Ion HF"
+modem = "kahu"
+kind = "modem-release"
+label = "as"
+speaks = "0.1.0-beta.1"
+accepts = "2450 Hz links"
+newest = "v0.1.0-beta.1"
+newest_date = 2026-12-14
+watch = "https://github.com/jesseforkum/ion-hf/releases.atom"
+note = "500 Hz links and Ion Net are unavailable. Tests have been on the bench only."
+worked = [{ release = "unreported", how = "bench", date = 2026-12-27, moved = "messages of 1 and 10 kB" }]
+
+[modem73]
+name = "MODEM73"
+modem = "modem73"
+kind = "modem-release"
+speaks = "2.5.0"
+accepts = "HF ROBUST, MFSK and OFDM through QAM16"
+worked = []
+
+[ohf2800]
+name = "OHF 2800"
+modem = "aplomado"
+kind = "air-version"
+speaks = "0.7"
+worked = []
+
+[vara]
+name = "VARA HF"
+modem = "kestrel"
+kind = "modem-release"
+label = "as"
+speaks = "4.9.0"
+accepts = "no version on the air"
+newest = "4.9.3"
+worked = [{ release = "unreported", how = "air", date = 2026-12-30, moved = "mail both ways, chat" }]
+
+[ardop]
+name = "ARDOP"
+modem = "besra"
+kind = "modem-release"
+project = "ardopcf"
+speaks = "ARDOP 1"
+accepts = "any {speaks} station"
+newest = "1.0.4.1.3"
+newest_date = 2024-11-01
+watch = "https://github.com/pflarue/ardop/releases.atom"
+worked = [
+  { release = "ardopcf (not reported)", how = "bench", moved = "every frame type" },
+  { release = "unreported", how = "air", date = 2026-12-24, moved = "mail" },
+]
+
+[burst]
+name = "ARDOP Burst"
+modem = "besra"
+kind = "modem-release"
+speaks = "field test 626"
+accepts = "{speaks} and earlier tests"
+note = "For older stations, hfmodem leaves out tone format 42. Mail has moved at 500, 1000 and 2000 Hz. Tests at 2400 Hz are simulations."
+worked = [{ release = "unreported", how = "air", date = 2026-12-30, moved = "mail" }]
+
+[pactor]
+name = "PACTOR"
+modem = "shrike"
+kind = "modem-release"
+speaks = "levels 1 to 4"
+accepts = "levels the station allows"
+newest = "P4dragon 2.45.00"
+watch = "https://scs-pactor-website.pages.dev/en/downloads"
+note = "Level 2 has carried data but no complete message. At level 4 the other station sometimes leaves without confirming the close."
+worked = [{ release = "unreported", how = "air", date = 2026-12-30, moved = "mail both ways at levels 1, 3 and 4" }]
+
+[sabir]
+name = "Sabir"
+modem = "sabir"
+kind = "air-version"
+label = "wire version"
+speaks = "3"
+accepts = "wire version {speaks}"
+probe = 1
+datagram = 1
+header = 1
+report = 1
+pin = "hfmodem.sabir.arq.wire:WIRE_VERSION"
+note = "Use the same hfmodem release at both ends."
+worked = []
+
+[packet]
+name = "HF packet, 300 baud"
+modem = "brubru"
+kind = "modem-release"
+project = "Dire Wolf"
+speaks = "AX.25, FX.25 and IL2P draft 0.6"
+accepts = "all three"
+newest = "1.8.1"
+newest_date = 2025-11-13
+watch = "https://github.com/wb2osz/direwolf/releases.atom"
+note = "Tests have been on the bench only."
+worked = [{ release = "Dire Wolf 1.8.1", how = "bench", moved = "all three forms, both ways" }]
+
+[ohfd]
+name = "OHFD"
+modem = "harrier"
+kind = "modem-release"
+label = "as"
+speaks = "0.7.0-beta.6"
+accepts = "{speaks} to 0.7.1-beta.2, plus earlier releases for beacons, telemetry and text"
+newest = "v0.7.1-beta.2"
+newest_date = 2026-12-30
+watch = "https://github.com/NT7S/open-hf-2800/releases.atom"
+note = "Stations running open-hf-2800 before {speaks} read balloon, weather, position, raw and long-callsign messages differently."
+worked = [
+  { release = "0.6.2-beta.3", how = "bench", date = 2026-12-27, moved = "beacons both ways" },
+  { release = "unreported", how = "air", date = 2026-12-27, moved = "beacons both ways" },
+]
+
+[js8]
+name = "JS8"
+modem = "harrier"
+kind = "modem-release"
+speaks = "all speeds"
+accepts = "no version on the air"
+newest = "v3.0.3"
+newest_date = 2026-07-27
+watch = "https://github.com/JS8Call-improved/JS8Call-improved/releases.atom"
+note = "Tests are simulations."
+worked = []
+
+[freedv]
+name = "FreeDV"
+modem = "caracara"
+kind = "modem-release"
+speaks = "RADE V2"
+accepts = "FreeDV 3.0.0"
+newest = "v3.0.0"
+newest_date = 2026-12-25
+watch = "https://github.com/freedv/freedv-gui/releases.atom"
+note = "FreeDV 2.x uses other modes."
+worked = [{ release = "unreported", how = "air", date = 2026-12-29, moved = "speech received, and ours reported by other stations" }]
+
+[nora]
+name = "NORA"
+modem = "caracara"
+kind = "modem-release"
+speaks = "NORA V2"
+accepts = "nora-vocoder V2"
+note = "NORA V1 and V2 cannot hear each other."
+worked = [{ release = "unreported", how = "air", date = 2026-12-30, moved = "speech, callsigns and grids received" }]
+
+[pace]
+name = "PACE"
+modem = "caracara"
+kind = "modem-release"
+speaks = "PACE V1"
+accepts = "pace-vocoder V1"
+worked = [{ release = "unreported", how = "air", date = 2026-12-30, moved = "speech, callsigns and grids received" }]
+
+[hfdl]
+name = "HFDL"
+modem = "peregrine"
+kind = "modem-release"
+project = "dumphfdl"
+squitter = 0
+performance = 1
+speaks = "all eight modes"
+accepts = "no version on the air"
+newest = "v1.7.0"
+newest_date = 2025-11-02
+watch = "https://github.com/szpajder/dumphfdl/releases.atom"
+note = "Transmission tests are simulations."
+worked = [{ release = "dumphfdl 1.7.0", how = "bench", moved = "it reads all eight modes from hfmodem" }]
+
+[sitor]
+name = "SITOR and NAVTEX"
+modem = "lanner"
+kind = "standard"
+speaks = "ITU-R M.625-4, M.476-5 and M.540-2"
+newest = "M.625-4"
+newest_date = 2012-03-01
+watch = "https://www.itu.int/rec/R-REC-M.625/en"
+note = "SITOR-A tests are simulations."
+worked = []
+
+[dsc]
+name = "Maritime DSC"
+modem = "bateleur"
+kind = "standard"
+speaks = "ITU-R M.493-16"
+newest = "M.493-16"
+newest_date = 2023-12-01
+watch = "https://www.itu.int/rec/R-REC-M.493/en"
+note = "hfmodem does not answer distress calls automatically."
+worked = [{ release = "coast and ship stations", how = "recording", moved = "calls read" }]
+
+[ale]
+name = "2G ALE"
+modem = "bateleur"
+kind = "standard"
+speaks = "MIL-STD-188-141B appendix A"
+newest = "MIL-STD-188-141D"
+newest_date = 2017-12-22
+watch = "https://everyspec.com/MIL-STD/MIL-STD-0100-0299/"
+note = "3G and 4G ALE are unavailable."
+worked = [{ release = "LinuxALE 0.0.2", how = "bench", moved = "13 kinds of frame" }]
+
+[military]
+name = "Military data"
+modem = "bateleur"
+kind = "standard"
+speaks = "MIL-STD-188-110B, 110C appendix D in 3 kHz, STANAG 4285, 4481 edition 1, 4529, 4539 and 5066 edition 1.2"
+newest = "MIL-STD-188-110D, STANAG 5066 edition 4"
+watch = "https://everyspec.com/MIL-STD/MIL-STD-0100-0299/"
+note = "The maximum bandwidth is 3 kHz. Later editions of STANAG 5066 add channel sharing, which hfmodem does not support."
+worked = []

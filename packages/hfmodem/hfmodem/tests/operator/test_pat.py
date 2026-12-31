@@ -213,9 +213,9 @@ input = "fake-in"
 output = "fake-out"
 [protocols.{protocol}]
 enabled = true
-host = "{dict(pactor='ptc', data2g='vara', aether='vara').get(protocol, protocol)}"
+host = "{dict(pactor='ptc', data2g='vara', aether='vara', ohf2800='vara', modem73='vara').get(protocol, protocol)}"
 ''' + (f'pty = "{alias}"\n' if protocol == 'pactor' else
-       f'cmd_port = {command}\ndata_port = {data}\nbandwidth = "500"\n'))
+       f'cmd_port = {command}\ndata_port = {data}\nbandwidth = "{2400 if protocol == "modem73" else 500}"\n'))
         # Validate the baseline before negative tests deliberately corrupt it.
         assert pat.config.load(path).station.id_mode == 'cw'
         args = cli.build_parser().parse_args(['pat', protocol, 'N0CALL', '--station', str(path),
@@ -343,7 +343,7 @@ def test_mail_runs_while_another_process_has_the_station_port(session):
 
 
 @pytest.mark.parametrize('protocol,method', [('pactor', 'pactor'), ('vara', 'varahf'), ('ardop', 'ardop'),
-                                             ('mercury', 'varahf'), ('data2g', 'varahf'), ('aether', 'varahf')])
+                                             ('mercury', 'varahf'), ('data2g', 'varahf'), ('aether', 'varahf'), ('ohf2800', 'varahf'), ('modem73', 'varahf')])
 def test_transport_config_secrecy_streaming_and_retirement(session, protocol, method, capfdbinary):
     s = session
     case = s.setup(protocol)
@@ -386,7 +386,7 @@ def test_transport_config_secrecy_streaming_and_retirement(session, protocol, me
         transport = cfg[method]
         assert transport['addr'] == f'127.0.0.1:{case.ports[1]}' and not transport['ptt_ctrl']
         if method == 'varahf':
-            assert transport['bandwidth'] == 500 and transport['rig'] == ''
+            assert transport['bandwidth'] == (2400 if protocol == 'modem73' else 500) and transport['rig'] == ''
         else:
             assert transport['arq_bandwidth'] == dict(Forced=False, Max=500)
             assert transport['beacon_interval'] == 0
